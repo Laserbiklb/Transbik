@@ -1,0 +1,89 @@
+cmake_minimum_required(VERSION 3.24)
+project(Transbik2 VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(TRANSBIK_DEV "Ключи для проверок (снимок окна, действие при запуске)" OFF)
+
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Concurrent Quick QuickControls2 QuickShapes Test)
+qt_standard_project_setup(REQUIRES 6.11)
+
+# ---- Ядро без окна: его проверяют автотесты ----
+qt_add_library(tbcore STATIC
+    src/core/Paths.h src/core/Paths.cpp
+    src/core/Log.h src/core/Log.cpp
+    src/core/CrashDumps.h src/core/CrashDumps.cpp
+    src/core/Settings.h src/core/Settings.cpp
+    src/core/NaturalSort.h src/core/NaturalSort.cpp
+    src/core/ChapterFolder.h src/core/ChapterFolder.cpp
+    src/core/RecentStore.h src/core/RecentStore.cpp
+    src/core/Thumbs.h src/core/Thumbs.cpp
+    src/core/FolderScan.h src/core/FolderScan.cpp
+)
+target_include_directories(tbcore PUBLIC src)
+target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui)
+
+# ---- Программа ----
+qt_add_executable(Transbik2 WIN32
+    src/main.cpp
+    src/platform/WindowChrome.h src/platform/WindowChrome.cpp
+)
+set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+qt_add_qml_module(Transbik2
+    URI Transbik
+    VERSION 1.0
+    SOURCES
+        src/app/App.h src/app/App.cpp
+        src/app/RecentModel.h src/app/RecentModel.cpp
+        src/app/ThumbProvider.h src/app/ThumbProvider.cpp
+        src/app/FolderBrowser.h src/app/FolderBrowser.cpp
+    QML_FILES
+        qml/Main.qml
+        qml/Theme.qml
+        qml/Icons.qml
+        qml/controls/Icon.qml
+        qml/controls/TText.qml
+        qml/controls/TToolTip.qml
+        qml/controls/IconButton.qml
+        qml/controls/TButton.qml
+        qml/controls/DashedRect.qml
+        qml/controls/TitleBar.qml
+        qml/controls/StatusBar.qml
+        qml/controls/Toast.qml
+        qml/controls/TDialog.qml
+        qml/controls/TField.qml
+        qml/controls/TSelect.qml
+        qml/screens/StartScreen.qml
+        qml/screens/ChapterCard.qml
+        qml/screens/FolderPicker.qml
+    RESOURCES
+        assets/fonts/Inter-Regular.ttf
+        assets/fonts/Inter-Medium.ttf
+        assets/fonts/Inter-SemiBold.ttf
+        assets/fonts/Inter-Bold.ttf
+        assets/fonts/Inter-ExtraBold.ttf
+)
+target_include_directories(Transbik2 PRIVATE src src/app)
+target_compile_definitions(Transbik2 PRIVATE TRANSBIK_VERSION="${PROJECT_VERSION}")
+if(TRANSBIK_DEV)
+    target_compile_definitions(Transbik2 PRIVATE TRANSBIK_DEV)
+endif()
+target_link_libraries(Transbik2 PRIVATE tbcore Qt6::Concurrent Qt6::Quick Qt6::QuickControls2 Qt6::QuickShapes)
+
+if(MSVC)
+    add_compile_options(/utf-8)
+    target_compile_options(tbcore PRIVATE /utf-8)
+    target_compile_options(Transbik2 PRIVATE /utf-8)
+endif()
+if(WIN32)
+    target_compile_definitions(Transbik2 PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+    target_compile_definitions(tbcore PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
+    target_link_libraries(tbcore PUBLIC dbghelp)
+    target_link_libraries(Transbik2 PRIVATE dwmapi user32)
+endif()
+
+# ---- Автотесты ----
+enable_testing()
+qt_add_executable(test_core tests/test_core.cpp)
+target_link_libraries(test_core PRIVATE tbcore Qt6::Test)
+add_test(NAME core COMMAND test_core)

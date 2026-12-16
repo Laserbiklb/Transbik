@@ -1,0 +1,116 @@
+import QtQuick
+import QtQuick.Window
+import Transbik
+
+Window {
+    id: win
+    title: "Transbik 2"
+    flags: Qt.Window | Qt.FramelessWindowHint
+    minimumWidth: 1000
+    minimumHeight: 640
+    color: Theme.bg
+
+    function plural(n, one, few, many) {
+        const m10 = n % 10, m100 = n % 100
+        return m10 === 1 && m100 !== 11 ? one : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) ? few : many
+    }
+    function openFolder(path) {
+        const err = Recent.openFolder(path)
+        if (err.length > 0) openError.show(err, path)
+    }
+
+    TitleBar { id: titleBar; window: win; width: parent.width }
+
+    Item {
+        id: body
+        anchors.top: titleBar.bottom; anchors.bottom: statusBar.top
+        width: parent.width
+
+        StartScreen {
+            id: start
+            anchors.fill: parent
+            dragging: drop.containsDrag
+            onPickFolder: { picker.relinkRow = -1; picker.title = "Открыть папку с главой"; picker.open() }
+            onRelink: (row, name) => { picker.relinkRow = row; picker.title = "Где теперь папка «" + name + "»?"; picker.open() }
+            onOpenFailed: (message) => openError.show(message, "")
+            onRemoved: (name) => undoToast.show("«" + name + "» убрана из списка. Папка на месте.")
+        }
+
+        // Перетащить папку (или любую картинку из неё) в окно — открыть
+        DropArea {
+            id: drop
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            onDropped: (d) => { if (d.hasUrls && d.urls.length > 0) win.openFolder(d.urls[0].toString()) }
+        }
+
+        Toast {
+            id: undoToast
+            action: "Вернуть"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+            onActionClicked: Recent.undoRemove()
+            onExpired: Recent.forgetUndo()
+        }
+    }
+
+    StatusBar {
+        id: statusBar
+        anchors.bottom: parent.bottom
+        width: parent.width
+        text: Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав")
+    }
+
+    FolderPicker {
+        id: picker
+        property int relinkRow: -1
+        onChosen: (folder) => {
+            const err = relinkRow >= 0 ? Recent.relink(relinkRow, folder) : Recent.openFolder(folder)
+            if (err.length > 0) openError.show(err, folder)
+        }
+    }
+
+    TDialog {
+        id: openError
+        icon: Icons.folder
+        primaryText: "Выбрать другую папку"
+        function show(message, path) {
+            const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()
+            title = message
+            text = message === "В папке нет картинок"
+                 ? "В " + (name.length > 0 ? "«" + name + "»" : "этой папке") + " нет JPG, PNG, WebP, AVIF, BMP, гифок, анимированных WebP, APNG и коротких MP4."
+                 : "Папку перенесли, переименовали или отключили диск."
+            open()
+        }
+        onAccepted: { picker.relinkRow = -1; picker.title = "Открыть папку с главой"; picker.open() }
+    }
+
+    // Края окна для изменения размера. На Windows это делает сама система.
+    Repeater {
+        model: App.systemChrome || win.visibility !== Window.Windowed ? [] : [
+            [Qt.LeftEdge, 0, 0, 0, 1], [Qt.RightEdge, 1, 0, 0, 1], [Qt.TopEdge, 0, 0, 1, 0], [Qt.BottomEdge, 0, 1, 1, 0],
+            [Qt.LeftEdge | Qt.TopEdge, 0, 0, 0, 0], [Qt.RightEdge | Qt.TopEdge, 1, 0, 0, 0],
+            [Qt.LeftEdge | Qt.BottomEdge, 0, 1, 0, 0], [Qt.RightEdge | Qt.BottomEdge, 1, 1, 0, 0]
+        ]
+        MouseArea {
+            required property var modelData
+            readonly property int t: 6
+            x: modelData[1] ? win.width - t : 0
+            y: modelData[2] ? win.height - t : 0
+            width: modelData[3] ? win.width : t
+            height: modelData[4] ? win.height : t
+            z: modelData[3] || modelData[4] ? 200 : 201
+            cursorShape: modelData[3] ? Qt.SizeVerCursor : modelData[4] ? Qt.SizeHorCursor
+                       : (modelData[1] === modelData[2] ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor)
+            onPressed: win.startSystemResize(modelData[0])
+        }
+    }
+
+    Component.onCompleted: {
+        App.windowReady()
+        if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
+        if (App.devAction === "picker") picker.open()
+        if (App.devAction === "undo") undoToast.show("«" + Recent.remove(2) + "» убрана из списка. Папка на месте.")
+        if (App.devAction === "nopics") openError.show("В папке нет картинок", "/x/Видео")
+    }
+}

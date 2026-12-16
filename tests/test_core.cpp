@@ -1,0 +1,197 @@
+#include "core/ChapterFolder.h"
+#include "core/FolderScan.h"
+#include "core/NaturalSort.h"
+#include "core/Paths.h"
+#include "core/RecentStore.h"
+#include "core/Settings.h"
+#include "core/Thumbs.h"
+#include <QImage>
+#include <QTemporaryDir>
+#include <QtTest>
+
+class TestCore : public QObject {
+    Q_OBJECT
+    static void touchFile(const QString &path) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+    static QDateTime at(int y, int mo, int d, int h, int mi) { return QDateTime(QDate(y, mo, d), QTime(h, mi)); }
+
+private slots:
+    void naturalOrder() {
+        QVERIFY(naturalLess("2.png", "10.png"));
+        QVERIFY(!naturalLess("10.png", "2.png"));
+        QVERIFY(naturalLess("page9", "page10"));
+        QVERIFY(naturalLess("01.png", "1.png"));
+        QVERIFY(naturalLess("a.png", "B.png"));
+        QVERIFY(naturalLess("стр2", "стр10"));
+        QVERIFY(!naturalLess("x", "x"));
+        QVERIFY(naturalLess("1", "1a"));
+        QVERIFY(naturalLess("99999999999999999999998", "99999999999999999999999")); // длинные числа не переполняются
+    }
+
+    void chapterPages() {
+        QTemporaryDir dir;
+        for (const char *n : {"10.png", "2.jpg", "1.PNG", "cover.webp", "notes.txt", "3.gif", "clip.mp4", "x.avif", "y.bmp", "z.apng", "w.jpeg", "skip.psd"})
+            touchFile(dir.filePath(n));
+        QDir(dir.path()).mkdir("sub.png"); // папка с «картинным» именем — не страница
+        const QStringList names = ChapterFolder::pageNames(dir.path());
+        QCOMPARE(names, QStringList({"1.PNG", "2.jpg", "3.gif", "10.png", "clip.mp4", "cover.webp", "w.jpeg", "x.avif", "y.bmp", "z.apng"}));
+        QCOMPARE(ChapterFolder::pageCount(dir.path()), 10);
+        QCOMPARE(ChapterFolder::pages(dir.path()).first(), dir.filePath("1.PNG"));
+        QTemporaryDir empty;
+        QVERIFY(ChapterFolder::pages(empty.path()).isEmpty());
+    }
+
+    void openedText() {
+        const QDateTime now = at(2026, 12, 16, 15, 0);
+        QCOMPARE(RecentStore::openedText(at(2026, 12, 16, 14, 32), now), QString("сегодня, 14:32"));
+        QCOMPARE(RecentStore::openedText(at(2026, 12, 15, 9, 10), now), QString("вчера, 09:10"));
+        QCOMPARE(RecentStore::openedText(at(2026, 12, 3, 9, 10), now), QString("3 дек"));
+        QCOMPARE(RecentStore::openedText(at(2025, 12, 3, 9, 10), now), QString("3 дек 2025"));
+        QCOMPARE(RecentStore::openedText(at(2025, 12, 31, 23, 0), at(2026, 1, 1, 1, 0)), QString("вчера, 23:00"));
+        QCOMPARE(RecentStore::openedText(at(2026, 5, 9, 1, 0), now), QString("9 мая"));
+    }
+
+    void statusAndBar() {
+        RecentEntry e;
+        QCOMPARE(e.statusText(), QString("Ещё не начата"));
+        QCOMPARE(e.foundPart(), 0.0);
+        e.found = true; e.phrases = 64;
+        QCOMPARE(e.statusText(), QString("Найдено 64 фразы"));
+        QCOMPARE(e.foundPart(), 1.0);
+        e.phrases = 21; QCOMPARE(e.statusText(), QString("Найдено 21 фраза"));
+        e.phrases = 11; QCOMPARE(e.statusText(), QString("Найдено 11 фраз"));
+        e.phrases = 40; e.translated = 12;
+        QCOMPARE(e.statusText(), QString("Перевод: 12 из 40"));
+        QCOMPARE(e.translatedPart(), 0.5);
+        e.translated = 40; e.textPages = 10; e.insertedPages = 3;
+        QCOMPARE(e.statusText(), QString("Вставка: 3 из 10 стр."));
+        QCOMPARE(e.translatedPart(), 1.0);
+        QCOMPARE(e.insertedPart(), 0.5);
+        e.insertedPages = 10;
+        QCOMPARE(e.statusText(), QString("Все шаги пройдены · Готово"));
+        QCOMPARE(e.insertedPart(), 1.0);
+    }
+
+    void recentList() {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("recent.json");
+        RecentStore s(file);
+        QVERIFY(s.load());
+        const QDateTime t0 = at(2026, 12, 1, 10, 0);
+        QStringList ids;
+        for (int i = 0; i < 10; ++i)
+            ids << s.touch(dir.filePath(QString("ch%1").arg(i)), 5 + i, dir.filePath(QString("ch%1/1.png").arg(i)), t0.addSecs(i * 60));
+        QCOMPARE(s.entries().size(), 8);                    // до 8 штук
+        QCOMPARE(s.entries().first().name, QString("ch9")); // последняя открытая наверху
+        QCOMPARE(s.entries().last().name, QString("ch2"));
+        // Повторное открытие: та же запись (тот же id) встаёт наверх, новая не создаётся
+        const QString id5 = s.entries()[s.indexOfPath(dir.filePath("ch5"))].id;
+        QCOMPARE(s.touch(dir.filePath("ch5/"), 77, "", t0.addDays(1)), id5);
+        QCOMPARE(s.entries().size(), 8);
+        QCOMPARE(s.entries().first().name, QString("ch5"));
+        QCOMPARE(s.entries().first().pages, 77);
+        // Убрать и вернуть — на прежнее место
+        const QString third = s.entries()[3].name;
+        s.remove(3);
+        QCOMPARE(s.entries().size(), 7);
+        QVERIFY(s.canUndo());
+        QCOMPARE(s.removedName(), third);
+        QCOMPARE(s.undoRemove(), 3);
+        QCOMPARE(s.entries()[3].name, third);
+        QVERIFY(!s.canUndo());
+        QCOMPARE(s.undoRemove(), -1);
+        s.remove(0); s.forgetUndo();
+        QVERIFY(!s.canUndo());
+        // Запись и чтение
+        QVERIFY(s.save());
+        RecentStore s2(file);
+        QVERIFY(s2.load());
+        QCOMPARE(s2.entries().size(), 7);
+        QCOMPARE(s2.entries().first().id, s.entries().first().id);
+        QCOMPARE(s2.entries().first().opened, s.entries().first().opened);
+        // Испорченный файл не роняет программу
+        QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("{oops"); f.close();
+        RecentStore s3(file);
+        QVERIFY(!s3.load());
+        QVERIFY(s3.entries().isEmpty());
+    }
+
+    void settingsRoundTrip() {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("settings.json");
+        {
+            Settings s(file);
+            QVERIFY(s.load());
+            QCOMPARE(s.value("a", 7).toInt(), 7);
+            QSignalSpy spy(&s, &Settings::changed);
+            s.setValue("a", 1);
+            s.setValue("a", 1); // то же значение — не изменение
+            s.setValue("имя", QString("Дождь"));
+            QCOMPARE(spy.count(), 2);
+        } // закрытие дописывает несохранённое
+        Settings s(file);
+        QVERIFY(s.load());
+        QCOMPARE(s.value("a").toInt(), 1);
+        QCOMPARE(s.value("имя").toString(), QString("Дождь"));
+        QVERIFY(!QFile::exists(file + ".bad"));
+        QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("не json"); f.close();
+        Settings bad(file);
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("повреждён"));
+        QVERIFY(!bad.load());
+        QVERIFY(QFile::exists(file + ".bad")); // испорченный файл не теряется
+        QCOMPARE(bad.value("a", 5).toInt(), 5);
+    }
+
+    void folderScan() {
+        QTemporaryDir dir;
+        QDir d(dir.path());
+        d.mkpath("Глава 10"); d.mkpath("Глава 2"); d.mkpath("Том/Глава 1"); d.mkpath("Видео");
+        for (int i = 1; i <= 5; ++i) touchFile(d.filePath(QString("Глава 2/%1.png").arg(i)));
+        touchFile(d.filePath("Глава 10/1.jpg"));
+        touchFile(d.filePath("Видео/a.txt"));
+        QList<FolderInfo> l = FolderScan::subfolders(dir.path());
+        QCOMPARE(l.size(), 4);
+        QCOMPARE(l[0].name, QString("Видео"));
+        QCOMPARE(l[1].name, QString("Глава 2"));   // 2 раньше 10
+        QCOMPARE(l[2].name, QString("Глава 10"));
+        QCOMPARE(l[1].pictures, 5);
+        QCOMPARE(l[1].firstPictures.size(), 3);
+        QCOMPARE(QFileInfo(l[1].firstPictures[0]).fileName(), QString("1.png"));
+        QCOMPARE(FolderScan::subtitle(l[0]), QString("нет картинок"));
+        QCOMPARE(FolderScan::subtitle(l[1]), QString("5 картинок"));
+        QCOMPARE(FolderScan::subtitle(l[3]), QString("папки внутри"));
+        QCOMPARE(FolderScan::picturesText(18), QString("18 картинок"));
+        QCOMPARE(FolderScan::picturesText(21), QString("21 картинка"));
+        QCOMPARE(FolderScan::picturesText(24), QString("24 картинки"));
+        QCOMPARE(FolderScan::picturesText(11), QString("11 картинок"));
+        QCOMPARE(FolderScan::filtered(l, "глава").size(), 2);
+        QCOMPARE(FolderScan::filtered(l, "  ").size(), 4);
+        l[0].modifiedMs = 5; l[1].modifiedMs = 9; l[2].modifiedMs = 1; l[3].modifiedMs = 7;
+        FolderScan::sort(l, FolderScan::ByDate);   // новые первыми
+        QCOMPARE(l[0].name, QString("Глава 2"));
+        QCOMPARE(l[3].name, QString("Глава 10"));
+        QCOMPARE(FolderScan::info(d.filePath("Глава 2")).pictures, 5);
+    }
+
+    void thumbs() {
+        QTemporaryDir dir;
+        Paths::init(dir.path());
+        QImage img(800, 1200, QImage::Format_RGB32);
+        img.fill(Qt::red);
+        const QString page = dir.filePath("p.png");
+        QVERIFY(img.save(page));
+        const qint64 mt = QFileInfo(page).lastModified().toMSecsSinceEpoch();
+        const QImage t = Thumbs::load(page, mt, 300);
+        QCOMPARE(t.size(), QSize(200, 300));
+        QVERIFY(QFile::exists(Thumbs::cacheFile(page, mt, 300)));
+        QFile::remove(page); // папка пропала — миниатюра берётся из запомненного
+        QCOMPARE(Thumbs::load(page, mt, 300).size(), QSize(200, 300));
+        QVERIFY(Thumbs::load(dir.filePath("none.png"), 1, 300).isNull());
+    }
+};
+
+QTEST_GUILESS_MAIN(TestCore)
+#include "test_core.moc"

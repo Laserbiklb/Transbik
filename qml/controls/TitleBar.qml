@@ -12,6 +12,7 @@ Rectangle {
     property int step: 1
     signal settingsClicked()
     signal homeClicked()
+    signal folderClicked()
     signal stepPicked(int step)
     height: Theme.titleBar
     color: Theme.deep
@@ -39,14 +40,27 @@ Rectangle {
         }
         TText { visible: !bar.chapter; anchors.verticalCenter: parent.verticalCenter; text: "Transbik 2"; w: 700 }
         IconButton { id: homeBtn; visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; icon: Icons.home; iconSize: 17; tip: "Недавние главы"; onClicked: bar.homeClicked() }
-        Row {
+        // Имя главы: щелчок открывает в Проводнике папку, где лежит комикс
+        Rectangle {
+            id: nameBtn
             visible: bar.chapter
             anchors.verticalCenter: parent.verticalCenter
-            height: 30
-            leftPadding: 10; rightPadding: 10
-            spacing: 6
-            TText { anchors.verticalCenter: parent.verticalCenter; text: bar.chapterName; w: 600 }
-            Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.down; size: 14 }
+            height: 30; width: nameRow.implicitWidth
+            radius: 8
+            color: nameArea.containsMouse ? Theme.raised : "transparent"
+            Behavior on color { ColorAnimation { duration: Theme.motion } }
+            Accessible.role: Accessible.Button
+            Accessible.name: "Открыть папку главы"
+            Row {
+                id: nameRow
+                height: 30
+                leftPadding: 10; rightPadding: 10
+                spacing: 6
+                TText { anchors.verticalCenter: parent.verticalCenter; text: bar.chapterName; w: 600 }
+                Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.down; size: 14 }
+            }
+            MouseArea { id: nameArea; anchors.fill: parent; hoverEnabled: true; onClicked: bar.folderClicked() }
+            TToolTip { visible: nameArea.containsMouse; text: "Открыть папку главы" }
         }
         Item { visible: bar.chapter; width: 5; height: 18; anchors.verticalCenter: parent.verticalCenter; Rectangle { x: 2; width: 1; height: 18; color: Theme.line } }
         // Отменить / вернуть — оживут вместе с первыми действиями, которые можно отменить
@@ -139,5 +153,5 @@ Rectangle {
         }
     }
 
-    Component.onCompleted: App.setTitleBarItems(bar, maxBtn, [settingsBtn, minBtn, closeBtn, homeBtn, steps])
+    Component.onCompleted: App.setTitleBarItems(bar, maxBtn, [settingsBtn, minBtn, closeBtn, homeBtn, nameBtn, steps])
 }

@@ -43,6 +43,7 @@ public:
     Q_INVOKABLE QString open(const QString &id, const QString &folder);
     Q_INVOKABLE void close();
     Q_INVOKABLE bool save();
+    Q_INVOKABLE void showFolder(); // открыть в Проводнике папку, где лежит комикс
 
 signals:
     void openChanged();

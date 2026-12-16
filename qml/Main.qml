@@ -39,6 +39,7 @@ Window {
         saveState: Chapter.saveState
         step: Chapter.step
         onHomeClicked: win.screen = "start"
+        onFolderClicked: Chapter.showFolder()
         onStepPicked: (s) => Chapter.step = s
     }
 

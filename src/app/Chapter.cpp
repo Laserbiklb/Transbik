@@ -1,3 +1,5 @@
+#include <QDesktopServices>
+#include <QUrl>
 #include "Chapter.h"
 #include "ThumbProvider.h"
 #include "core/ChapterFolder.h"
@@ -141,6 +143,11 @@ void Chapter::savePlace() {
     m_place.stop();
     if (isOpen() && !m_project.setMetaMany({{QStringLiteral("page"), m_page}, {QStringLiteral("step"), m_step}}))
         qWarning().noquote() << "Место в главе не записалось";
+}
+
+void Chapter::showFolder() {
+    if (isOpen() && !QDesktopServices::openUrl(QUrl::fromLocalFile(m_folder)))
+        qWarning().noquote() << "Папка главы не открылась:" << m_folder;
 }
 
 bool Chapter::save() {

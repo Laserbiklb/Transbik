@@ -1,0 +1,76 @@
+name: Сборка для Windows
+# Запускается только вручную: сборка для Windows делается, когда Дмитрий сказал «да».
+on:
+  workflow_dispatch:
+
+env:
+  QT_VERSION: 6.11.3
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Qt из запаса
+        id: qtcache
+        uses: actions/cache@v4
+        with:
+          path: C:\Qt
+          key: qt-${{ env.QT_VERSION }}-msvc2022_64-${{ hashFiles('tools/get_qt.py') }}
+
+      - name: Скачать Qt
+        if: steps.qtcache.outputs.cache-hit != 'true'
+        run: python tools/get_qt.py ${{ env.QT_VERSION }} C:\Qt
+
+      - name: Собрать и проверить
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
+          if not defined VS (echo Visual Studio не найдена & exit /b 1)
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          set "QT=C:\Qt\%QT_VERSION%\msvc2022_64"
+          set "PATH=%QT%\bin;%PATH%"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%" || exit /b 1
+          cmake --build build || exit /b 1
+          set QT_QPA_PLATFORM=offscreen
+          ctest --test-dir build --output-on-failure || exit /b 1
+          set QT_QPA_PLATFORM=
+          rem ---- Папка программы: всё своё рядом, у других программ ничего не берётся ----
+          mkdir dist\Transbik2 || exit /b 1
+          copy build\Transbik2.exe dist\Transbik2\ || exit /b 1
+          windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --qmldir qml dist\Transbik2\Transbik2.exe || exit /b 1
+          copy "%QT%\bin\d3dcompiler_47.dll" dist\Transbik2\ || exit /b 1
+          rem Библиотеки Visual C++ кладём рядом с программой (имя папки зависит от версии Visual Studio)
+          set CRT=
+          for /d %%d in ("%VCToolsRedistDir%x64\Microsoft.VC*.CRT") do set "CRT=%%d"
+          if not defined CRT (echo Библиотеки Visual C++ не найдены в %VCToolsRedistDir% & exit /b 1)
+          copy "%CRT%\*.dll" dist\Transbik2\ || exit /b 1
+          copy README.md dist\Transbik2\ >nul
+
+      - name: Пробный запуск
+        shell: pwsh
+        run: |
+          $exe = "dist\Transbik2\Transbik2.exe"
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 8
+          $log = Get-ChildItem dist\Transbik2\data\logs -Filter *.log -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($log) { Get-Content $log.FullName -Encoding utf8 } else { Write-Host "журнала нет" }
+          if ($p.HasExited) { Write-Host "Программа закрылась сама, код $($p.ExitCode)"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          if (-not $log) { exit 1 }
+          $text = Get-Content $log.FullName -Raw -Encoding utf8
+          if ($text -notmatch "Окно готово") { Write-Host "В журнале нет «Окно готово»"; exit 1 }
+          if ($text -match "\[(warn|error|fatal)\]") { Write-Host "В журнале есть предупреждения"; exit 1 }
+          # Пробный запуск не должен оставить следов в папке программы
+          Remove-Item dist\Transbik2\data -Recurse -Force
+          $files = Get-ChildItem dist\Transbik2 -Recurse -File
+          "{0} файлов, {1:N1} МБ" -f $files.Count, (($files | Measure-Object Length -Sum).Sum / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Transbik2
+          path: dist/Transbik2
+          if-no-files-found: error

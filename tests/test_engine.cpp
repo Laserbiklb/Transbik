@@ -1741,6 +1741,38 @@ private slots:
         QCOMPARE(outside, 0);
         QCOMPARE(tight, 0);
     }
+    // ---- Словарные переносы русских слов ----
+    void hyphenDictionary() {
+        auto cut = [](const QString &w) {
+            QString out;
+            const QList<int> at = Typeset::hyphenPointsDict(w);
+            for (int k = 0; k < w.size(); ++k) {
+                if (at.contains(k))
+                    out += '-';
+                out += w[k];
+            }
+            return out;
+        };
+        const QStringList words{"достопримечательности", "восхитительные", "подъезд", "разыскать", "объяснить", "невероятно", "ДОСТОПРИМЕЧАТЕЛЬНОСТИ",
+                                "приключение", "безусловно", "расстояние", "майка", "большой", "сёстры", "hello", "привет", "какая", "красота"};
+        QStringList shown;
+        for (const QString &w : words)
+            shown << cut(w);
+        qInfo().noquote() << "Переносы:" << shown.join("  ");
+        QCOMPARE(cut("достопримечательности"), QString("до-сто-при-ме-ча-тель-но-сти"));
+        QCOMPARE(cut("ДОСТОПРИМЕЧАТЕЛЬНОСТИ"), QString("ДО-СТО-ПРИ-МЕ-ЧА-ТЕЛЬ-НО-СТИ"));
+        QCOMPARE(cut("подъезд"), QString("подъ-езд"));   // твёрдый знак остаётся с приставкой
+        QCOMPARE(cut("чайник"), QString("чай-ник"));     // «й» не уходит на новую строку
+        QCOMPARE(cut("майка"), QString("майка"));        // «ка» — две буквы, меньше трёх не переносим
+        QCOMPARE(cut("hello"), QString("hello"));        // нерусские слова не рвём
+        // на строке не меньше двух букв, переносится не меньше трёх, в каждой части есть гласная, «ь ъ й ы» не начинают часть
+        for (const QString &w : words)
+            for (int p : Typeset::hyphenPointsDict(w)) {
+                QVERIFY(p >= 2 && w.size() - p >= 3);
+                QVERIFY(!QString("ьъйы").contains(w.toLower()[p]));
+            }
+    }
+
     // ---- Сдвоенные пузыри: половинки находятся, фраза делится между ними ----
     void bubbleLobes() {
         const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");

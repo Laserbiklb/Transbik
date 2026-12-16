@@ -116,6 +116,8 @@ qt_add_library(tbengine STATIC
     src/engine/Font.h src/engine/Font.cpp
     src/engine/Typeset.h src/engine/Typeset.cpp
 )
+# Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах
+qt_add_resources(tbengine "tbengine_hyphen" PREFIX "/hyphen" BASE assets/hyphen FILES assets/hyphen/hyph-ru.tex)
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)
 # Свои кодировщики готовых файлов: libjpeg-turbo (JPG) и libwebp (WebP)

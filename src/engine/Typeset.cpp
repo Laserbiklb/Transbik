@@ -1,3 +1,4 @@
+#include <QFile>
 #include <unordered_map>
 #include <climits>
 #include "Typeset.h"
@@ -325,6 +326,101 @@ QList<int> hyphenPoints(const QString &word) {
     return good;
 }
 
+namespace {
+struct HyphenRules {
+    QHash<QString, QByteArray> patterns; // буквы шаблона → уровни между буквами (на одну больше, чем букв)
+    QHash<QString, QList<int>> exceptions;
+    int longest = 0;
+    HyphenRules() {
+        QFile f(QStringLiteral(":/hyphen/hyph-ru.tex"));
+        if (!f.open(QIODevice::ReadOnly))
+            return;
+        const QString all = QString::fromUtf8(f.readAll());
+        auto block = [&](const QString &name) {
+            QStringList out;
+            const int at = all.indexOf(QLatin1Char('\\') + name + QLatin1Char('{'));
+            if (at < 0)
+                return out;
+            const int end = all.indexOf(QLatin1Char('}'), at);
+            for (const QString &line : all.mid(at + name.size() + 2, end - at - name.size() - 2).split(QLatin1Char('\n'))) {
+                const int cut = line.indexOf(QLatin1Char('%'));
+                out += splitWs(cut >= 0 ? line.left(cut) : line);
+            }
+            return out;
+        };
+        for (const QString &pat : block(QStringLiteral("patterns"))) {
+            QString letters;
+            QByteArray levels(1, 0);
+            for (QChar c : pat) {
+                if (c.isDigit()) {
+                    levels[levels.size() - 1] = char(c.digitValue());
+                } else {
+                    letters += c;
+                    levels.append(char(0));
+                }
+            }
+            patterns.insert(letters, levels);
+            longest = qMax(longest, int(letters.size()));
+        }
+        for (const QString &word : block(QStringLiteral("hyphenation"))) {
+            QList<int> at;
+            QString letters;
+            for (QChar c : word) {
+                if (c == QLatin1Char('-'))
+                    at << int(letters.size());
+                else
+                    letters += c;
+            }
+            exceptions.insert(letters, at);
+        }
+    }
+};
+}
+
+QList<int> hyphenPointsDict(const QString &word) {
+    static const HyphenRules rules;
+    const QString w = word.toLower();
+    const int n = int(w.size());
+    if (n < 5 || rules.patterns.isEmpty())
+        return {};
+    for (QChar c : w)
+        if (!(c >= QChar(0x430) && c <= QChar(0x44F)) && c != QChar(0x451)) // только русские буквы
+            return {};
+    QList<int> raw;
+    const auto known = rules.exceptions.constFind(w);
+    if (known != rules.exceptions.constEnd()) {
+        raw = known.value();
+    } else {
+        // способ Ляна: по всем кускам слова (с точками по краям) берём наибольший уровень в каждом промежутке; нечётный — можно рвать
+        const QString dotted = QLatin1Char('.') + w + QLatin1Char('.');
+        QByteArray levels(dotted.size() + 1, 0);
+        for (int from = 0; from < dotted.size(); ++from)
+            for (int len = 1; len <= rules.longest && from + len <= dotted.size(); ++len) {
+                const auto it = rules.patterns.constFind(dotted.mid(from, len));
+                if (it == rules.patterns.constEnd())
+                    continue;
+                for (int k = 0; k < it->size(); ++k)
+                    levels[from + k] = qMax(levels[from + k], it->at(k));
+            }
+        for (int p = 1; p < n; ++p)
+            if (levels[p + 1] % 2 == 1) // промежуток перед буквой p слова — это место p+1 в строке с точкой
+                raw << p;
+    }
+    QList<int> good;
+    for (int p : raw) {
+        if (p < 2 || n - p < 3)
+            continue;
+        bool v1 = false, v2 = false;
+        for (int k = 0; k < p; ++k)
+            v1 = v1 || kVowels.contains(w[k]);
+        for (int k = p; k < n; ++k)
+            v2 = v2 || kVowels.contains(w[k]);
+        if (v1 && v2)
+            good << p;
+    }
+    return good;
+}
+
 QList<Piece> pieces(const QString &text) {
     QList<Piece> out;
     for (const QString &wd : splitWs(text)) {
@@ -335,7 +431,7 @@ QList<Piece> pieces(const QString &text) {
     return out;
 }
 
-QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString> *only) {
+QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString> *only, bool dictionary) {
     static const QRegularExpression re(QStringLiteral("^([^A-Za-zА-Яа-яЁё]*)([A-Za-zА-Яа-яЁё]+)(.*)$"), QRegularExpression::DotMatchesEverythingOption);
     QList<Piece> out;
     for (const QString &wd : splitWs(text)) {
@@ -346,7 +442,7 @@ QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString>
                 const auto m = re.match(parts[k]);
                 if (m.hasMatch()) {
                     const QString pre = m.captured(1), core = m.captured(2), post = m.captured(3);
-                    const QList<int> pts = hyphenPoints(core);
+                    const QList<int> pts = dictionary ? hyphenPointsDict(core) : hyphenPoints(core);
                     if (!pts.isEmpty()) {
                         QList<int> cuts{0};
                         cuts += pts;
@@ -2179,7 +2275,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
         if (!c.isSpace())
             letters += c;
 
-    const QList<Piece> piecesPlain = makePieces(text, false), piecesHyph = makePieces(text, true);
+    const QList<Piece> piecesPlain = makePieces(text, false), piecesHyph = makePieces(text, true, nullptr, true);
     std::unordered_map<int, std::vector<double>> lengthMemo;
     std::unordered_map<int, std::pair<double, double>> extents;
     QString uniqueLetters;

@@ -123,7 +123,11 @@ void alphaCompositeLikePillow(QImage &dst, const QImage &src, QPoint at);
 // Кирпичики (открыты для автотестов)
 QList<int> hyphenPoints(const QString &word);
 struct Piece { QString text; bool space = false; bool soft = false; };
-QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString> *only = nullptr);
+// dictionary — места переноса по словарным правилам (hyphenPointsDict), иначе по слогам, как в старом Transbik
+QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString> *only = nullptr, bool dictionary = false);
+// Места переноса русского слова по словарным правилам (набор hyph-ru, как в издательских программах): учитывает приставки
+// и корни. На строке остаётся не меньше двух букв, переносится не меньше трёх. Для нерусских слов — пусто (не рвём).
+QList<int> hyphenPointsDict(const QString &word);
 QList<Piece> pieces(const QString &text);
 std::optional<QStringList> wrap(const QString &text, const FontFace &font, double maxw);
 double lineWidth(const QString &line, const FontFace &font, double cap);

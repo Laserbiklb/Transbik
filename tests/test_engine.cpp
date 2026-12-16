@@ -6,6 +6,7 @@
 #include "engine/Psd.h"
 #include "engine/Font.h"
 #include "engine/Typeset.h"
+#include "engine/Effects.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -2283,6 +2284,222 @@ private slots:
         qInfo() << "в пузыре: размер с правкой" << l->layout.font->size() << ", без неё" << l0->layout.font->size() << ", воздух" << air << "при букве" << l->letter;
     }
 
+    // ---- Эффекты слоя, шаг 1: обводка, вторая обводка, тень, свечение, наложение цвета, «Заливка» ----
+    void effectsBasics() {
+        // круг радиусом 40 в картинке 120×120 и квадрат 60×60 — формы, у которых ответ известен заранее
+        auto disc = [](double r) {
+            QImage img(120, 120, QImage::Format_RGBA8888);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(40, 90, 200));
+            p.drawEllipse(QPointF(60, 60), r, r);
+            return img;
+        };
+        const QImage circle = disc(40);
+        auto pieceOf = [](const QList<Effects::Piece> &ps, const QString &what) {
+            for (const Effects::Piece &p : ps)
+                if (p.what == what)
+                    return p;
+            return Effects::Piece();
+        };
+        auto mass = [](const QImage &img) {
+            double sum = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    sum += img.constScanLine(y)[x * 4 + 3] / 255.0;
+            return sum;
+        };
+        // непрозрачность куска в точке страницы
+        auto alphaAt = [](const Effects::Piece &p, int x, int y) {
+            const QPoint q = QPoint(x, y) - p.pos;
+            return q.x() < 0 || q.y() < 0 || q.x() >= p.image.width() || q.y() >= p.image.height() ? 0 : int(p.image.constScanLine(q.y())[q.x() * 4 + 3]);
+        };
+        const double pi = 3.14159265358979323846;
+        // расстояние до края круга: в центре −40, на 10 точек снаружи +10
+        {
+            std::vector<float> a(120 * 120);
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 120; ++x)
+                    a[size_t(y) * 120 + x] = circle.constScanLine(y)[x * 4 + 3] / 255.0f;
+            const std::vector<float> sd = Effects::signedDistance(a, 120, 120);
+            double worst = 0;
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 120; ++x) {
+                    const double truth = std::hypot(x + 0.5 - 60, y + 0.5 - 60) - 40;
+                    if (truth > -30 && truth < 18) // у самого края картинки расстояние не с чем сравнить
+                        worst = qMax(worst, std::abs(sd[size_t(y) * 120 + x] - truth));
+                }
+            qInfo().noquote() << QString("расстояние до края круга: наибольшая ошибка %1 точки").arg(worst, 0, 'f', 2);
+            QVERIFY(worst < 0.45);
+        }
+        // обводка 6 точек: снаружи, внутри, по центру — площадь кольца как по формуле
+        struct Ring { Effects::Effect::Position pos; double r0, r1; };
+        for (const Ring &ring : {Ring{Effects::Effect::Position::Outside, 40, 46}, Ring{Effects::Effect::Position::Inside, 34, 40}, Ring{Effects::Effect::Position::Center, 37, 43}}) {
+            Effects::Style st;
+            Effects::Effect e;
+            e.type = Effects::Effect::Type::Stroke;
+            e.size = 6;
+            e.position = ring.pos;
+            e.color = QColor(255, 255, 255);
+            st.effects << e;
+            const Effects::Piece s = pieceOf(Effects::render(circle, QPoint(100, 50), st), "stroke");
+            QVERIFY(!s.image.isNull());
+            const double want = pi * (ring.r1 * ring.r1 - ring.r0 * ring.r0), got = mass(s.image);
+            QVERIFY2(std::abs(got - want) < 0.012 * want, qPrintable(QString("кольцо %1–%2: площадь %3, по формуле %4").arg(ring.r0).arg(ring.r1).arg(got).arg(want)));
+            // середина кольца закрашена целиком, в полутора точках за краями — пусто (центр круга на странице — 160, 110)
+            const int mid = int(std::lround((ring.r0 + ring.r1) / 2));
+            QCOMPARE(alphaAt(s, 160 + mid, 110), 255);
+            QCOMPARE(alphaAt(s, 160, 110 - mid), 255);
+            QCOMPARE(alphaAt(s, 160 + int(ring.r1) + 2, 110), 0);
+            QCOMPARE(alphaAt(s, 160 + int(ring.r0) - 3, 110), 0);
+        }
+        // у квадрата обводка снаружи скруглена на углах: по диагонали от угла она кончается на расстоянии толщины
+        {
+            QImage sq(100, 100, QImage::Format_RGBA8888);
+            sq.fill(Qt::transparent);
+            QPainter p(&sq);
+            p.fillRect(20, 20, 60, 60, QColor(200, 30, 30));
+            p.end();
+            Effects::Style st;
+            Effects::Effect e;
+            e.type = Effects::Effect::Type::Stroke;
+            e.size = 8;
+            st.effects << e;
+            const Effects::Piece s = pieceOf(Effects::render(sq, QPoint(0, 0), st), "stroke");
+            QCOMPARE(alphaAt(s, 80 + 4, 80 + 4), 255);  // 5,7 точки от угла — внутри обводки
+            QCOMPARE(alphaAt(s, 80 + 7, 80 + 7), 0);    // 9,9 точки — уже снаружи (у острого угла было бы закрашено)
+            QCOMPARE(alphaAt(s, 80 + 6, 50), 255);      // сбоку — ровно 8 точек
+            QCOMPARE(alphaAt(s, 80 + 9, 50), 0);
+            QCOMPARE(alphaAt(s, 50, 50), 0);            // под самим квадратом обводки снаружи нет
+        }
+        // вторая обводка — кольцо сразу за первой
+        {
+            Effects::Style st;
+            Effects::Effect a, b;
+            a.type = b.type = Effects::Effect::Type::Stroke;
+            a.size = 5;
+            b.size = 7;
+            b.second = true;
+            st.effects << a << b;
+            const QList<Effects::Piece> ps = Effects::render(circle, QPoint(0, 0), st);
+            const double want = pi * (52.0 * 52 - 45.0 * 45), got = mass(pieceOf(ps, "stroke2").image);
+            QVERIFY2(std::abs(got - want) < 0.012 * want, qPrintable(QString("вторая обводка: площадь %1, по формуле %2").arg(got).arg(want)));
+            // порядок кусков снизу вверх: вторая обводка, буквы, первая обводка
+            QCOMPARE(ps.size(), 3);
+            QCOMPARE(ps[0].what, QString("stroke2"));
+            QCOMPARE(ps[1].what, QString("fill"));
+            QCOMPARE(ps[2].what, QString("stroke"));
+        }
+        // тень: без размытия — та же форма со сдвигом; с размытием — та же «масса», но мягкий край; «размах» 100% — форма шире на размер
+        {
+            Effects::Style st;
+            Effects::Effect e;
+            e.type = Effects::Effect::Type::DropShadow;
+            e.dx = 9;
+            e.dy = 5;
+            e.knockout = false;
+            st.effects << e;
+            const Effects::Piece hard = pieceOf(Effects::render(circle, QPoint(0, 0), st), "shadow");
+            for (const QPoint &q : {QPoint(60, 60), QPoint(30, 40), QPoint(99, 60), QPoint(101, 60), QPoint(15, 15)})
+                QCOMPARE(alphaAt(hard, q.x() + 9, q.y() + 5), int(circle.constScanLine(q.y())[q.x() * 4 + 3]));
+            st.effects[0].size = 14;
+            const Effects::Piece soft = pieceOf(Effects::render(circle, QPoint(0, 0), st), "shadow");
+            QVERIFY2(std::abs(mass(soft.image) - mass(circle)) < 0.01 * mass(circle), qPrintable(QString("масса тени %1, формы %2").arg(mass(soft.image)).arg(mass(circle))));
+            QVERIFY(alphaAt(soft, 60 + 9 + 40, 60 + 5) > 90 && alphaAt(soft, 60 + 9 + 40, 60 + 5) < 165); // на самом краю — примерно половина
+            QVERIFY(alphaAt(soft, 60 + 9 + 55, 60 + 5) < 12);
+            st.effects[0].spread = 1.0;
+            const Effects::Piece wide = pieceOf(Effects::render(circle, QPoint(0, 0), st), "shadow");
+            const double want = pi * 54.0 * 54;
+            QVERIFY2(std::abs(mass(wide.image) - want) < 0.012 * want, qPrintable(QString("размах 100%: площадь %1, по формуле %2").arg(mass(wide.image)).arg(want)));
+            // «слой выбивает тень»: под самой формой тени нет
+            st.effects[0].knockout = true;
+            st.effects[0].spread = 0;
+            const Effects::Piece cut = pieceOf(Effects::render(circle, QPoint(0, 0), st), "shadow");
+            QCOMPARE(alphaAt(cut, 60, 60), 0);
+            QVERIFY(alphaAt(cut, 60 + 46, 60 + 5) > 40);
+        }
+        // свечение: ровное во все стороны, под формой его нет; порядок в списке = порядок на картинке (выше в списке — поверх)
+        {
+            Effects::Style st;
+            Effects::Effect glow, shadow;
+            glow.type = Effects::Effect::Type::OuterGlow;
+            glow.size = 12;
+            glow.color = QColor(255, 220, 0);
+            shadow.type = Effects::Effect::Type::DropShadow;
+            shadow.size = 6;
+            shadow.dx = shadow.dy = 4;
+            st.effects << glow << shadow; // свечение над тенью
+            const QList<Effects::Piece> ps = Effects::render(circle, QPoint(0, 0), st);
+            QCOMPARE(ps.size(), 3);
+            QCOMPARE(ps[0].what, QString("shadow"));
+            QCOMPARE(ps[1].what, QString("glow"));
+            const Effects::Piece g = ps[1];
+            QCOMPARE(alphaAt(g, 60, 60), 0);
+            const int right = alphaAt(g, 60 + 44, 60), left = alphaAt(g, 60 - 45, 60), top = alphaAt(g, 60, 60 - 45), bottom = alphaAt(g, 60, 60 + 44);
+            QVERIFY(right > 30 && std::abs(right - left) <= 3 && std::abs(top - bottom) <= 3 && std::abs(right - top) <= 3);
+        }
+        // вместе, через общий сборщик страницы: «Заливка» 0% прячет буквы, обводка остаётся; наложение цвета перекрашивает буквы;
+        // прозрачность слоя действует на всё
+        {
+            Layer bg = raster("bg", QImage(200, 200, QImage::Format_RGBA8888));
+            bg.image.fill(QColor(255, 255, 255));
+            Layer l = raster("c", circle, QPoint(40, 40));
+            Effects::Style st;
+            Effects::Effect s, o;
+            s.type = Effects::Effect::Type::Stroke;
+            s.size = 6;
+            s.color = QColor(0, 0, 0);
+            o.type = Effects::Effect::Type::ColorOverlay;
+            o.color = QColor(255, 0, 0);
+            st.effects << s << o;
+            QImage page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
+            QCOMPARE(page.pixelColor(100, 100), QColor(255, 0, 0));       // буквы перекрашены
+            QCOMPARE(page.pixelColor(100 + 43, 100), QColor(0, 0, 0));    // обводка
+            QCOMPARE(page.pixelColor(100 + 50, 100), QColor(255, 255, 255));
+            st.fillOpacity = 0;
+            page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
+            QCOMPARE(page.pixelColor(100, 100), QColor(255, 255, 255));   // букв не видно
+            QCOMPARE(page.pixelColor(100 + 43, 100), QColor(0, 0, 0));    // обводка осталась
+            l.opacity = 0.5f;
+            page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
+            const QColor half = page.pixelColor(100 + 43, 100);
+            QVERIFY(std::abs(half.red() - 128) <= 1 && std::abs(half.green() - 128) <= 1);
+            // без эффектов слой остаётся как был
+            QCOMPARE(int(Effects::expand(l, Effects::Style()).kind), int(Layer::Kind::Raster));
+        }
+        // скорость: слой фразы 400×200 с обводкой, тенью и свечением
+        {
+            QImage big(400, 200, QImage::Format_RGBA8888);
+            big.fill(Qt::transparent);
+            QPainter p(&big);
+            p.setRenderHint(QPainter::Antialiasing);
+            QFont f;
+            f.setPixelSize(90);
+            f.setBold(true);
+            p.setFont(f);
+            p.setPen(Qt::black);
+            p.drawText(big.rect(), Qt::AlignCenter, "AB");
+            p.end();
+            Effects::Style st;
+            Effects::Effect s, sh, g;
+            s.type = Effects::Effect::Type::Stroke;
+            s.size = 5;
+            sh.type = Effects::Effect::Type::DropShadow;
+            sh.size = 10;
+            sh.dx = sh.dy = 6;
+            g.type = Effects::Effect::Type::OuterGlow;
+            g.size = 14;
+            st.effects << s << g << sh;
+            QElapsedTimer t;
+            t.start();
+            for (int k = 0; k < 5; ++k)
+                Effects::render(big, QPoint(0, 0), st);
+            qInfo().noquote() << QString("эффекты слоя 400×200 (обводка, свечение, тень): %1 мс").arg(t.nsecsElapsed() / 5e6, 0, 'f', 1);
+        }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -2691,6 +2908,77 @@ private slots:
             p.end();
             shot.save(QString("%1/let_%2.png").arg(outDir).arg(n));
             qInfo() << n << "размер" << lay->layout.font->size() << lay->fits;
+        }
+    }
+
+    // Картинка «эффекты, шаг 1» для показа (только у разработчика)
+    void effectsDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilySFX.ttf";
+        using E = Effects::Effect;
+        auto stroke = [](double size, QColor c, E::Position pos = E::Position::Outside, bool second = false) {
+            E e;
+            e.type = E::Type::Stroke;
+            e.size = size;
+            e.color = c;
+            e.position = pos;
+            e.second = second;
+            return e;
+        };
+        auto shadow = [](double size, double dx, double dy, double opacity, double spread = 0, QColor c = Qt::black) {
+            E e;
+            e.type = E::Type::DropShadow;
+            e.size = size;
+            e.dx = dx;
+            e.dy = dy;
+            e.opacity = opacity;
+            e.spread = spread;
+            e.color = c;
+            return e;
+        };
+        auto glow = [](double size, QColor c, double opacity = 1, double spread = 0) {
+            E e;
+            e.type = E::Type::OuterGlow;
+            e.size = size;
+            e.color = c;
+            e.opacity = opacity;
+            e.spread = spread;
+            return e;
+        };
+        auto overlay = [](QColor c) {
+            E e;
+            e.type = E::Type::ColorOverlay;
+            e.color = c;
+            return e;
+        };
+        struct Case { QString fill; double fillOpacity; QList<E> fx; };
+        const QList<Case> cases{
+            {"#ffd21f", 1, {stroke(5, QColor("#2a0a00")), shadow(6, 5, 5, 0.6)}},
+            {"#ffffff", 1, {stroke(4, QColor("#d0102a"), E::Position::Inside), shadow(0, 4, 4, 1.0)}},
+            {"#ff5a1f", 1, {stroke(4, QColor("#ffffff")), stroke(4, QColor("#2a0a00"), E::Position::Outside, true), glow(16, QColor("#ffe600"), 0.9)}},
+            {"#2a0a00", 1, {shadow(18, 0, 8, 0.75, 0.5, QColor("#5a2ad0")), stroke(3, QColor("#ffffff"))}},
+            {"#000000", 0, {stroke(4, QColor("#ffffff"), E::Position::Center), shadow(8, 4, 4, 0.7)}},
+            {"#000000", 1, {overlay(QColor("#19c2a0")), glow(14, QColor("#ffffff"), 1.0, 0.35), stroke(3, QColor("#063a30"))}}};
+        for (int n = 0; n < cases.size(); ++n) {
+            const Case &c = cases[n];
+            QImage back(400, 190, QImage::Format_RGBA8888);
+            for (int y = 0; y < back.height(); ++y)
+                for (int x = 0; x < back.width(); ++x)
+                    back.setPixelColor(x, y, ((x + y) / 16) % 2 ? QColor(96, 142, 190) : QColor(120, 164, 208));
+            const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(330, 120));
+            QVERIFY(lay);
+            Typeset::Style ts;
+            ts.fill = c.fill;
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, ts);
+            Layer text = raster("t", r.layer, QPoint(r.left, r.top));
+            Effects::Style st;
+            st.fillOpacity = c.fillOpacity;
+            st.effects = c.fx;
+            const QImage page = Compositor::flatten({raster("bg", back), Effects::expand(text, st)}, back.size());
+            page.save(QString("%1/fx_%2.png").arg(outDir).arg(n));
         }
     }
 

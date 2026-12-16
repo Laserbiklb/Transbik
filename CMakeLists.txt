@@ -115,6 +115,7 @@ qt_add_library(tbengine STATIC
     src/engine/Psd.h src/engine/Psd.cpp
     src/engine/Font.h src/engine/Font.cpp
     src/engine/Typeset.h src/engine/Typeset.cpp
+    src/engine/Effects.h src/engine/Effects.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах
 qt_add_resources(tbengine "tbengine_hyphen" PREFIX "/hyphen" BASE assets/hyphen FILES assets/hyphen/hyph-ru.tex)

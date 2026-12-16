@@ -106,6 +106,7 @@ struct BubbleLayout {
     struct Run { QString text; quint8 style = 0; qint16 color = -1; /* номер своего цвета слов (Style::wordColors), −1 — обычный */
                  qint16 fix = -1; /* номер правки букв (letterAdj), −1 — нет */ };
     QList<LetterFix> letterAdj; // правки букв, на которые ссылаются куски
+    QList<double> tops;         // верх каждой строки от верха блока (шаг строк может быть разным); пусто — шаг layout.pitch
     QList<QList<Run>> runs;
     QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
     double angle = 0;           // наклон текста (как в BubbleOptions)

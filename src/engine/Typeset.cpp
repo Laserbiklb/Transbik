@@ -2538,16 +2538,22 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
             uniqueLetters += c;
     double airK = opt.minAir;
     std::vector<float> reachR(size_t(W) * H), reachL(size_t(W) * H);
-    struct Cand { int size = 0; bool hyph = false; Broken br; double cx = 0, cy = 0, pitch = 0, cap = 0, letter = 0, air = 0, score = -1e18; };
+    struct Cand { int size = 0; bool hyph = false; Broken br; double cx = 0, cy = 0, pitch = 0, cap = 0, letter = 0, air = 0, score = -1e18;
+                  std::vector<double> tops; /* верх каждой строки от верха блока */ double bh = 0; };
     // Запас под правку букв (крупнее, сдвинуты, повёрнуты): вверх и вниз от строки
-    auto fixReach = [&](const LetterFix &lf, double cap) {
-        // вращение буквы или куска тоже выносит углы букв вверх и вниз — берём с запасом на синус угла
-        const double sway = cap * (lf.sizePercent / 100.0) * 0.6 * std::abs(std::sin((std::abs(lf.angle) + std::abs(lf.turn)) * 3.14159265358979323846 / 180.0));
+    // (width — ширина куска: при повороте куска целиком его концы уходят вверх и вниз на половину ширины × синус угла)
+    auto fixReach = [&](const LetterFix &lf, double cap, double width) {
+        const double rad = 3.14159265358979323846 / 180.0;
+        // поворот буквы выносит её углы вверх и вниз примерно на 0,6 высоты × синус; поворот куска — ещё и концы куска
+        const double sway = cap * (lf.sizePercent / 100.0) * 0.6 * std::abs(std::sin((std::abs(lf.angle) + std::abs(lf.turn)) * rad))
+                            + width / 2.0 * std::abs(std::sin(lf.turn * rad));
         return std::pair<double, double>(qMax(0.0, (lf.sizePercent / 100.0 - 1.0) * cap + lf.shiftPx + sway), qMax(0.0, -lf.shiftPx + sway));
     };
     // exactFix: запас под правку букв считается только для тех строк, где такие буквы есть (после разбиения на строки),
     // а не для всех строк сразу — так буквы выходят крупнее. Сначала ищем размер с общим запасом, потом уточняем.
     bool exactFix = false;
+    // свой шаг для каждой пары соседних строк (в высотах буквы); пусто — обычный шаг везде
+    std::vector<double> gapK;
     auto tryAt = [&](int size, int n, double cy, bool hyph, double pitchK) -> std::optional<Cand> {
         const auto font = fontAt(path, size);
         if (!font)
@@ -2561,22 +2567,41 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         }
         double fixOver = 0, fixUnder = 0;
         if (!exactFix)
-            for (qint16 fx : styled.fix)
-                if (fx >= 0 && fx < opt.letterAdj.size()) {
-                    const auto reach = fixReach(opt.letterAdj[fx], cap);
-                    fixOver = qMax(fixOver, reach.first);
-                    fixUnder = qMax(fixUnder, reach.second);
+            for (int fx = 0; fx < opt.letterAdj.size(); ++fx) {
+                // самый длинный кусок с этой правкой (по словам): его ширина нужна для запаса на поворот куска
+                double widest = 0;
+                QString piece;
+                for (int i = 0; i <= text.size(); ++i) {
+                    if (i < text.size() && styled.fix[i] == fx && !text[i].isSpace()) {
+                        piece += text[i];
+                        continue;
+                    }
+                    if (!piece.isEmpty())
+                        widest = qMax(widest, runWidthOf(BubbleLayout::Run{piece, 0, -1, qint16(fx)}, path, size, cap, opt.letterAdj));
+                    piece.clear();
                 }
+                if (widest == 0)
+                    continue;
+                const auto reach = fixReach(opt.letterAdj[fx], cap, widest);
+                fixOver = qMax(fixOver, reach.first);
+                fixUnder = qMax(fixUnder, reach.second);
+            }
         const double over = ext->second.first + fixOver, under = qMax(ext->second.second, anyUnder ? underGap(cap) + barThick(cap) : 0.0) + fixUnder;
         const double pitch = qMax(cap * pitchK, cap * 1.1 + 2 * opt.stroke);
         const double letter = font->length(letters) / qMax(1, int(letters.size())); // средняя ширина буквы этой фразы
         const double air = airK * letter + opt.stroke;
-        const double bh = pitch * (n - 1) + cap;
+        // верх каждой строки: обычный шаг, а где паре строк нужно больше места (gapK) — больше
+        std::vector<double> tops(size_t(n), 0.0);
+        for (int i = 1; i < n; ++i) {
+            const double k = int(gapK.size()) == n - 1 ? qMax(pitchK, gapK[size_t(i) - 1]) : pitchK;
+            tops[size_t(i)] = tops[size_t(i) - 1] + qMax(cap * k, cap * 1.1 + 2 * opt.stroke);
+        }
+        const double bh = tops.back() + cap;
         const double top = cy - bh / 2.0;
         // ширина, доступная строке i, если она занимает по высоте от «верх − up» до «низ + down»; меньше нуля — не помещается
         auto bandWidth = [&](int i, double up, double down) -> double {
             // полоса строки с запасом на хвосты букв (у, р, щ) и на значки над буквами (й, ё)
-            const int y0 = int(std::floor(top + i * pitch - up)), y1 = int(std::ceil(top + i * pitch + cap + down));
+            const int y0 = int(std::floor(top + tops[size_t(i)] - up)), y1 = int(std::ceil(top + tops[size_t(i)] + cap + down));
             if (y0 < 0 || y1 >= H)
                 return -1;
             double half = 1e9;
@@ -2629,7 +2654,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
                 double up = 0, down = 0;
                 for (const BubbleLayout::Run &r : runsOf(hyph, br.at[size_t(i)], br.at[size_t(i) + 1]))
                     if (r.fix >= 0) {
-                        const auto reach = fixReach(opt.letterAdj[r.fix], cap);
+                        const auto reach = fixReach(opt.letterAdj[r.fix], cap, runWidthOf(r, path, size, cap, opt.letterAdj));
                         up = qMax(up, reach.first);
                         down = qMax(down, reach.second);
                     }
@@ -2647,6 +2672,8 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         c.cx = cx;
         c.cy = cy;
         c.pitch = pitch;
+        c.tops = tops;
+        c.bh = bh;
         c.cap = cap;
         c.letter = letter;
         c.air = air;
@@ -2658,7 +2685,8 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
     QHash<QString, Prof> profMemo; // ссылки на значения QHash живут, пока в него не добавляют: берём указатели только в пределах одного вызова
     // Какой шаг строк нужен, чтобы буквы соседних строк не сталкивались: смотрим настоящие очертания строк
     // (нижний край верхней строки и верхний край нижней — по каждому столбцу точек)
-    auto needPitch = [&](const Cand &c) -> double {
+    // (для каждой пары соседних строк — свой ответ)
+    auto needPitch = [&](const Cand &c) -> std::vector<double> {
         const auto font = fontAt(path, c.size);
         const double gap = qMax(1.5, c.cap * 0.09) + 2 * opt.stroke;
         std::vector<const Prof *> profs;
@@ -2673,7 +2701,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
             if (!opt.letterAdj.isEmpty() && size_t(li) + 1 < c.br.at.size())
                 for (const BubbleLayout::Run &r : runsOf(c.hyph, c.br.at[size_t(li)], c.br.at[size_t(li) + 1]))
                     if (r.fix >= 0) {
-                        const auto reach = fixReach(opt.letterAdj[r.fix], c.cap);
+                        const auto reach = fixReach(opt.letterAdj[r.fix], c.cap, runWidthOf(r, path, c.size, c.cap, opt.letterAdj));
                         fixUp = qMax(fixUp, reach.first);
                         fixDown = qMax(fixDown, reach.second);
                     }
@@ -2716,9 +2744,10 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
             }
             profs.push_back(&profMemo.insert(key, std::move(pr)).value());
         }
-        double need = 0;
+        std::vector<double> needs;
         const int reach = qMax(1, int(std::ceil(gap))); // буквы не должны сближаться и наискосок
         for (size_t i = 0; i + 1 < profs.size(); ++i) {
+            double need = 0;
             const Prof &a = *profs[i], &b = *profs[i + 1];
             for (int k = 0; k < int(a.bot.size()); ++k) {
                 if (a.bot[size_t(k)] == INT_MIN)
@@ -2730,8 +2759,9 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
                     need = qMax(need, double(a.bot[size_t(k)] - b.top[size_t(j)]) + 1 + gap);
                 }
             }
+            needs.push_back(need);
         }
-        return need;
+        return needs;
     };
     // Самый крупный размер, при котором фраза ложится в n строк (деление пополам по размеру), пока без проверки столкновений строк
     auto largest = [&](int n, bool hyph) -> std::optional<Cand> {
@@ -2782,15 +2812,47 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
     };
     // Раздвигаем строки, если буквы сталкиваются; если из-за этого блок не влез — уменьшаем буквы
     auto settle = [&](std::optional<Cand> best, int n, bool hyph) -> std::optional<Cand> {
-        for (int round = 0; best && round < 8; ++round) {
-            const double need = needPitch(*best);
-            if (need <= best->pitch + 1e-6)
+        std::vector<double> ks(size_t(qMax(0, n - 1)), 0.0); // шаг каждой пары строк; растёт, пока строки не перестанут сталкиваться
+        for (int round = 0; best && round < 10; ++round) {
+            std::vector<double> needs = needPitch(*best);
+            // У обычных строк шаг общий — ровный ритм текста важнее пары точек; свой шаг — только у пар,
+            // где в одной из строк есть буквы с правкой (крупнее, сдвинуты, повёрнуты)
+            std::vector<char> special(needs.size(), 0);
+            if (!opt.letterAdj.isEmpty())
+                for (size_t li = 0; li + 1 < best->br.at.size(); ++li) {
+                    bool has = false;
+                    for (const BubbleLayout::Run &r : runsOf(hyph, best->br.at[li], best->br.at[li + 1]))
+                        has = has || r.fix >= 0;
+                    if (has) {
+                        if (li < special.size())
+                            special[li] = 1;
+                        if (li > 0)
+                            special[li - 1] = 1;
+                    }
+                }
+            double common = 0;
+            for (size_t i = 0; i < needs.size(); ++i)
+                if (!special[i])
+                    common = qMax(common, needs[i]);
+            for (size_t i = 0; i < needs.size(); ++i)
+                if (!special[i])
+                    needs[i] = common;
+            bool clash = false;
+            for (size_t i = 0; i < needs.size() && i < ks.size(); ++i) {
+                const double have = best->tops[i + 1] - best->tops[i];
+                if (needs[i] > have + 1e-6) {
+                    clash = true;
+                    ks[i] = qMax(ks[i], needs[i] / best->cap + 1e-4);
+                }
+            }
+            if (!clash)
                 break;
-            const double k = need / best->cap + 1e-4;
             std::optional<Cand> got;
             exactFix = !opt.letterAdj.isEmpty();
+            gapK = ks;
             for (int size = best->size; size >= 5 && !got; --size)
-                got = tryAt(size, n, best->cy, hyph, k);
+                got = tryAt(size, n, best->cy, hyph, opt.spacing);
+            gapK.clear();
             exactFix = false;
             best = got;
         }
@@ -2868,6 +2930,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
     out.layout.font = fontAt(path, pick->size);
     out.layout.lines = pick->br.lines;
     out.layout.pitch = pick->pitch;
+    out.tops = QList<double>(pick->tops.begin(), pick->tops.end());
     out.layout.cap = pick->cap;
     out.layout.shrink = 1.0;
     out.layout.center = QPointF(pick->cx, pick->cy);
@@ -2962,7 +3025,14 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
         widths.push_back(w);
         bw = qMax(bw, w);
     }
-    const double bh = pitch * (rows.size() - 1) + cap;
+    // верх каждой строки от верха блока: свой у каждой, если раскладка его дала, иначе обычный шаг
+    QList<double> tops = bl.tops;
+    if (tops.size() != rows.size()) {
+        tops.clear();
+        for (int i = 0; i < rows.size(); ++i)
+            tops << i * pitch;
+    }
+    const double bh = tops.last() + cap;
     // куски с правкой букв могут торчать из своей строки (крупнее, сдвинуты, повёрнуты): слою нужен запас, чтобы их не обрезало
     double fixReach = 0;
     for (const auto &row : std::as_const(rows))
@@ -3003,7 +3073,7 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
         for (int i = 0; i < rows.size(); ++i) {
             // от центра блока, в системе текста: по центру, либо прижато к левому или правому краю блока
             double x = bl.align < 0 ? -bw / 2.0 : bl.align > 0 ? bw / 2.0 - widths[size_t(i)] : -widths[size_t(i)] / 2.0;
-            const double y = -bh / 2.0 + i * pitch + cap;        // базовая линия строки
+            const double y = -bh / 2.0 + tops[i] + cap;          // базовая линия строки
             for (const auto &r : rows[i]) {
                 const double w = runWidth(r);
                 // свой цвет слова — только у заливки; обводка у всей фразы одна

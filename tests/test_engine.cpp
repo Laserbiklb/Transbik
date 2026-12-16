@@ -2262,6 +2262,19 @@ private slots:
         // без правки те же буквы ложатся крупнее: увеличенное слово занимает место
         const auto l0 = Typeset::layoutBubble("ЭТО БЫЛО ОЧЕНЬ ГРОМКО, ПРАВДА?", font, m);
         QVERIFY(l0 && l0->layout.font->size() >= l->layout.font->size());
+        // шаг строк разный: больше места только там, где крупное слово, а не между всеми строками
+        QVERIFY(l->tops.size() == l->layout.lines.size() && l->tops.size() >= 3);
+        double minGap = 1e9, maxGap = 0;
+        QStringList gaps;
+        for (int i = 1; i < l->tops.size(); ++i) {
+            const double g = l->tops[i] - l->tops[i - 1];
+            minGap = qMin(minGap, g);
+            maxGap = qMax(maxGap, g);
+            gaps << QString::number(g, 'f', 1);
+        }
+        qInfo().noquote() << "строки:" << l->layout.lines.join(" / ") << "; шаги:" << gaps.join(", ") << "; высота буквы" << l->layout.cap;
+        QVERIFY(maxGap > minGap + 2);
+        QVERIFY(minGap >= l->layout.cap * 1.1);
         qInfo() << "в пузыре: размер с правкой" << l->layout.font->size() << ", без неё" << l0->layout.font->size() << ", воздух" << air << "при букве" << l->letter;
     }
 

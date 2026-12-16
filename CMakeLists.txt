@@ -114,6 +114,7 @@ qt_add_library(tbengine STATIC
     src/engine/Release.h src/engine/Release.cpp
     src/engine/Psd.h src/engine/Psd.cpp
     src/engine/Font.h src/engine/Font.cpp
+    src/engine/Typeset.h src/engine/Typeset.cpp
 )
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)

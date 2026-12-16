@@ -5,6 +5,7 @@
 #include "engine/Release.h"
 #include "engine/Psd.h"
 #include "engine/Font.h"
+#include "engine/Typeset.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -171,6 +172,164 @@ std::vector<Layer> psdStack(QSize page) {
     solidGroup.children = {g3, g4};
     stack.push_back(solidGroup);
     return stack;
+}
+// Эталонные случаи раскладки из старого typeset.py (tools/old_layout_gen.py): сколько сверено и что не совпало
+struct GoldenResult { int checked = 0, bad = 0, skipped = 0; QStringList notes; };
+GoldenResult runGolden(const QString &dir, const QString &fontDir) {
+    GoldenResult res;
+    QFile jf(dir + "/cases.json"), mf(dir + "/masks.bin");
+    if (!jf.open(QIODevice::ReadOnly) || !mf.open(QIODevice::ReadOnly)) {
+        res.notes << "нет файлов эталона в " + dir;
+        res.bad = 1;
+        return res;
+    }
+    const QByteArray mb = mf.readAll();
+    auto u32 = [&](qsizetype at) { return quint32(uchar(mb[at])) | (quint32(uchar(mb[at + 1])) << 8) | (quint32(uchar(mb[at + 2])) << 16) | (quint32(uchar(mb[at + 3])) << 24); };
+    std::vector<Typeset::Mask> masks;
+    qsizetype at = 4;
+    for (quint32 i = 0, n = u32(0); i < n; ++i) {
+        Typeset::Mask m;
+        m.h = int(u32(at));
+        m.w = int(u32(at + 4));
+        at += 8;
+        const int rowBytes = (m.w + 7) / 8;
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = (uchar(mb[at + qsizetype(y) * rowBytes + x / 8]) >> (7 - x % 8)) & 1;
+        at += qsizetype(rowBytes) * m.h;
+        masks.push_back(std::move(m));
+    }
+    const QJsonObject root = QJsonDocument::fromJson(jf.readAll()).object();
+    auto geomOf = [](const QJsonObject &g) {
+        Typeset::Geom o;
+        o.cx = g["cx"].toDouble();
+        o.cy = g["cy"].toDouble();
+        o.w = g["w"].toDouble();
+        o.h = g["h"].toDouble();
+        o.cap = g["cap"].toDouble();
+        o.hasSpacing = g.contains("spacing");
+        o.spacing = g["spacing"].toDouble(1.25);
+        o.align = g["align"].toString("center");
+        o.nLines = g["n_lines"].toInt();
+        o.vertical = g["vertical"].toBool();
+        o.maxW = g["max_w"].toDouble();
+        o.maxH = g["max_h"].toDouble();
+        return o;
+    };
+    auto note = [&](int i, const QString &what) {
+        ++res.bad;
+        if (res.notes.size() < 8)
+            res.notes << QString("случай %1: %2").arg(i).arg(what);
+    };
+    const QJsonArray cases = root["cases"].toArray();
+    for (int i = 0; i < cases.size(); ++i) {
+        const QJsonObject c = cases[i].toObject();
+        const QString path = fontDir + "/" + c["font"].toString();
+        if (!QFile::exists(path)) {
+            ++res.skipped;
+            continue;
+        }
+        const Typeset::Geom geom = geomOf(c["geom"].toObject());
+        const QString kind = c["kind"].toString();
+        std::optional<Typeset::Layout> lay;
+        if (kind == "box") {
+            lay = Typeset::layoutBox(c["text"].toString(), path, geom, c["scale"].toDouble(1.0), c["stroke"].toDouble(), c["manual"].toBool());
+        } else if (kind == "fixed") {
+            QStringList lines;
+            for (const QJsonValue &v : c["lines"].toArray())
+                lines << v.toString();
+            std::optional<QPointF> center;
+            if (c["center"].isArray())
+                center = QPointF(c["center"].toArray()[0].toDouble(), c["center"].toArray()[1].toDouble());
+            lay = Typeset::layoutFixed(lines, path, geom, center, c["mask"].isNull() ? nullptr : &masks[size_t(c["mask"].toInt())], c["stroke"].toDouble(), c["manual"].toBool());
+        } else {
+            QList<QPointF> centers;
+            for (const QJsonValue &v : c["centers"].toArray())
+                centers << QPointF(v.toArray()[0].toDouble(), v.toArray()[1].toDouble());
+            lay = Typeset::layoutShape(c["text"].toString(), path, geom, masks[size_t(c["mask"].toInt())], c["bubble"].toBool(), c["shared"].toBool(),
+                                       c["stroke"].toDouble(), c["manual"].toBool(), centers);
+        }
+        ++res.checked;
+        const QJsonValue outV = c["out"];
+        if (outV.isNull() != !lay.has_value()) {
+            note(i, kind + (lay ? ": у нас раскладка есть, у старого нет" : ": у старого раскладка есть, у нас нет"));
+            continue;
+        }
+        if (!lay)
+            continue;
+        const QJsonObject out = outV.toObject();
+        QStringList want;
+        for (const QJsonValue &v : out["lines"].toArray())
+            want << v.toString();
+        if (lay->font->size() != out["size"].toInt()) {
+            note(i, QString("%1: размер %2, у старого %3").arg(kind).arg(lay->font->size()).arg(out["size"].toInt()));
+            continue;
+        }
+        if (lay->lines != want) {
+            note(i, QString("%1: строки «%2», у старого «%3»").arg(kind, lay->lines.join(" / "), want.join(" / ")));
+            continue;
+        }
+        if (qAbs(lay->pitch - out["pitch"].toDouble()) > 1e-9 || qAbs(lay->cap - out["cap"].toDouble()) > 1e-9 || qAbs(lay->shrink - out["shrink"].toDouble()) > 1e-9) {
+            note(i, kind + ": шаг строк, высота букв или уменьшение не совпали");
+            continue;
+        }
+        if (kind == "shape" && (lay->hyph != out["hyph"].toInt() || lay->orph != out["orph"].toInt() || lay->nat != out["nat"].toInt())) {
+            note(i, "shape: счётчики переносов не совпали");
+            continue;
+        }
+        const bool wantCenter = out["center"].isArray();
+        if (wantCenter != lay->center.has_value()
+            || (wantCenter && (qAbs(lay->center->x() - out["center"].toArray()[0].toDouble()) > 1e-9 || qAbs(lay->center->y() - out["center"].toArray()[1].toDouble()) > 1e-9)))
+            note(i, kind + ": место (центр) не совпало");
+    }
+    // расстояние до края — как в OpenCV
+    for (const QJsonValue &v : root["dt"].toArray()) {
+        const QJsonObject d = v.toObject();
+        const Typeset::Mask &m = masks[size_t(d["mask"].toInt())];
+        const std::vector<float> dt = Typeset::distance(m);
+        size_t arg = 0;
+        double sum = 0;
+        for (size_t k = 0; k < dt.size(); ++k) {
+            sum += dt[k];
+            if (dt[k] > dt[arg])
+                arg = k;
+        }
+        ++res.checked;
+        bool ok = qAbs(double(dt[arg]) - d["max"].toDouble()) < 1e-4 && int(arg / size_t(m.w)) == d["fy"].toInt() && int(arg % size_t(m.w)) == d["fx"].toInt()
+                  && qAbs(sum - d["sum"].toDouble()) < 1e-3 * qMax(1.0, d["sum"].toDouble());
+        for (const QJsonValue &pv : d["probe"].toArray())
+            ok = ok && qAbs(double(dt[size_t(pv.toArray()[0].toInt()) * m.w + pv.toArray()[1].toInt()]) - pv.toArray()[2].toDouble()) < 1e-4;
+        if (!ok)
+            note(-1, QString("расстояние до края: маска %1 не совпала с OpenCV").arg(d["mask"].toInt()));
+    }
+    // кирпичики
+    const QJsonObject bricks = root["bricks"].toObject();
+    const QJsonObject hy = bricks["hyphen"].toObject();
+    for (auto it = hy.begin(); it != hy.end(); ++it) {
+        QList<int> want;
+        for (const QJsonValue &v : it.value().toArray())
+            want << v.toInt();
+        ++res.checked;
+        if (Typeset::hyphenPoints(it.key()) != want)
+            note(-1, "переносы в слове «" + it.key() + "»");
+    }
+    for (const char *key : {"pieces", "pieces_plain"}) {
+        const QJsonObject ps = bricks[key].toObject();
+        for (auto it = ps.begin(); it != ps.end(); ++it) {
+            const QList<Typeset::Piece> got = QByteArray(key) == "pieces" ? Typeset::makePieces(it.key(), true) : Typeset::pieces(it.key());
+            const QJsonArray want = it.value().toArray();
+            ++res.checked;
+            bool ok = got.size() == want.size();
+            for (int k = 0; ok && k < got.size(); ++k) {
+                const QJsonArray w = want[k].toArray();
+                ok = got[k].text == w[0].toString() && got[k].space == w[1].toBool() && (w.size() < 3 || got[k].soft == w[2].toBool());
+            }
+            if (!ok)
+                note(-1, QString("куски текста (%1) «%2»").arg(key, it.key()));
+        }
+    }
+    return res;
 }
 QImage decoded(const QByteArray &d) {
     QImage img;
@@ -1203,6 +1362,25 @@ private slots:
         qInfo().noquote() << QString("Замер букв: сверено %1 чисел, не совпало %2, наибольшее отличие %3 точки, шрифтов нет: %4").arg(checked).arg(bad).arg(worst).arg(skipped);
         QVERIFY2(checked > 0, "ни одного шрифта из набора не найдено");
         QVERIFY2(bad == 0, qPrintable(worstWhat));
+    }
+    // Раскладка как у старого Transbik: случаи на шрифте Inter из проекта (идут всегда, и на сборке для Windows)
+    void layoutLikeOldTransbik() {
+        const GoldenResult r = runGolden(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/layout"), QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts"));
+        qInfo().noquote() << QString("Раскладка (Inter): сверено %1, не совпало %2, пропущено %3").arg(r.checked).arg(r.bad).arg(r.skipped);
+        QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        QVERIFY(r.checked > 200 && r.skipped == 0);
+    }
+    // То же на шрифтах Дмитрия и на настоящих случаях из его главы — данные лежат только у разработчика
+    // (чужие шрифты и тексты в проект не кладутся): TRANSBIK_GOLDEN_LOCAL — папки через «;», TRANSBIK_TEST_FONTS — шрифты
+    void layoutLikeOldTransbikLocal() {
+        const QString dirs = qEnvironmentVariable("TRANSBIK_GOLDEN_LOCAL"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (dirs.isEmpty() || fonts.isEmpty())
+            QSKIP("нет местных эталонов (TRANSBIK_GOLDEN_LOCAL, TRANSBIK_TEST_FONTS)");
+        for (const QString &dir : dirs.split(';', Qt::SkipEmptyParts)) {
+            const GoldenResult r = runGolden(dir, fonts);
+            qInfo().noquote() << QString("Раскладка (%1): сверено %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(r.checked).arg(r.bad).arg(r.skipped);
+            QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        }
     }
 };
 

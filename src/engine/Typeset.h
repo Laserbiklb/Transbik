@@ -1,0 +1,60 @@
+#pragma once
+#include "Font.h"
+#include <QImage>
+#include <QPointF>
+#include <QStringList>
+#include <memory>
+#include <optional>
+#include <vector>
+
+// Вёрстка текста: как фраза ложится в рамку или в пузырь. Перенос алгоритмов старого Transbik (typeset.py)
+// один в один — те же шаги, числа и порядок сравнений, чтобы строки и размер выходили такими же.
+namespace Typeset {
+// Что известно о месте оригинального текста (числа разбора)
+struct Geom {
+    double cx = 0, cy = 0;      // центр блока
+    double w = 0, h = 0;        // размер блока
+    double cap = 0;             // высота прописной буквы
+    double spacing = 1.25;      // шаг строк в высотах букв
+    bool hasSpacing = false;    // spacing задан (иначе в каждом месте своё значение по умолчанию)
+    QString align = QStringLiteral("center");
+    int nLines = 0;
+    bool vertical = false;
+    double maxW = 0, maxH = 0;  // сколько места вокруг (0 — неизвестно)
+};
+
+// Свободное место: true — можно ставить текст
+struct Mask {
+    int w = 0, h = 0;
+    std::vector<quint8> bits; // по байту на точку
+    bool at(int x, int y) const { return bits[size_t(y) * w + x] != 0; }
+    bool empty() const { return w == 0 || h == 0; }
+};
+
+struct Layout {
+    std::shared_ptr<FontFace> font;
+    QStringList lines;
+    double pitch = 0, cap = 0, shrink = 0;
+    int hyph = 0, orph = 0, nat = 0;
+    std::optional<QPointF> center;
+};
+
+// Кирпичики (открыты для автотестов)
+QList<int> hyphenPoints(const QString &word);
+struct Piece { QString text; bool space = false; bool soft = false; };
+QList<Piece> makePieces(const QString &text, bool hyphenate, const QSet<QString> *only = nullptr);
+QList<Piece> pieces(const QString &text);
+std::optional<QStringList> wrap(const QString &text, const FontFace &font, double maxw);
+double lineWidth(const QString &line, const FontFace &font, double cap);
+// Расстояние до края свободного места — как cv2.distanceTransform(DIST_L2, 5) по маске с рамкой в одну точку
+std::vector<float> distance(const Mask &free);
+
+// Текст в рамке оригинала (поверх рисунка) — как layout()
+Layout layoutBox(const QString &text, const QString &fontPath, const Geom &geom, double scale = 1.0, double stroke = 0.0, bool manual = false);
+// Строки расставлены вручную — как layout_fixed(); center — место из обычной раскладки (если есть)
+Layout layoutFixed(const QStringList &lines, const QString &fontPath, const Geom &geom, std::optional<QPointF> center, const Mask *free,
+                   double stroke = 0.0, bool manual = false);
+// Текст по свободному месту (пузырь) — как layout_shape(); пусто — не поместился
+std::optional<Layout> layoutShape(const QString &text, const QString &fontPath, const Geom &geom, const Mask &free, bool bubble,
+                                  bool shared = false, double stroke = 0.0, bool manual = false, const QList<QPointF> &centers = {});
+}

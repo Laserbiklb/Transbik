@@ -21,6 +21,20 @@ Window {
 
     property string screen: "start"   // start | chapter
 
+    // Полный экран (F): окно на весь экран без рамки и заголовка; ещё раз F или Esc — обратно
+    property bool fullScreen: false
+    property int beforeFull: Window.Windowed
+    function toggleFullScreen() {
+        if (!fullScreen) { beforeFull = visibility === Window.Maximized ? Window.Maximized : Window.Windowed; fullScreen = true; showFullScreen() }
+        else { fullScreen = false; if (beforeFull === Window.Maximized) showMaximized(); else showNormal() }
+    }
+    readonly property bool dialogOpen: picker.visible || openError.visible || relinkDialog.visible
+    Shortcut { sequences: ["F"]; enabled: !win.dialogOpen; onActivated: win.toggleFullScreen() }
+    Shortcut { sequences: ["Esc"]; enabled: win.fullScreen && !win.dialogOpen; onActivated: win.toggleFullScreen() }
+    // Tab — спрятать все панели, видна только страница; ещё раз — вернуть.
+    // Shift+Tab — всё, кроме панели инструментов (она появится в мастерской; пока прячет то же самое)
+    Shortcut { sequences: ["Tab", "Shift+Tab"]; enabled: win.screen === "chapter" && !win.dialogOpen; onActivated: chapterScreen.panelsHidden = !chapterScreen.panelsHidden }
+
     Connections {
         target: Recent
         function onChapterOpened(id, folder) {
@@ -45,6 +59,8 @@ Window {
         id: titleBar
         window: win
         width: parent.width
+        visible: !win.fullScreen
+        height: win.fullScreen ? 0 : Theme.titleBar
         chapter: win.screen === "chapter"
         chapterName: Chapter.name
         saveState: Chapter.saveState
@@ -159,8 +175,10 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (App.devAction !== "chapter" && App.devAction !== "zoom") win.screen = "start"
+        if (["chapter", "zoom", "tab", "full"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
+        if (App.devAction === "tab") chapterScreen.panelsHidden = true
+        if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }
         if (App.devAction === "picker") picker.open()
         if (App.devAction === "undo") undoToast.show("«" + Recent.remove(2) + "» убрана из списка. Папка на месте.")
         if (App.devAction === "nopics") openError.show("В папке нет картинок", "/x/Видео")

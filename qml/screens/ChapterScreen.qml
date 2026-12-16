@@ -5,10 +5,12 @@ import Transbik
 Item {
     id: root
     property alias view: page
+    property bool panelsHidden: false   // Tab: спрятать все панели, видна только страница
 
     // ---- Страницы слева: миниатюры ----
     Rectangle {
         id: rail
+        visible: !root.panelsHidden
         width: 108; height: parent.height
         color: Theme.panel
         TText { x: 12; height: 40; verticalAlignment: Text.AlignVCenter; text: "Страницы"; size: 12; w: 600; color: Theme.dim }
@@ -52,8 +54,8 @@ Item {
     // ---- Страница посередине ----
     Rectangle {
         id: center
-        x: rail.width + 1
-        width: parent.width - rail.width - side.width - 2
+        x: root.panelsHidden ? 0 : rail.width + 1
+        width: root.panelsHidden ? parent.width : parent.width - rail.width - side.width - 2
         height: parent.height
         color: Theme.deep
 
@@ -68,6 +70,7 @@ Item {
 
         // Кнопки шага «Найти текст» (сам поиск — на этапе «Основной путь»)
         Row {
+            visible: !root.panelsHidden
             x: 16; y: 14
             spacing: 8
             TButton { kind: "primary"; icon: Icons.play; text: "Найти текст"; on: false }
@@ -121,6 +124,7 @@ Item {
     // ---- Справа: фразы страницы ----
     Rectangle {
         id: side
+        visible: !root.panelsHidden
         anchors.right: parent.right
         width: Math.min(380, Math.max(340, parent.width - 108 - 960))
         height: parent.height

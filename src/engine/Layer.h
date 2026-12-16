@@ -13,6 +13,9 @@ struct Layer {
     Kind kind = Kind::Raster;
     QString id;
     QString name;
+    // Что это за слой: original — оригинал страницы (картинка берётся из папки главы, в проекте не хранится),
+    // clean — чистая страница, image — вставленная картинка, paint — слой кистей, group — группа
+    QString role;
     bool visible = true;
     float opacity = 1.0f;                       // 0…1
     Blend::Mode blend = Blend::Mode::Normal;

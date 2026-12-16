@@ -81,19 +81,14 @@ QString Chapter::open(const QString &id, const QString &folder) {
         qWarning().noquote() << "Проект главы не открылся:" << err;
         return QStringLiteral("Проект главы не открылся: ") + err;
     }
-    // Отпечаток страницы остаётся прежним, пока файл не менялся (то же имя, размер и дата)
-    QHash<QString, Project::Page> known;
-    for (const Project::Page &pg : m_project.pages())
-        known.insert(pg.file, pg);
-    QList<Project::Page> rec;
+    // Страницы получают постоянные номера (pid): работа над страницей не теряется,
+    // если файл переименовали или страницы переставили. Отпечаток остаётся прежним, пока файл не менялся.
+    QList<Project::Page> scanned;
     for (const QString &p : pages) {
         const QFileInfo fi(p);
-        Project::Page pg{fi.fileName(), fi.size(), fi.lastModified().toMSecsSinceEpoch(), {}};
-        const auto old = known.constFind(pg.file);
-        if (old != known.constEnd() && old->size == pg.size && old->mtimeMs == pg.mtimeMs)
-            pg.hash = old->hash;
-        rec << pg;
+        scanned << Project::Page{fi.fileName(), fi.size(), fi.lastModified().toMSecsSinceEpoch(), {}, {}};
     }
+    const QList<Project::Page> rec = Project::reconcile(scanned, m_project.pages());
     m_project.setPages(rec);
     m_project.setMeta(QStringLiteral("folder"), folder);
 

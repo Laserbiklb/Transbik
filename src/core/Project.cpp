@@ -1,5 +1,6 @@
 #include "Project.h"
 #include <QDir>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
@@ -34,11 +35,28 @@ bool Project::open(const QString &dir, QString *error) {
     const int schema = meta(QStringLiteral("schema"), 0).toInt();
     if (schema > kSchema)
         return fail(QStringLiteral("Эта глава сделана в более новой версии Transbik 2"));
-    if (schema < 1) {
-        if (!m_db.transaction()
-            || !exec(QStringLiteral("CREATE TABLE IF NOT EXISTS pages (idx INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER, mtime INTEGER, hash BLOB)"))
-            || !setMeta(QStringLiteral("schema"), kSchema) || !m_db.commit())
+    // Схема растёт только добавлением: проекты прошлых версий открываются и дополняются на месте
+    if (schema < kSchema) {
+        if (!m_db.transaction())
             return fail(m_db.lastError().text());
+        bool ok = exec(QStringLiteral("CREATE TABLE IF NOT EXISTS pages (idx INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER, mtime INTEGER, hash BLOB, pid TEXT)"));
+        QSet<QString> cols;
+        QSqlQuery info(m_db);
+        if (info.exec(QStringLiteral("PRAGMA table_info(pages)")))
+            while (info.next())
+                cols << info.value(1).toString();
+        if (ok && !cols.contains(QStringLiteral("hash")))
+            ok = exec(QStringLiteral("ALTER TABLE pages ADD COLUMN hash BLOB"));
+        if (ok && !cols.contains(QStringLiteral("pid")))
+            ok = exec(QStringLiteral("ALTER TABLE pages ADD COLUMN pid TEXT"));
+        ok = ok && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS docs (pid TEXT PRIMARY KEY, json BLOB NOT NULL)"))
+                && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS blobs (key BLOB PRIMARY KEY, data BLOB NOT NULL)"))
+                && setMeta(QStringLiteral("schema"), kSchema);
+        if (!ok || !m_db.commit()) {
+            const QString why = m_db.lastError().text();
+            m_db.rollback();
+            return fail(why);
+        }
     }
     return true;
 }
@@ -82,9 +100,9 @@ bool Project::setMetaMany(const QList<QPair<QString, QVariant>> &values) {
 QList<Project::Page> Project::pages() const {
     QList<Page> out;
     QSqlQuery q(m_db);
-    if (q.exec(QStringLiteral("SELECT file, size, mtime, hash FROM pages ORDER BY idx")))
+    if (q.exec(QStringLiteral("SELECT file, size, mtime, hash, pid FROM pages ORDER BY idx")))
         while (q.next())
-            out << Page{q.value(0).toString(), q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toByteArray()};
+            out << Page{q.value(0).toString(), q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toByteArray(), q.value(4).toString()};
     return out;
 }
 
@@ -93,13 +111,14 @@ bool Project::setPages(const QList<Page> &pages) {
         return false;
     QSqlQuery q(m_db);
     bool ok = q.exec(QStringLiteral("DELETE FROM pages"));
-    q.prepare(QStringLiteral("INSERT INTO pages(idx, file, size, mtime, hash) VALUES(?, ?, ?, ?, ?)"));
+    q.prepare(QStringLiteral("INSERT INTO pages(idx, file, size, mtime, hash, pid) VALUES(?, ?, ?, ?, ?, ?)"));
     for (int i = 0; ok && i < pages.size(); ++i) {
         q.addBindValue(i);
         q.addBindValue(pages[i].file);
         q.addBindValue(pages[i].size);
         q.addBindValue(pages[i].mtimeMs);
         q.addBindValue(pages[i].hash.isEmpty() ? QVariant(QMetaType(QMetaType::QByteArray)) : QVariant(pages[i].hash));
+        q.addBindValue(pages[i].pid);
         ok = q.exec();
     }
     if (!ok) {
@@ -107,4 +126,107 @@ bool Project::setPages(const QList<Page> &pages) {
         return false;
     }
     return m_db.commit();
+}
+
+QList<Project::Page> Project::reconcile(const QList<Page> &scanned, const QList<Page> &known) {
+    QList<Page> out = scanned;
+    QList<bool> used(known.size(), false);
+    auto take = [&](Page &p, int k) {
+        p.pid = known[k].pid;
+        if (p.hash.isEmpty() && known[k].size == p.size && known[k].mtimeMs == p.mtimeMs)
+            p.hash = known[k].hash; // файл не менялся — отпечаток прежний
+        used[k] = true;
+    };
+    // 1. То же имя: тот же файл (не менялся) или то же содержимое
+    for (Page &p : out)
+        for (int k = 0; k < known.size(); ++k) {
+            if (used[k] || known[k].pid.isEmpty() || known[k].file != p.file)
+                continue;
+            const bool same = (known[k].size == p.size && known[k].mtimeMs == p.mtimeMs)
+                              || (!p.hash.isEmpty() && p.hash == known[k].hash);
+            if (same) { take(p, k); break; }
+        }
+    // 2. Имя другое, содержимое то же: файл переименовали
+    for (Page &p : out) {
+        if (!p.pid.isEmpty() || p.hash.isEmpty())
+            continue;
+        for (int k = 0; k < known.size(); ++k)
+            if (!used[k] && !known[k].pid.isEmpty() && known[k].size == p.size && known[k].hash == p.hash) { take(p, k); break; }
+    }
+    // 3. То же имя, но файл заменили другим (улучшили, пересохранили): страница та же по месту в главе
+    for (Page &p : out) {
+        if (!p.pid.isEmpty())
+            continue;
+        for (int k = 0; k < known.size(); ++k)
+            if (!used[k] && !known[k].pid.isEmpty() && known[k].file == p.file) { p.pid = known[k].pid; used[k] = true; break; }
+    }
+    // Проект прошлой версии (страницы ещё без номеров): отпечаток неизменённого файла всё равно прежний
+    for (Page &p : out) {
+        if (!p.hash.isEmpty())
+            continue;
+        for (const Page &k : known)
+            if (k.file == p.file && k.size == p.size && k.mtimeMs == p.mtimeMs && !k.hash.isEmpty()) { p.hash = k.hash; break; }
+    }
+    for (Page &p : out)
+        if (p.pid.isEmpty())
+            p.pid = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    return out;
+}
+
+QByteArray Project::doc(const QString &pid) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT json FROM docs WHERE pid = ?"));
+    q.addBindValue(pid);
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray();
+}
+
+bool Project::setDoc(const QString &pid, const QByteArray &json) {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT INTO docs(pid, json) VALUES(?, ?) ON CONFLICT(pid) DO UPDATE SET json = excluded.json"));
+    q.addBindValue(pid);
+    q.addBindValue(json);
+    return q.exec();
+}
+
+bool Project::hasBlob(const QByteArray &key) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM blobs WHERE key = ?"));
+    q.addBindValue(key);
+    return q.exec() && q.next();
+}
+
+QByteArray Project::blob(const QByteArray &key) const {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT data FROM blobs WHERE key = ?"));
+    q.addBindValue(key);
+    return q.exec() && q.next() ? q.value(0).toByteArray() : QByteArray();
+}
+
+bool Project::putBlob(const QByteArray &key, const QByteArray &data) {
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("INSERT OR IGNORE INTO blobs(key, data) VALUES(?, ?)"));
+    q.addBindValue(key);
+    q.addBindValue(data);
+    return q.exec();
+}
+
+int Project::dropBlobsExcept(const QSet<QByteArray> &used) {
+    QList<QByteArray> gone;
+    QSqlQuery q(m_db);
+    if (q.exec(QStringLiteral("SELECT key FROM blobs")))
+        while (q.next())
+            if (!used.contains(q.value(0).toByteArray()))
+                gone << q.value(0).toByteArray();
+    if (gone.isEmpty() || !m_db.transaction())
+        return 0;
+    QSqlQuery d(m_db);
+    d.prepare(QStringLiteral("DELETE FROM blobs WHERE key = ?"));
+    for (const QByteArray &k : std::as_const(gone)) {
+        d.addBindValue(k);
+        if (!d.exec()) {
+            m_db.rollback();
+            return 0;
+        }
+    }
+    return m_db.commit() ? int(gone.size()) : 0;
 }

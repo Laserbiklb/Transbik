@@ -107,9 +107,10 @@ qt_add_library(tbengine STATIC
     src/engine/Blend.h src/engine/Blend.cpp
     src/engine/Layer.h
     src/engine/Compositor.h src/engine/Compositor.cpp
+    src/engine/PageDoc.h src/engine/PageDoc.cpp
 )
 target_include_directories(tbengine PUBLIC src)
-target_link_libraries(tbengine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent)
+target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::Concurrent)
 if(MSVC)
     target_compile_options(tbengine PRIVATE /utf-8)
 endif()

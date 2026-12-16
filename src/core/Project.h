@@ -1,5 +1,6 @@
 #pragma once
 #include <QList>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QString>
 #include <QVariant>
@@ -9,7 +10,7 @@
 // Новые версии Transbik 2 всегда открывают проекты прошлых версий (номер схемы в meta.schema).
 class Project {
 public:
-    struct Page { QString file; qint64 size = 0; qint64 mtimeMs = 0; QByteArray hash; }; // hash — отпечаток содержимого (SHA-1), пусто — ещё не посчитан
+    struct Page { QString file; qint64 size = 0; qint64 mtimeMs = 0; QByteArray hash; QString pid; }; // hash — отпечаток содержимого (SHA-1), пусто — ещё не посчитан
 
     Project() = default;
     ~Project();
@@ -28,7 +29,28 @@ public:
     QList<Page> pages() const;
     bool setPages(const QList<Page> &pages);
 
-    static constexpr int kSchema = 1;
+    // Постоянные номера страниц. Работа над страницей (слои, фразы) привязана к её pid, а не к имени файла
+    // и не к порядку: файл можно переименовать, страницы — переставить или добавить.
+    // scanned — страницы папки сейчас (без pid); known — как их запомнил проект. Узнаёт страницу по имени
+    // (если файл не менялся или отпечаток тот же), иначе по отпечатку (файл переименовали); остальным даёт новый pid.
+    static QList<Page> reconcile(const QList<Page> &scanned, const QList<Page> &known);
+
+    // Документ страницы (слои без картинок) — текстом JSON
+    QByteArray doc(const QString &pid) const;
+    bool setDoc(const QString &pid, const QByteArray &json);
+
+    // Картинки слоёв: ключ — отпечаток содержимого, одинаковые картинки хранятся один раз
+    bool hasBlob(const QByteArray &key) const;
+    QByteArray blob(const QByteArray &key) const;
+    bool putBlob(const QByteArray &key, const QByteArray &data);
+    // Убрать картинки, на которые больше не ссылается ни один документ; сколько убрано
+    int dropBlobsExcept(const QSet<QByteArray> &used);
+
+    bool transaction() { return m_db.transaction(); }
+    bool commit() { return m_db.commit(); }
+    void rollback() { m_db.rollback(); }
+
+    static constexpr int kSchema = 2;
 
 private:
     bool exec(const QString &sql);

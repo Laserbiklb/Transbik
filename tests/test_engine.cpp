@@ -1,5 +1,9 @@
 #include "engine/Blend.h"
 #include "engine/Compositor.h"
+#include "engine/PageDoc.h"
+#include "core/Project.h"
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QtTest>
 
 using Blend::Mode;
@@ -273,6 +277,145 @@ private slots:
         out = Compositor::flatten({bg, g, tint}, page);
         NEAR(at(out, 0, 0), 0, 255, 0, 255);
         NEAR(at(out, 1, 1), 200, 100, 50, 255);
+    }
+
+    // ---- Страницы и слои в проекте главы ----
+    void pageIds() {
+        using P = Project::Page;
+        const QByteArray h1("hash-1"), h2("hash-2"), h3("hash-3");
+        const QList<P> known{{"1.png", 10, 100, h1, "pid-a"}, {"2.png", 20, 200, h2, "pid-b"}, {"3.png", 30, 300, h3, "pid-c"}};
+        // Ничего не менялось: номера и отпечатки прежние (отпечаток заново считать не нужно)
+        QList<P> r = Project::reconcile({{"1.png", 10, 100, {}, {}}, {"2.png", 20, 200, {}, {}}, {"3.png", 30, 300, {}, {}}}, known);
+        QCOMPARE(r[0].pid, QString("pid-a"));
+        QCOMPARE(r[2].pid, QString("pid-c"));
+        QCOMPARE(r[1].hash, h2);
+        // Файл переименовали и страницы переставили: страница узнаётся по содержимому
+        r = Project::reconcile({{"b.png", 20, 999, h2, {}}, {"a.png", 10, 998, h1, {}}}, known);
+        QCOMPARE(r[0].pid, QString("pid-b"));
+        QCOMPARE(r[1].pid, QString("pid-a"));
+        // Файл заменили другим с тем же именем (пересохранили): страница та же, отпечаток — новый (пустой до пересчёта)
+        r = Project::reconcile({{"1.png", 11, 555, {}, {}}}, known);
+        QCOMPARE(r[0].pid, QString("pid-a"));
+        QVERIFY(r[0].hash.isEmpty());
+        // Новая страница получает новый номер, старые его не теряют
+        r = Project::reconcile({{"0.png", 5, 50, {}, {}}, {"1.png", 10, 100, {}, {}}}, known);
+        QVERIFY(!r[0].pid.isEmpty() && r[0].pid != "pid-a" && r[0].pid != "pid-b" && r[0].pid != "pid-c");
+        QCOMPARE(r[1].pid, QString("pid-a"));
+        // Два одинаковых по содержимому файла не получают один номер
+        r = Project::reconcile({{"x.png", 10, 1, h1, {}}, {"y.png", 10, 2, h1, {}}}, known);
+        QCOMPARE(r[0].pid, QString("pid-a"));
+        QVERIFY(r[1].pid != r[0].pid && !r[1].pid.isEmpty());
+        // Проект без номеров (сделан прошлой версией): все страницы получают номера
+        r = Project::reconcile({{"1.png", 10, 100, {}, {}}}, {{"1.png", 10, 100, h1, {}}});
+        QVERIFY(!r[0].pid.isEmpty());
+        QCOMPARE(r[0].hash, h1);
+    }
+
+    void oldProjectOpens() {
+        // Проект прошлой версии (схема 1, без номеров страниц и без слоёв) открывается и дополняется на месте
+        QTemporaryDir dir;
+        const QString file = dir.filePath("project.sqlite");
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "old");
+            db.setDatabaseName(file);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value)"));
+            QVERIFY(q.exec("CREATE TABLE pages (idx INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER, mtime INTEGER, hash BLOB)"));
+            QVERIFY(q.exec("INSERT INTO meta VALUES('schema', 1), ('page', 4)"));
+            QVERIFY(q.exec("INSERT INTO pages VALUES(0, '1.png', 10, 100, x'aabb')"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("old");
+        Project p;
+        QString err;
+        QVERIFY2(p.open(dir.path(), &err), qPrintable(err));
+        QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
+        QCOMPARE(p.meta("page").toInt(), 4);                 // прежнее на месте
+        QCOMPARE(p.pages().size(), 1);
+        QCOMPARE(p.pages()[0].hash, QByteArray::fromHex("aabb"));
+        QVERIFY(p.pages()[0].pid.isEmpty());
+        QVERIFY(p.setDoc("pid", "{}"));                      // новые таблицы появились
+    }
+
+    void docRoundTrip() {
+        QTemporaryDir dir;
+        PageDoc::Doc doc;
+        doc.size = QSize(40, 30);
+        QImage pic(7, 5, QImage::Format_RGBA8888);           // ширина не кратна 4 — проверка построчной записи
+        for (int y = 0; y < 5; ++y)
+            for (int x = 0; x < 7; ++x)
+                pic.setPixelColor(x, y, QColor(x * 30, y * 50, x * y, 255 - x * 20));
+        Layer orig = raster("orig", solid(40, 30, Qt::white));
+        orig.role = "original";
+        orig.name = "Оригинал";
+        Layer img = raster("img", pic, QPoint(-3, 12));
+        img.role = "image";
+        img.name = "Картинка 1";
+        img.opacity = 0.35f;
+        img.blend = Mode::SoftLight;
+        img.clip = true;
+        img.visible = false;
+        img.mask = QImage(3, 3, QImage::Format_Grayscale8);
+        img.mask.fill(77);
+        img.maskPos = QPoint(2, -1);
+        img.maskOutside = 0;
+        img.maskEnabled = false;
+        Layer g;
+        g.kind = Layer::Kind::Group;
+        g.id = "g";
+        g.name = "Группа";
+        g.role = "group";
+        g.passThrough = false;
+        g.children = {raster("twin", pic), img};
+        doc.layers = {orig, g};
+        QSet<QByteArray> used;
+        {
+            Project p;
+            QVERIFY(p.open(dir.path()));
+            QVERIFY(PageDoc::save(p, "page-1", doc, &used));
+            QCOMPARE(used.size(), 2);                        // одна картинка на два слоя + маска; оригинал не хранится
+            QVERIFY(PageDoc::save(p, "page-1", doc));        // повторное сохранение ничего не дублирует
+        }
+        Project p;
+        QVERIFY(p.open(dir.path()));
+        PageDoc::Doc back;
+        QString err;
+        QVERIFY2(PageDoc::load(p, "page-1", back, &err), qPrintable(err));
+        QCOMPARE(back.size, QSize(40, 30));
+        QCOMPARE(back.layers.size(), size_t(2));
+        QCOMPARE(back.layers[0].role, QString("original"));
+        QVERIFY(back.layers[0].image.isNull());              // оригинал берётся из папки главы
+        const Layer &bg = back.layers[1];
+        QCOMPARE(bg.kind, Layer::Kind::Group);
+        QVERIFY(!bg.passThrough);
+        QCOMPARE(bg.children.size(), size_t(2));
+        const Layer &bi = bg.children[1];
+        QCOMPARE(bi.name, QString("Картинка 1"));
+        QCOMPARE(bi.image, pic);                             // точка в точку
+        QCOMPARE(bi.pos, QPoint(-3, 12));
+        QVERIFY(feq(bi.opacity, 0.35f));
+        QCOMPARE(bi.blend, Mode::SoftLight);
+        QVERIFY(bi.clip && !bi.visible && !bi.maskEnabled);
+        QCOMPARE(bi.mask, img.mask);
+        QCOMPARE(bi.maskPos, QPoint(2, -1));
+        QCOMPARE(bi.maskOutside, quint8(0));
+        QCOMPARE(PageDoc::usedBlobs(p, "page-1"), used);
+        // Собранная картинка до и после записи одна и та же
+        back.layers[0].image = orig.image;
+        QCOMPARE(Compositor::flatten(back.layers, back.size), Compositor::flatten(doc.layers, doc.size));
+        // Уборка: слой удалили — его картинка уходит, остальное остаётся
+        back.layers[1].children.clear();
+        QSet<QByteArray> now;
+        QVERIFY(PageDoc::save(p, "page-1", back, &now));
+        QCOMPARE(p.dropBlobsExcept(now), 2);
+        QCOMPARE(p.dropBlobsExcept(now), 0);
+        // Нет документа и испорченный документ — понятный отказ, без падения
+        PageDoc::Doc none;
+        QVERIFY(!PageDoc::load(p, "нет", none, &err));
+        QVERIFY(p.setDoc("bad", "не json"));
+        QVERIFY(!PageDoc::load(p, "bad", none, &err));
+        QVERIFY(PageDoc::unpackImage("мусор").isNull());
     }
 
     void dissolve() {

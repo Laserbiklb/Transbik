@@ -639,7 +639,7 @@ private slots:
             QCOMPARE(tiny.quality, 1);
             QCOMPARE(tiny.loss, Export::Loss::Strong);
         }
-        // WebP без потерь не влез — переходит на сжатие с потерями
+        // WebP без потерь не влез — остаётся без потерь, файл тот же, пометка красная
         Export::Options w;
         w.format = Export::Format::Webp;
         w.lossless = true;
@@ -647,7 +647,10 @@ private slots:
         QVERIFY(exact.ok && exact.lossless);
         w.maxBytes = exact.data.size() / 3;
         const Export::Result squeezed = Export::encode(page, w);
-        QVERIFY(squeezed.ok && squeezed.fits && !squeezed.lossless && squeezed.data.size() <= w.maxBytes);
+        QVERIFY(squeezed.ok && !squeezed.fits && squeezed.lossless);
+        QCOMPARE(squeezed.data, exact.data);
+        QCOMPARE(squeezed.loss, Export::Loss::Strong);
+        QCOMPARE(squeezed.tries, 1);
         // PNG: без потерь всегда; не влез — честно fits = false
         Export::Options p;
         p.maxBytes = 1000;
@@ -655,6 +658,7 @@ private slots:
         QVERIFY(png.ok && !png.fits && png.lossless);
         QCOMPARE(decoded(png.data).convertToFormat(QImage::Format_RGB888), page);
         QCOMPARE(png.tries, 2);
+        QCOMPARE(png.loss, Export::Loss::Strong); // не влез — красный, число цветов не уменьшается
         // пороги пометки
         QCOMPARE(Export::lossOf(45), Export::Loss::None);
         QCOMPARE(Export::lossOf(36), Export::Loss::Slight);

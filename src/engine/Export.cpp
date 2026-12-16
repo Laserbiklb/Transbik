@@ -261,6 +261,9 @@ Result encode(const QImage &page, const Options &o, const Meta &meta) {
                 r.data = hard;
         }
         r.fits = fits(r.data);
+        // PNG не ужимается с потерями (число цветов не трогаем): не влез — остаётся как есть, поле красное
+        if (!r.fits)
+            r.loss = Loss::Strong;
         r.ok = true;
         return r;
     }
@@ -282,8 +285,18 @@ Result encode(const QImage &page, const Options &o, const Meta &meta) {
         return r;
     }
 
+    // WebP «без потерь» остаётся без потерь: не влез — файл как есть, поле красное (решение 16 декабря)
+    if (webp && o.lossless) {
+        r.ok = true;
+        r.data = base;
+        r.quality = 100;
+        r.lossless = true;
+        r.fits = false;
+        r.loss = Loss::Strong;
+        return r;
+    }
     // Не влез: ищем самое высокое качество, при котором влезает (делением пополам)
-    int lo = 1, hi = webp && o.lossless ? 100 : wanted - 1, best = 0;
+    int lo = 1, hi = wanted - 1, best = 0;
     QByteArray bestData;
     while (lo <= hi) {
         const int mid = (lo + hi) / 2;

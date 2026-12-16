@@ -110,9 +110,14 @@ qt_add_library(tbengine STATIC
     src/engine/Compositor.h src/engine/Compositor.cpp
     src/engine/PageDoc.h src/engine/PageDoc.cpp
     src/engine/GpuCompositor.h src/engine/GpuCompositor.cpp
+    src/engine/Export.h src/engine/Export.cpp
 )
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)
+# Свои кодировщики готовых файлов: libjpeg-turbo (JPG) и libwebp (WebP)
+find_package(JPEG REQUIRED)
+find_package(WebP CONFIG REQUIRED)
+target_link_libraries(tbengine PRIVATE JPEG::JPEG WebP::webp WebP::libwebpmux)
 # На Windows шейдеры собираются заранее (в готовый код Direct3D): первое открытие главы не ждёт их сборки
 if(WIN32)
     set(TB_SHADER_PRECOMPILE PRECOMPILE)

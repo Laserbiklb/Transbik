@@ -25,6 +25,19 @@ jobs:
         if: steps.qtcache.outputs.cache-hit != 'true'
         run: python tools/get_qt.py ${{ env.QT_VERSION }} C:\Qt
 
+      - name: Библиотеки сжатия из запаса
+        id: libcache
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-x64-windows-static-md-libjpeg-turbo-libwebp-1
+
+      - name: Собрать библиотеки сжатия (libjpeg-turbo, libwebp)
+        if: steps.libcache.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md || exit /b 1
+
       - name: Собрать и проверить
         shell: cmd
         run: |
@@ -34,7 +47,7 @@ jobs:
           set "QT=C:\Qt\%QT_VERSION%\msvc2022_64"
           set "PATH=%QT%\bin;%PATH%"
           rem ---- Сначала сборка с ключами для проверок: автотесты и проверка окна на настоящей Windows ----
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%" -DTRANSBIK_DEV=ON || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%;C:\vcpkg\installed\x64-windows-static-md" -DTRANSBIK_DEV=ON || exit /b 1
           cmake --build build || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           ctest --test-dir build --output-on-failure || exit /b 1

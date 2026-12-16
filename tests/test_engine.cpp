@@ -1,6 +1,12 @@
 #include "engine/Blend.h"
 #include "engine/Compositor.h"
 #include "engine/PageDoc.h"
+#include "engine/Export.h"
+#include <QBuffer>
+#include <QImageWriter>
+#include <QPainter>
+#include <QRandomGenerator>
+#include <QTemporaryDir>
 #include "core/Project.h"
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -28,6 +34,57 @@ bool near(QColor a, int r, int g, int b, int al, int tol = 1) {
 #define NEAR(color, r, g, b, a) \
     QVERIFY2(near(color, r, g, b, a), qPrintable(QString("получилось %1 %2 %3 %4").arg((color).red()).arg((color).green()).arg((color).blue()).arg((color).alpha())))
 bool feq(float a, float b, float tol = 1e-4f) { return std::fabs(a - b) <= tol; }
+// Пробная «страница комикса»: градиент, цветные пятна с чёрной обводкой, красный и чёрный текст
+QImage comicPage(int w = 1200, int h = 1800) {
+    QImage img(w, h, QImage::Format_RGB888);
+    img.fill(Qt::white);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing);
+    QLinearGradient g(0, 0, w, h);
+    g.setColorAt(0, QColor(80, 160, 240));
+    g.setColorAt(1, QColor(250, 200, 150));
+    p.fillRect(0, 0, w, h / 2, g);
+    QRandomGenerator r(7);
+    for (int i = 0; i < 300; ++i) {
+        p.setBrush(QColor(r.bounded(256), r.bounded(256), r.bounded(256)));
+        p.setPen(QPen(Qt::black, 3));
+        p.drawEllipse(QPoint(r.bounded(w), r.bounded(h)), r.bounded(10, 90), r.bounded(10, 60));
+    }
+    QFont f;
+    f.setPixelSize(30);
+    p.setFont(f);
+    for (int i = 0; i < 30; ++i) {
+        p.setPen(i % 2 ? Qt::red : Qt::black);
+        p.drawText(40, 60 + i * 55, QStringLiteral("Съешь ещё этих мягких булок 1234567890 ABCDEFG"));
+    }
+    return img;
+}
+// Разбор JPG: прогрессивный ли и какая цветность (множители первой составляющей)
+struct JpgInfo { bool progressive = false; int h = 0, v = 0; bool icc = false; };
+JpgInfo jpgInfo(const QByteArray &d) {
+    JpgInfo info;
+    int i = 2;
+    while (i + 4 < d.size() && uchar(d[i]) == 0xFF) {
+        const int marker = uchar(d[i + 1]), len = (uchar(d[i + 2]) << 8) | uchar(d[i + 3]);
+        if (marker == 0xC0 || marker == 0xC2) {
+            info.progressive = marker == 0xC2;
+            info.h = uchar(d[i + 11]) >> 4;
+            info.v = uchar(d[i + 11]) & 15;
+        }
+        if (marker == 0xE2 && d.mid(i + 4, 11) == QByteArray("ICC_PROFILE"))
+            info.icc = true;
+        if (marker == 0xDA)
+            break;
+        i += 2 + len;
+    }
+    return info;
+}
+QImage decoded(const QByteArray &d) {
+    QImage img;
+    img.loadFromData(d);
+    return img;
+}
+
 }
 
 class TestEngine : public QObject {
@@ -471,6 +528,193 @@ private slots:
         const QImage out = Compositor::flatten(stack, page);
         qInfo() << "Сборка страницы 1200×1800 из 10 слоёв:" << t.elapsed() << "мс";
         QCOMPARE(out.size(), page);
+    }
+    // ---- Запись готовых файлов ----
+    void exportPng() {
+        const QImage page = comicPage(600, 900);
+        const QByteArray d = Export::encodePng(page, 6);
+        QVERIFY(!d.isEmpty());
+        QCOMPARE(decoded(d).convertToFormat(QImage::Format_RGB888), page); // без потерь, точка в точку
+        QVERIFY(!decoded(d).hasAlphaChannel());                              // непрозрачная страница — без лишнего канала
+        // прозрачность сохраняется
+        QImage a = page.convertToFormat(QImage::Format_RGBA8888);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 100; ++x)
+                a.setPixelColor(x, y, QColor(255, 0, 0, 100));
+        const QImage back = decoded(Export::encodePng(a, 6)).convertToFormat(QImage::Format_RGBA8888);
+        QCOMPARE(back, a);
+        // сильное сжатие не тяжелее обычного и тоже без потерь
+        const QByteArray hard = Export::encodePng(page, 9);
+        QVERIFY(hard.size() <= d.size());
+        QCOMPARE(decoded(hard).convertToFormat(QImage::Format_RGB888), page);
+    }
+
+    void exportJpg() {
+        const QImage page = comicPage(600, 900);
+        const QByteArray hi = Export::encodeJpg(page, 90), lo = Export::encodeJpg(page, 50), top = Export::encodeJpg(page, 100);
+        QVERIFY(!hi.isEmpty() && !lo.isEmpty() && !top.isEmpty());
+        QCOMPARE(decoded(hi).size(), page.size());
+        // цветность как в Photoshop: от 51 полная, ниже половинная; файл прогрессивный
+        QCOMPARE(jpgInfo(hi).h, 1);
+        QCOMPARE(jpgInfo(hi).v, 1);
+        QCOMPARE(jpgInfo(Export::encodeJpg(page, 51)).h, 1);
+        QCOMPARE(jpgInfo(lo).h, 2);
+        QCOMPARE(jpgInfo(lo).v, 2);
+        QVERIFY(jpgInfo(hi).progressive);
+        // выше качество — тяжелее файл и ближе к странице
+        QVERIFY(lo.size() < hi.size() && hi.size() < top.size());
+        const double pLo = Export::psnr(page, decoded(lo)), pHi = Export::psnr(page, decoded(hi)), pTop = Export::psnr(page, decoded(top));
+        QVERIFY2(pLo < pHi && pHi < pTop, qPrintable(QString("%1 %2 %3").arg(pLo).arg(pHi).arg(pTop)));
+        QVERIFY2(pHi > 33, qPrintable(QString::number(pHi)));
+        QVERIFY2(pTop > 45, qPrintable(QString::number(pTop)));
+        // цветные буквы и линии на 90 не расплываются: заметно ближе к странице, чем у готового модуля Qt
+        // (тот до 95 всегда пишет половинную цветность)
+        QBuffer qtBuf;
+        qtBuf.open(QIODevice::WriteOnly);
+        QImageWriter qtWriter(&qtBuf, "jpg");
+        qtWriter.setQuality(90);
+        QVERIFY(qtWriter.write(page));
+        const double pQt = Export::psnr(page, decoded(qtBuf.data()));
+        QVERIFY2(pHi > pQt + 3, qPrintable(QString("наш %1, Qt %2").arg(pHi).arg(pQt)));
+        // прозрачность кладётся на белое
+        QImage a(64, 64, QImage::Format_RGBA8888);
+        a.fill(QColor(0, 0, 0, 0));
+        const QColor c = decoded(Export::encodeJpg(a, 95)).pixelColor(32, 32);
+        QVERIFY(c.red() > 250 && c.green() > 250 && c.blue() > 250);
+    }
+
+    void exportWebp() {
+        const QImage page = comicPage(600, 900);
+        const QByteArray exact = Export::encodeWebp(page, 100, true);
+        QVERIFY(!exact.isEmpty());
+        QCOMPARE(decoded(exact).convertToFormat(QImage::Format_RGB888), page); // без потерь — точка в точку
+        const QByteArray hi = Export::encodeWebp(page, 90, false), lo = Export::encodeWebp(page, 40, false);
+        QVERIFY(!hi.isEmpty() && lo.size() < hi.size());
+        QVERIFY(Export::psnr(page, decoded(lo)) < Export::psnr(page, decoded(hi)));
+        // WebP с потерями всегда хранит цвет в половинном размере — на резких цветных краях он слабее JPG
+        QVERIFY2(Export::psnr(page, decoded(hi)) > 25, qPrintable(QString::number(Export::psnr(page, decoded(hi)))));
+        // прозрачность сохраняется
+        QImage a = page.convertToFormat(QImage::Format_RGBA8888);
+        for (int y = 0; y < 100; ++y)
+            for (int x = 0; x < 100; ++x)
+                a.setPixelColor(x, y, QColor(255, 0, 0, 100));
+        QCOMPARE(decoded(Export::encodeWebp(a, 100, true)).convertToFormat(QImage::Format_RGBA8888).pixelColor(50, 50).alpha(), 100);
+    }
+
+    void exportWeightLimit() {
+        const QImage page = comicPage(600, 900);
+        for (Export::Format f : {Export::Format::Jpg, Export::Format::Webp}) {
+            Export::Options o;
+            o.format = f;
+            o.quality = 92;
+            const Export::Result free = Export::encode(page, o);
+            QVERIFY(free.ok && free.fits);
+            QCOMPARE(free.quality, 92);
+            QCOMPARE(free.tries, 1);
+            QCOMPARE(free.loss, Export::Loss::None);
+            // предел больше файла — ничего не меняется
+            o.maxBytes = free.data.size() + 10;
+            QCOMPARE(Export::encode(page, o).data, free.data);
+            // предел вдвое меньше: влезает, качество — самое высокое из влезающих
+            o.maxBytes = free.data.size() / 2;
+            const Export::Result half = Export::encode(page, o);
+            QVERIFY(half.ok && half.fits);
+            QVERIFY(half.data.size() <= o.maxBytes);
+            QVERIFY(half.quality < 92 && half.quality >= 1);
+            const QByteArray next = f == Export::Format::Jpg ? Export::encodeJpg(page, half.quality + 1) : Export::encodeWebp(page, half.quality + 1, false);
+            QVERIFY2(next.size() > o.maxBytes, "качество на ступень выше тоже влезало — подбор недобрал");
+            QVERIFY(half.psnr > 0 && half.psnr < 100);
+            QCOMPARE(half.loss, Export::lossOf(half.psnr));
+            QVERIFY(half.tries <= 9); // деление пополам: не больше 7–8 сжатий
+            // невозможный предел: отдаём самый лёгкий файл и честно говорим, что не влез
+            o.maxBytes = 500;
+            const Export::Result tiny = Export::encode(page, o);
+            QVERIFY(tiny.ok && !tiny.fits);
+            QCOMPARE(tiny.quality, 1);
+            QCOMPARE(tiny.loss, Export::Loss::Strong);
+        }
+        // WebP без потерь не влез — переходит на сжатие с потерями
+        Export::Options w;
+        w.format = Export::Format::Webp;
+        w.lossless = true;
+        const Export::Result exact = Export::encode(page, w);
+        QVERIFY(exact.ok && exact.lossless);
+        w.maxBytes = exact.data.size() / 3;
+        const Export::Result squeezed = Export::encode(page, w);
+        QVERIFY(squeezed.ok && squeezed.fits && !squeezed.lossless && squeezed.data.size() <= w.maxBytes);
+        // PNG: без потерь всегда; не влез — честно fits = false
+        Export::Options p;
+        p.maxBytes = 1000;
+        const Export::Result png = Export::encode(page, p);
+        QVERIFY(png.ok && !png.fits && png.lossless);
+        QCOMPARE(decoded(png.data).convertToFormat(QImage::Format_RGB888), page);
+        QCOMPARE(png.tries, 2);
+        // пороги пометки
+        QCOMPARE(Export::lossOf(45), Export::Loss::None);
+        QCOMPARE(Export::lossOf(36), Export::Loss::Slight);
+        QCOMPARE(Export::lossOf(30), Export::Loss::Strong);
+        QCOMPARE(Export::psnr(page, page), 100.0);
+    }
+
+    void exportMeta() {
+        // цветовой профиль и плотность едут в файл: цвета не сдвигаются
+        const QImage page = comicPage(200, 300);
+        Export::Meta m;
+        m.colorSpace = QColorSpace(QColorSpace::DisplayP3);
+        m.dotsPerMeterX = m.dotsPerMeterY = 11811; // 300 точек на дюйм
+        const QImage png = decoded(Export::encodePng(page, 6, m));
+        QCOMPARE(png.colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        QCOMPARE(png.dotsPerMeterX(), 11811);
+        const QByteArray jpgData = Export::encodeJpg(page, 90, m);
+        QVERIFY(jpgInfo(jpgData).icc);
+        QCOMPARE(decoded(jpgData).colorSpace().primaries(), QColorSpace::Primaries::DciP3D65);
+        QVERIFY(qAbs(decoded(jpgData).dotsPerMeterX() - 11811) <= 100);
+        const QByteArray webpData = Export::encodeWebp(page, 90, false, m);
+        QVERIFY(webpData.contains("ICCP"));
+        QCOMPARE(decoded(webpData).size(), page.size());
+        // без профиля блока нет
+        QVERIFY(!jpgInfo(Export::encodeJpg(page, 90)).icc);
+        QVERIFY(!Export::encodeWebp(page, 90, false).contains("ICCP"));
+    }
+
+    void exportWriteFile() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("1.png");
+        QVERIFY(Export::writeFile(path, "первый"));
+        QVERIFY(Export::writeFile(path, "второй"));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QCOMPARE(f.readAll(), QByteArray("второй"));
+        QString err;
+        QVERIFY(!Export::writeFile(dir.filePath("нет такой папки/1.png"), "x", &err));
+        QVERIFY(!err.isEmpty());
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 1); // временных файлов не осталось
+        QCOMPARE(Export::extension(Export::Format::Jpg), QString("jpg"));
+    }
+
+    void exportSpeed() {
+        const QImage page = comicPage();
+        auto run = [&](const char *name, Export::Options o) {
+            QElapsedTimer t;
+            t.start();
+            const Export::Result r = Export::encode(page, o);
+            qInfo().noquote() << QString("Запись 1200×1800 %1: %2 мс, %3 КБ, сжатий %4, качество %5").arg(name).arg(t.elapsed()).arg(r.data.size() / 1024).arg(r.tries).arg(r.quality);
+            QVERIFY(r.ok);
+        };
+        Export::Options o;
+        run("PNG", o);
+        o.format = Export::Format::Jpg;
+        run("JPG 90", o);
+        o.maxBytes = 300 * 1024;
+        run("JPG с пределом 300 КБ", o);
+        o = {};
+        o.format = Export::Format::Webp;
+        run("WebP 90", o);
+        o.lossless = true;
+        run("WebP без потерь", o);
+        o.lossless = false;
+        o.maxBytes = 200 * 1024;
+        run("WebP с пределом 200 КБ", o);
     }
 };
 

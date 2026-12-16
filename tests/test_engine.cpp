@@ -2158,6 +2158,113 @@ private slots:
             }
     }
 
+    // ---- Правка отдельных букв: размер от базовой линии, смещение базовой линии, поворот куска и каждой буквы ----
+    void bubbleLetters() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        // запись: три числа как раньше, четвёртое — поворот всего куска
+        QVERIFY(Typeset::markStyles("{=150%,-8°,4px}А{/=}").letters == (QList<Typeset::LetterFix>{Typeset::LetterFix{150, -8, 4, 0}}));
+        QVERIFY(Typeset::markStyles("{=100%,0°,0px,20°}А{/=}").letters == (QList<Typeset::LetterFix>{Typeset::LetterFix{100, 0, 0, 20}}));
+        // рамка краски куска: где на странице нарисованы буквы с правкой (остальной текст — обычный)
+        struct Box { int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1; qint64 ink = 0; };
+        auto inkBox = [](const Typeset::Rendered &r, int fromX, int toX) {
+            Box b;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    const int px = x + r.left;
+                    if (px < fromX || px >= toX || r.layer.constScanLine(y)[x * 4 + 3] < 128)
+                        continue;
+                    b.x0 = qMin(b.x0, px);
+                    b.x1 = qMax(b.x1, px);
+                    b.y0 = qMin(b.y0, y + r.top);
+                    b.y1 = qMax(b.y1, y + r.top);
+                    ++b.ink;
+                }
+            return b;
+        };
+        auto lay = [&](const QString &src, Typeset::Rendered *out, Typeset::BubbleLayout *layout = nullptr) {
+            const Typeset::Marked mk = Typeset::markStyles(src);
+            Typeset::BubbleOptions o;
+            o.letterAdj = mk.letters;
+            o.maxSize = 40; // чтобы размер букв в сравнениях был один и тот же
+            const auto l = Typeset::layoutFrame(mk.text, font, QPointF(400, 300), QSizeF(700, 500), 0, o);
+            if (!l)
+                return false;
+            if (layout)
+                *layout = *l;
+            *out = Typeset::renderBubble(*l, font, Typeset::Style());
+            return true;
+        };
+        Typeset::Rendered plain, big, up, down;
+        Typeset::BubbleLayout lp, lb;
+        QVERIFY(lay("НН", &plain, &lp));
+        QVERIFY(lay("Н{=200%}Н{/=}", &big, &lb));
+        QCOMPARE(lp.layout.font->size(), 40);
+        QCOMPARE(lb.layout.font->size(), 40);
+        // размер от базовой линии: низ большой буквы на той же строке, что у обычной, а сама она вдвое выше
+        const int split = int(lb.layout.center->x()) - 12; // левее — обычная буква, правее — большая
+        const Box small = inkBox(big, 0, split), large = inkBox(big, split, 10000);
+        QVERIFY2(std::abs(small.y1 - large.y1) <= 1, qPrintable(QString("низ обычной %1, большой %2").arg(small.y1).arg(large.y1)));
+        const double ratio = double(large.y1 - large.y0 + 1) / double(small.y1 - small.y0 + 1);
+        QVERIFY2(ratio > 1.9 && ratio < 2.1, qPrintable(QString("высота большой к обычной %1").arg(ratio)));
+        // смещение базовой линии: плюс — вверх, минус — вниз, ровно на столько точек
+        QVERIFY(lay("Н{=100%,0°,9px}Н{/=}", &up));
+        QVERIFY(lay("Н{=100%,0°,-9px}Н{/=}", &down));
+        const Box base = inkBox(plain, 400, 10000), raised = inkBox(up, 400, 10000), lowered = inkBox(down, 400, 10000);
+        QCOMPARE(base.y1 - raised.y1, 9);
+        QCOMPARE(lowered.y1 - base.y1, 9);
+        // поворот каждой буквы на 90°: слово остаётся строкой (шире, чем выше); поворот всего куска на 90°: слово встаёт столбом
+        Typeset::Rendered each, whole, word;
+        QVERIFY(lay("НОМЕР", &word));
+        QVERIFY(lay("{=100%,90°}НОМЕР{/=}", &each));
+        QVERIFY(lay("{=100%,0°,0px,90°}НОМЕР{/=}", &whole));
+        const Box bw = inkBox(word, 0, 10000), be = inkBox(each, 0, 10000), bwh = inkBox(whole, 0, 10000);
+        QVERIFY((be.x1 - be.x0) > 2 * (be.y1 - be.y0));
+        QVERIFY((bwh.y1 - bwh.y0) > 2 * (bwh.x1 - bwh.x0));
+        QVERIFY2(std::abs((bwh.y1 - bwh.y0) - (bw.x1 - bw.x0)) <= 3, qPrintable(QString("строка %1, столб %2").arg(bw.x1 - bw.x0).arg(bwh.y1 - bwh.y0))); // столб такой же длины, как была строка
+        QVERIFY(each.layer != word.layer);
+        qInfo().noquote() << QString("правка букв: высота большой к обычной %1; строка %2×%3, буквы на боку %4×%5, кусок столбом %6×%7")
+                                 .arg(ratio, 0, 'f', 2).arg(bw.x1 - bw.x0 + 1).arg(bw.y1 - bw.y0 + 1).arg(be.x1 - be.x0 + 1).arg(be.y1 - be.y0 + 1)
+                                 .arg(bwh.x1 - bwh.x0 + 1).arg(bwh.y1 - bwh.y0 + 1);
+        // в пузыре: увеличенное слово шире и выше — текст всё равно внутри пузыря с воздухом, пометки не теряются
+        QImage img(420, 280, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(210, 140), 200, 130);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const std::vector<float> dt = Typeset::edgeDistance(m);
+        const Typeset::Marked mk = Typeset::markStyles("ЭТО БЫЛО {=160%,-10°,0px,6°}ОЧЕНЬ{/=} ГРОМКО, ПРАВДА?");
+        const Typeset::StyledText st = Typeset::decodeStyled(mk.text);
+        QCOMPARE(Typeset::encodeStyled(st.text, st.style, st.color, st.fix), mk.text);
+        Typeset::BubbleOptions o;
+        o.letterAdj = mk.letters;
+        const auto l = Typeset::layoutBubble(mk.text, font, m, o);
+        QVERIFY(l && l->fits);
+        const Typeset::Rendered r = Typeset::renderBubble(*l, font, Typeset::Style());
+        double air = 1e9;
+        for (int y = 0; y < r.layer.height(); ++y)
+            for (int x = 0; x < r.layer.width(); ++x)
+                if (r.layer.constScanLine(y)[x * 4 + 3] >= 128) {
+                    const int px = x + r.left, py = y + r.top;
+                    QVERIFY(px >= 0 && py >= 0 && px < m.w && py < m.h && m.at(px, py));
+                    air = qMin(air, double(dt[size_t(py) * m.w + px]));
+                }
+        QVERIFY2(air >= 0.7 * l->letter, qPrintable(QString("воздух %1 при букве %2").arg(air).arg(l->letter)));
+        // без правки те же буквы ложатся крупнее: увеличенное слово занимает место
+        const auto l0 = Typeset::layoutBubble("ЭТО БЫЛО ОЧЕНЬ ГРОМКО, ПРАВДА?", font, m);
+        QVERIFY(l0 && l0->layout.font->size() >= l->layout.font->size());
+        qInfo() << "в пузыре: размер с правкой" << l->layout.font->size() << ", без неё" << l0->layout.font->size() << ", воздух" << air << "при букве" << l->letter;
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -2517,6 +2624,55 @@ private slots:
             p.drawRect(QRectF(-c.size.width() / 2, -c.size.height() / 2, c.size.width(), c.size.height()));
             p.end();
             shot.save(QString("%1/frame_%2.png").arg(outDir).arg(n));
+        }
+    }
+
+    // Картинка «правка отдельных букв» для показа (только у разработчика)
+    void lettersDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilyComic.ttf";
+        const QStringList texts{"ЭТО БЫЛО {=160%}ОЧЕНЬ{/=} ГРОМКО!",
+                                "ЭТО БЫЛО {=140%,0°,0px,8°}ОЧЕНЬ{/=} ГРОМКО!",
+                                "МНЕ {=115%,14°}С{/=}{=115%,-12°}Т{/=}{=115%,10°}Р{/=}{=115%,-14°}А{/=}{=115%,12°}Ш{/=}{=115%,-10°}Н{/=}{=115%,13°}О{/=}, ПОНЯТНО?",
+                                "ПЛОЩАДЬ 20 М{=60%,0°,14px}2{/=}, А ЦЕНА КАК ЗА {=130%,0°,-5px}ДВОРЕЦ{/=}"};
+        for (int n = 0; n < texts.size(); ++n) {
+            QImage img(430, 270, QImage::Format_Grayscale8);
+            img.fill(0);
+            {
+                QPainter p(&img);
+                p.setPen(Qt::NoPen);
+                p.setBrush(Qt::white);
+                p.drawEllipse(QPointF(215, 135), 205, 125);
+            }
+            Typeset::Mask m;
+            m.w = img.width();
+            m.h = img.height();
+            m.bits.resize(size_t(m.w) * m.h);
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+            const Typeset::Marked mk = Typeset::markStyles(texts[n]);
+            Typeset::BubbleOptions o;
+            o.letterAdj = mk.letters;
+            const auto lay = Typeset::layoutBubble(mk.text, font, m, o);
+            QVERIFY(lay);
+            Typeset::Style st;
+            st.fill = "#2f0002";
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, st);
+            QImage shot(m.w, m.h, QImage::Format_RGB32);
+            shot.fill(QColor(150, 160, 180));
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    if (m.at(x, y))
+                        shot.setPixel(x, y, qRgb(255, 255, 255));
+            QPainter p(&shot);
+            p.drawImage(r.left, r.top, r.layer);
+            p.end();
+            shot.save(QString("%1/let_%2.png").arg(outDir).arg(n));
+            qInfo() << n << "размер" << lay->layout.font->size() << lay->fits;
         }
     }
 

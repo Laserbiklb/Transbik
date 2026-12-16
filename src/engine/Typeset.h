@@ -49,9 +49,12 @@ constexpr char16_t kBoldOn = 0xE000, kBoldOff = 0xE001, kItalicOn = 0xE002, kIta
 bool isMark(QChar ch);
 // Текст без пометок пользователя — каким он будет на странице
 QString plain(const QString &text);
-struct LetterFix { double sizePercent = 100, angle = 0, shiftPx = 0; bool operator==(const LetterFix &) const = default; };
+// Правка отдельных букв: размер в процентах (растёт от базовой линии), поворот каждой буквы вокруг своей середины (angle),
+// смещение базовой линии в точках (плюс — вверх, как в Photoshop) и поворот всего куска целиком (turn); углы — против часовой стрелки
+struct LetterFix { double sizePercent = 100, angle = 0, shiftPx = 0, turn = 0; bool operator==(const LetterFix &) const = default; };
 struct Marked { QString text; QStringList colors; QList<LetterFix> letters; };
-// **жирный**, //курсив//, __подчёркнутый__, {s}зачёркнутый{/s}, {#ff3300}цвет{/}, {=120%,-8°,4px}буквы{/=} → служебные метки
+// **жирный**, //курсив//, __подчёркнутый__, {s}зачёркнутый{/s}, {#ff3300}цвет{/}, {=120%,-8°,4px}буквы{/=} → служебные метки;
+// четвёртое число в правке букв — поворот всего куска: {=120%,-8°,4px,15°}
 Marked markStyles(const QString &text);
 struct Prepared { QString text; QStringList missing; };
 // Подогнать текст под шрифт: регистр, замена знаков, которых нет в шрифте; переносы по Enter сохраняются
@@ -91,6 +94,7 @@ struct BubbleOptions {
     bool boldAll = false;       // вся фраза жирная
     double angle = 0;           // наклон текста, градусы против часовой стрелки: строки идут вдоль наклона
     bool waveAlways = false;    // рисовать «~» линией-волной, даже если знак есть в шрифте (для проверок)
+    QList<LetterFix> letterAdj; // правки отдельных букв (из markStyles): увеличенные буквы шире и выше — раскладка это учитывает
 };
 struct BubbleLayout {
     Layout layout;              // шрифт, строки, шаг, высота букв, центр
@@ -99,7 +103,9 @@ struct BubbleLayout {
     double penalty = 0;         // сумма штрафов разбиения (0 — идеально)
     bool fits = true;           // false — фраза не помещается в пузырь по правилам (воздух уменьшен или текст выходит за край)
     // строки по кускам одного оформления (жирный и т. д.); у строки без оформления — один кусок
-    struct Run { QString text; quint8 style = 0; qint16 color = -1; /* номер своего цвета слов (Style::wordColors), −1 — обычный */ };
+    struct Run { QString text; quint8 style = 0; qint16 color = -1; /* номер своего цвета слов (Style::wordColors), −1 — обычный */
+                 qint16 fix = -1; /* номер правки букв (letterAdj), −1 — нет */ };
+    QList<LetterFix> letterAdj; // правки букв, на которые ссылаются куски
     QList<QList<Run>> runs;
     QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
     double angle = 0;           // наклон текста (как в BubbleOptions)
@@ -110,9 +116,10 @@ constexpr quint8 kStyleBold = 1, kStyleItalic = 2, kStyleUnder = 4, kStyleStrike
 // кусок из знаков «~», которых нет в шрифте: рисуется линией-волной
 constexpr quint8 kStyleWave = 16;
 // Текст с пометками → чистый текст и оформление каждого знака; и обратно
-struct StyledText { QString text; QList<quint8> style; QList<qint16> color; /* номер своего цвета у каждого знака, −1 — нет */ };
+struct StyledText { QString text; QList<quint8> style; QList<qint16> color; /* номер своего цвета у каждого знака, −1 — нет */
+                    QList<qint16> fix; /* номер правки букв у каждого знака, −1 — нет */ };
 StyledText decodeStyled(const QString &marked, bool boldAll = false);
-QString encodeStyled(const QString &text, const QList<quint8> &style, const QList<qint16> &color = {});
+QString encodeStyled(const QString &text, const QList<quint8> &style, const QList<qint16> &color = {}, const QList<qint16> &fix = {});
 // Надпись поверх рисунка (без пузыря): «край» — рамка, которую занимал текст оригинала, перевод не закрывает рисунок
 // больше оригинала. center — середина рамки на странице, size — её ширина и высота (вдоль и поперёк строк),
 // angle — наклон текста, align — выравнивание строк, как в оригинале. Буквы — как можно крупнее внутри рамки.

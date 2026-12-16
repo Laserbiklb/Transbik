@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(TRANSBIK_DEV "Ключи для проверок (снимок окна, действие при запуске)" OFF)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Concurrent Quick QuickControls2 QuickShapes Test)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Sql Concurrent Quick QuickControls2 QuickShapes Test)
 qt_standard_project_setup(REQUIRES 6.11)
 
 # ---- Ядро без окна: его проверяют автотесты ----
@@ -19,9 +19,11 @@ qt_add_library(tbcore STATIC
     src/core/RecentStore.h src/core/RecentStore.cpp
     src/core/Thumbs.h src/core/Thumbs.cpp
     src/core/FolderScan.h src/core/FolderScan.cpp
+    src/core/ViewMath.h src/core/ViewMath.cpp
+    src/core/Project.h src/core/Project.cpp
 )
 target_include_directories(tbcore PUBLIC src)
-target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui)
+target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql)
 
 # ---- Программа ----
 qt_add_executable(Transbik2 WIN32
@@ -37,6 +39,8 @@ qt_add_qml_module(Transbik2
         src/app/RecentModel.h src/app/RecentModel.cpp
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
+        src/app/Chapter.h src/app/Chapter.cpp
+        src/app/PageView.h src/app/PageView.cpp
     QML_FILES
         qml/Main.qml
         qml/Theme.qml
@@ -53,9 +57,13 @@ qt_add_qml_module(Transbik2
         qml/controls/TDialog.qml
         qml/controls/TField.qml
         qml/controls/TSelect.qml
+        qml/controls/Pill.qml
+        qml/controls/PillButton.qml
+        qml/controls/StepsBar.qml
         qml/screens/StartScreen.qml
         qml/screens/ChapterCard.qml
         qml/screens/FolderPicker.qml
+        qml/screens/ChapterScreen.qml
     RESOURCES
         assets/fonts/Inter-Regular.ttf
         assets/fonts/Inter-Medium.ttf

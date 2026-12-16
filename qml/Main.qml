@@ -19,7 +19,28 @@ Window {
         if (err.length > 0) openError.show(err, path)
     }
 
-    TitleBar { id: titleBar; window: win; width: parent.width }
+    property string screen: "start"   // start | chapter
+
+    Connections {
+        target: Recent
+        function onChapterOpened(id, folder) {
+            const err = Chapter.open(id, folder)
+            if (err.length > 0) openError.show(err, folder)
+            else win.screen = "chapter"
+        }
+    }
+
+    TitleBar {
+        id: titleBar
+        window: win
+        width: parent.width
+        chapter: win.screen === "chapter"
+        chapterName: Chapter.name
+        saveState: Chapter.saveState
+        step: Chapter.step
+        onHomeClicked: win.screen = "start"
+        onStepPicked: (s) => Chapter.step = s
+    }
 
     Item {
         id: body
@@ -29,12 +50,16 @@ Window {
         StartScreen {
             id: start
             anchors.fill: parent
+            visible: win.screen === "start"
             dragging: drop.containsDrag
+            onBackToChapter: win.screen = "chapter"
             onPickFolder: { picker.relinkRow = -1; picker.title = "Открыть папку с главой"; picker.open() }
             onRelink: (row, name) => { picker.relinkRow = row; picker.title = "Где теперь папка «" + name + "»?"; picker.open() }
             onOpenFailed: (message) => openError.show(message, "")
             onRemoved: (name) => undoToast.show("«" + name + "» убрана из списка. Папка на месте.")
         }
+
+        ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter" }
 
         // Перетащить папку (или любую картинку из неё) в окно — открыть
         DropArea {
@@ -58,7 +83,9 @@ Window {
         id: statusBar
         anchors.bottom: parent.bottom
         width: parent.width
-        text: Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав")
+        bright: win.screen === "chapter"
+        text: win.screen === "chapter" ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
+            : Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав")
     }
 
     FolderPicker {
@@ -106,9 +133,13 @@ Window {
         }
     }
 
+    Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
+
     Component.onCompleted: {
         App.windowReady()
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
+        if (App.devAction !== "chapter" && App.devAction !== "zoom") win.screen = "start"
+        if (App.devAction === "zoom") devTimer.start()
         if (App.devAction === "picker") picker.open()
         if (App.devAction === "undo") undoToast.show("«" + Recent.remove(2) + "» убрана из списка. Папка на месте.")
         if (App.devAction === "nopics") openError.show("В папке нет картинок", "/x/Видео")

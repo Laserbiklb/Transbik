@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include "app/Chapter.h"
 #include "app/RecentModel.h"
 #include "app/ThumbProvider.h"
 #include "core/CrashDumps.h"
@@ -84,6 +85,7 @@ int main(int argc, char *argv[]) {
     Settings settings(Paths::settingsFile());
     settings.load();
     App::instance()->init(&settings);
+    Chapter::instance()->init(&settings);
     RecentModel::instance()->load();
     loadFonts();
     QQuickStyle::setStyle(QStringLiteral("Basic"));
@@ -108,6 +110,7 @@ int main(int argc, char *argv[]) {
     }
 #endif
     const int code = app.exec();
+    Chapter::instance()->close();
     settings.saveNow();
     qInfo() << "Transbik 2 закрыт";
     return code;

@@ -6,6 +6,7 @@ Item {
     id: root
     property bool dragging: false     // над окном держат папку или картинку
     signal pickFolder()
+    signal backToChapter()
     signal relink(int row, string name)
     signal openFailed(string message)
     signal removed(string name)
@@ -60,10 +61,11 @@ Item {
                 width: parent.width; height: 53
                 TText { text: "Недавние главы"; size: 26; w: 800 }
                 TText { y: 37; text: "Щёлкни по главе — она откроется там, где ты остановился."; color: Theme.dim }
-                TButton {
+                Row {
                     anchors.right: parent.right; anchors.bottom: parent.bottom
-                    kind: "primary"; icon: Icons.folder; text: "Открыть папку с главой…"
-                    onClicked: root.pickFolder()
+                    spacing: 10
+                    TButton { visible: Chapter.isOpen; anchors.verticalCenter: parent.verticalCenter; icon: Icons.back; text: "Вернуться к открытой главе"; onClicked: root.backToChapter() }
+                    TButton { kind: "primary"; icon: Icons.folder; text: "Открыть папку с главой…"; onClicked: root.pickFolder() }
                 }
             }
             Grid {

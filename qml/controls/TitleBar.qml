@@ -6,7 +6,13 @@ Rectangle {
     id: bar
     required property Window window
     readonly property bool maximized: window.visibility === Window.Maximized
+    property bool chapter: false        // открыт экран главы
+    property string chapterName
+    property string saveState: "saved"  // saved | dirty | saving
+    property int step: 1
     signal settingsClicked()
+    signal homeClicked()
+    signal stepPicked(int step)
     height: Theme.titleBar
     color: Theme.deep
 
@@ -19,6 +25,7 @@ Rectangle {
     }
 
     Row {
+        id: left
         x: 12
         anchors.verticalCenter: parent.verticalCenter
         spacing: 12
@@ -30,7 +37,31 @@ Rectangle {
             Rectangle { x: 5.3; y: 5; width: 10; height: 2.75; radius: 0.5; color: "white" }
             Rectangle { x: 8.93; y: 5; width: 2.75; height: 10.65; radius: 0.5; color: "white" }
         }
-        TText { anchors.verticalCenter: parent.verticalCenter; text: "Transbik 2"; w: 700 }
+        TText { visible: !bar.chapter; anchors.verticalCenter: parent.verticalCenter; text: "Transbik 2"; w: 700 }
+        IconButton { id: homeBtn; visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; icon: Icons.home; iconSize: 17; tip: "Недавние главы"; onClicked: bar.homeClicked() }
+        Row {
+            visible: bar.chapter
+            anchors.verticalCenter: parent.verticalCenter
+            height: 30
+            leftPadding: 10; rightPadding: 10
+            spacing: 6
+            TText { anchors.verticalCenter: parent.verticalCenter; text: bar.chapterName; w: 600 }
+            Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.down; size: 14 }
+        }
+        Item { visible: bar.chapter; width: 5; height: 18; anchors.verticalCenter: parent.verticalCenter; Rectangle { x: 2; width: 1; height: 18; color: Theme.line } }
+        // Отменить / вернуть — оживут вместе с первыми действиями, которые можно отменить
+        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: 0.45; enabled: false; icon: "M9 14 L4 9 L9 4 M4 9 L14 9 A6 6 0 0 1 14 21 L11 21"; tip: "Отменить · Ctrl+Z" }
+        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: 0.45; enabled: false; icon: "M15 14 L20 9 L15 4 M20 9 L10 9 A6 6 0 0 0 10 21 L13 21"; tip: "Вернуть · Ctrl+Y" }
+    }
+
+    // Шаги — посередине свободного места между левой и правой частью
+    StepsBar {
+        id: steps
+        visible: bar.chapter
+        x: Math.round(left.x + left.width + (right.x - (left.x + left.width) - width) / 2)
+        anchors.verticalCenter: parent.verticalCenter
+        current: bar.step
+        onPicked: (s) => bar.stepPicked(s)
     }
 
     component WinButton: Item {
@@ -64,6 +95,33 @@ Rectangle {
         anchors.right: parent.right
         height: parent.height
         spacing: 12
+        Row {
+            visible: bar.chapter
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 6; height: 6; radius: 3
+                color: bar.saveState === "saved" ? Theme.ok : bar.saveState === "dirty" ? Theme.warn : Theme.acc
+            }
+            TText { text: bar.saveState === "saved" ? "Сохранено" : bar.saveState === "dirty" ? "Есть несохранённое" : "Сохраняю…"; size: 12; color: Theme.faint }
+        }
+        // «Релиз» — записать готовые файлы; оживёт, когда появятся готовые страницы
+        Row {
+            visible: bar.chapter
+            anchors.verticalCenter: parent.verticalCenter
+            opacity: 0.55
+            Rectangle {
+                width: relRow.implicitWidth + 24; height: 30; color: Theme.raised
+                topLeftRadius: 8; bottomLeftRadius: 8
+                Row { id: relRow; anchors.centerIn: parent; spacing: 8
+                    Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.folder; size: 15 }
+                    TText { text: "Релиз"; w: 600 } }
+            }
+            Rectangle { width: 1; height: 30; color: Theme.line }
+            Rectangle { width: 26; height: 30; color: Theme.raised; topRightRadius: 8; bottomRightRadius: 8
+                Icon { anchors.centerIn: parent; path: Icons.down; size: 13 } }
+        }
         IconButton { id: settingsBtn; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }
         Row {
             WinButton { id: minBtn; icon: Icons.minus; label: "Свернуть"; onClicked: bar.window.showMinimized() }
@@ -81,5 +139,5 @@ Rectangle {
         }
     }
 
-    Component.onCompleted: App.setTitleBarItems(bar, maxBtn, [settingsBtn, minBtn, closeBtn])
+    Component.onCompleted: App.setTitleBarItems(bar, maxBtn, [settingsBtn, minBtn, closeBtn, homeBtn, steps])
 }

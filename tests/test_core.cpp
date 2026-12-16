@@ -2,6 +2,8 @@
 #include "core/FolderScan.h"
 #include "core/NaturalSort.h"
 #include "core/Paths.h"
+#include "core/Project.h"
+#include "core/ViewMath.h"
 #include "core/RecentStore.h"
 #include "core/Settings.h"
 #include "core/Thumbs.h"
@@ -174,6 +176,71 @@ private slots:
         QCOMPARE(l[0].name, QString("Глава 2"));
         QCOMPARE(l[3].name, QString("Глава 10"));
         QCOMPARE(FolderScan::info(d.filePath("Глава 2")).pictures, 5);
+    }
+
+    void viewMath() {
+        using namespace ViewMath;
+        const QSizeF page(1280, 1820), view(1000, 826);
+        // «Целиком»: страница влезает между полосами сверху и снизу и стоит по центру
+        const View f = fit(page, view, 1.0);
+        QCOMPARE(f.zoom, (826.0 - 2 * kPadY) / 1820.0);
+        const QSizeF s = shownSize(page, f.zoom, 1.0);
+        QCOMPARE(s.height(), 680.0);
+        QVERIFY(qAbs(f.offset.x() - (1000 - s.width()) / 2) < 1e-9);
+        QVERIFY(qAbs(f.offset.y() - 73.0) < 1e-9);
+        // На экране 150%: 100% — это по-прежнему точка страницы в точку экрана
+        QCOMPARE(shownSize(page, 1.0, 1.5).width(), 1280 / 1.5);
+        // Приближение к месту под мышью: это место страницы остаётся под мышью
+        const QPointF mouse(600, 300);
+        const QPointF before = (mouse - f.offset) / f.zoom;
+        const View z = zoomAbout(page, view, 1.0, f, 2.0, mouse);
+        const QPointF after = (mouse - z.offset) / z.zoom;
+        QVERIFY(qAbs(before.x() - after.x()) < 1e-6 && qAbs(before.y() - after.y()) < 1e-6);
+        // Пределы масштаба: до 3200%
+        QCOMPARE(zoomAbout(page, view, 1.0, f, 1000, mouse).zoom, kMaxZoom);
+        QCOMPARE(zoomAbout(page, view, 1.0, f, 0.000001, mouse).zoom, kMinZoom);
+        // Шаг колеса ×1,2 туда и обратно возвращает тот же вид
+        const View a = zoomAbout(page, view, 1.0, z, z.zoom * kWheelStep, mouse);
+        const View b = zoomAbout(page, view, 1.0, a, a.zoom / kWheelStep, mouse);
+        QVERIFY(qAbs(b.zoom - z.zoom) < 1e-9 && qAbs(b.offset.x() - z.offset.x()) < 1e-6);
+        // Страницу нельзя утащить за край дальше поля
+        const View far = pan(page, view, 1.0, z, QPointF(100000, 100000));
+        QCOMPARE(far.offset, QPointF(kPadX, kPadX));
+        const View far2 = pan(page, view, 1.0, z, QPointF(-100000, -100000));
+        QCOMPARE(far2.offset.x(), 1000 - 2560 - kPadX);
+        // Маленькая страница всегда по центру
+        const View small = pan(QSizeF(100, 100), view, 1.0, {1.0, QPointF(5, 5)}, QPointF(300, 300));
+        QCOMPARE(small.offset, QPointF(450, 363));
+    }
+
+    void project() {
+        QTemporaryDir dir;
+        const QString pdir = dir.filePath("Проекты/abc");
+        {
+            Project p;
+            QString err;
+            QVERIFY2(p.open(pdir, &err), qPrintable(err));
+            QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
+            QCOMPARE(p.meta("page", 3).toInt(), 3);
+            QVERIFY(p.setMetaMany({{"page", 7}, {"step", 2}, {"имя", QString("Дождь")}}));
+            QVERIFY(p.setPages({{"1.png", 10, 111}, {"2.png", 20, 222}}));
+            QVERIFY(p.setPages({{"1.png", 10, 111}, {"2.png", 20, 222}, {"10.png", 30, 333}})); // перезапись целиком
+        }
+        Project p;
+        QVERIFY(p.open(pdir));   // открывается с того же места
+        QCOMPARE(p.meta("page").toInt(), 7);
+        QCOMPARE(p.meta("step").toInt(), 2);
+        QCOMPARE(p.meta("имя").toString(), QString("Дождь"));
+        QCOMPARE(p.pages().size(), 3);
+        QCOMPARE(p.pages()[2].file, QString("10.png"));
+        QCOMPARE(p.pages()[2].mtimeMs, 333);
+        // Проект из более новой версии не портим и не открываем
+        QVERIFY(p.setMeta("schema", Project::kSchema + 1));
+        p.close();
+        Project newer;
+        QString err;
+        QVERIFY(!newer.open(pdir, &err));
+        QVERIFY(err.contains("более новой"));
     }
 
     void thumbs() {

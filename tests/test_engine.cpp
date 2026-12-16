@@ -592,7 +592,13 @@ private slots:
         QVERIFY(!hi.isEmpty() && lo.size() < hi.size());
         QVERIFY(Export::psnr(page, decoded(lo)) < Export::psnr(page, decoded(hi)));
         // WebP с потерями всегда хранит цвет в половинном размере — на резких цветных краях он слабее JPG
-        QVERIFY2(Export::psnr(page, decoded(hi)) > 25, qPrintable(QString::number(Export::psnr(page, decoded(hi)))));
+        // (поэтому порог здесь — на картинке без букв: буквы на разных системах рисуются разными шрифтами)
+        QImage smooth(400, 400, QImage::Format_RGB888);
+        for (int y = 0; y < 400; ++y)
+            for (int x = 0; x < 400; ++x)
+                smooth.setPixelColor(x, y, QColor(x * 255 / 399, y * 255 / 399, (x + y) * 255 / 798));
+        const double pSmooth = Export::psnr(smooth, decoded(Export::encodeWebp(smooth, 90, false)));
+        QVERIFY2(pSmooth > 40, qPrintable(QString::number(pSmooth)));
         // прозрачность сохраняется
         QImage a = page.convertToFormat(QImage::Format_RGBA8888);
         for (int y = 0; y < 100; ++y)

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Window
+import QtQuick.Effects
 import Transbik
 
 Window {
@@ -126,10 +127,42 @@ Window {
         }
     }
 
-    // Окно настроек — самостоятельное окно со своей кнопкой на панели задач: сворачивается, как обычное.
-    // (Окно, «привязанное» к главному, Windows сворачивает в обрезанную полоску в углу экрана.)
-    // transientParent: null обязательно: окно, описанное внутри другого окна, Qt сам привязывает к нему.
-    SettingsWindow { id: settingsWindow; mainWindow: win; transientParent: null }
+    // Окно настроек привязано к главному: держится поверх него
+    SettingsWindow { id: settingsWindow; mainWindow: win }
+
+    // Свёрнутые настройки: плашка внизу слева, над строкой состояния. Щелчок — вернуть окно настроек.
+    Rectangle {
+        id: settingsChip
+        visible: settingsWindow.parked
+        z: 50
+        x: 12
+        y: statusBar.y - height - 12
+        width: chipRow.implicitWidth + 28; height: 40
+        radius: 10
+        color: chipArea.pressed ? Theme.darker(Theme.raised) : chipArea.containsMouse ? Theme.lighter(Theme.raised) : Theme.raised
+        Behavior on color { ColorAnimation { duration: Theme.motion } }
+        activeFocusOnTab: true
+        Keys.onReturnPressed: settingsWindow.openSection(settingsWindow.section)
+        Accessible.role: Accessible.Button
+        Accessible.name: "Развернуть настройки"
+        RectangularShadow { anchors.fill: parent; z: -1; offset.y: 8; blur: 24; radius: parent.radius; color: "#59000000" }
+        Rectangle { anchors.fill: parent; anchors.margins: -2; radius: 12; color: "transparent"; border.width: 2; border.color: Theme.acc; visible: settingsChip.activeFocus }
+        Row {
+            id: chipRow
+            anchors.centerIn: parent
+            spacing: 10
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 20.6; height: 20.6; radius: 4.8
+                color: Theme.btn
+                Rectangle { x: 5.3; y: 5; width: 10; height: 2.75; radius: 0.5; color: "white" }
+                Rectangle { x: 8.93; y: 5; width: 2.75; height: 10.65; radius: 0.5; color: "white" }
+            }
+            TText { anchors.verticalCenter: parent.verticalCenter; text: "Настройки"; w: 700 }
+        }
+        MouseArea { id: chipArea; anchors.fill: parent; hoverEnabled: true; onClicked: settingsWindow.openSection(settingsWindow.section) }
+        TToolTip { visible: chipArea.containsMouse; text: "Развернуть настройки" }
+    }
     onClosing: settingsWindow.close()   // закрыли программу — закрываются и настройки
 
     RelinkDialog {
@@ -184,9 +217,10 @@ Window {
         ["из полного экрана (Esc)", () => win.toggleFullScreen(), () => win.visibility === Window.Windowed],
         ["открыть настройки", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
         ["раздел «Вид и окно»", () => settingsWindow.openSection("view"), () => settingsWindow.visible],
-        ["настройки — самостоятельное окно", () => {}, () => !App.devHasOwner(settingsWindow)],
-        ["свернуть настройки", () => settingsWindow.showMinimized(), () => settingsWindow.visibility === Window.Minimized],
-        ["вернуть настройки", () => settingsWindow.showNormal(), () => settingsWindow.visibility === Window.Windowed],
+        ["свернуть настройки своей кнопкой", () => settingsWindow.park(), () => settingsWindow.parked && !settingsWindow.visible && settingsChip.visible],
+        ["вернуть настройки щелчком по плашке", () => settingsWindow.openSection(settingsWindow.section), () => settingsWindow.visible && !settingsWindow.parked && !settingsChip.visible],
+        ["свернуть настройки средствами Windows", () => settingsWindow.showMinimized(), () => settingsWindow.parked && !settingsWindow.visible],
+        ["вернуть настройки", () => settingsWindow.openSection(settingsWindow.section), () => settingsWindow.visible && settingsWindow.visibility === Window.Windowed],
         ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],
         ["развернуть после настроек", () => win.showMaximized(), () => win.visibility === Window.Maximized],
         ["полный экран из развёрнутого", () => win.toggleFullScreen(), () => win.visibility === Window.FullScreen],
@@ -220,13 +254,14 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "winstates") devStates.start()
+        if (App.devAction === "parked") settingsWindow.park()
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }
         if (App.devAction === "picker") picker.open()

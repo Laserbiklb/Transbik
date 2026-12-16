@@ -10,6 +10,7 @@ Rectangle {
     property string chapterName
     property string saveState: "saved"  // saved | dirty | saving
     property int step: 1
+    property var minimize: null         // своя замена сворачиванию (окно настроек сворачивается в плашку главного окна)
     property string plainTitle          // не пусто — простая полоса другого окна: значок, название, кнопки окна
     signal settingsClicked()
     signal homeClicked()
@@ -140,7 +141,7 @@ Rectangle {
         IconButton { id: settingsBtn; visible: bar.plainTitle.length === 0; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }
         Row {
             visible: App.ownFrame   // с обычной рамкой Windows эти кнопки рисует она
-            WinButton { id: minBtn; icon: Icons.minus; label: "Свернуть"; onClicked: bar.window.showMinimized() }
+            WinButton { id: minBtn; icon: Icons.minus; label: "Свернуть"; onClicked: bar.minimize ? bar.minimize() : bar.window.showMinimized() }
             WinButton {
                 id: maxBtn
                 icon: bar.maximized ? Icons.restore : Icons.max

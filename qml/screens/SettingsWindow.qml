@@ -36,6 +36,13 @@ Window {
         return q.length === 0 || item.text.toLowerCase().indexOf(q) >= 0 || (item.words || "").indexOf(q) >= 0
     }
     property Window mainWindow
+    // «Свернуть» у настроек — не на панель задач: окно прячется, а в главном окне внизу слева остаётся плашка
+    // «Настройки»; щелчок по ней возвращает окно. (Windows сама свернула бы привязанное окно в полоску,
+    // которую обрезает край экрана и по щелчку которой открывается системное меню.)
+    property bool parked: false
+    function park() { parked = true; hide() }
+    onVisibleChanged: if (visible) parked = false
+    onVisibilityChanged: (state) => { if (state === Window.Minimized) Qt.callLater(() => { win.showNormal(); win.park() }) } // свернули мимо своей кнопки
     // Размер, место и развёрнутость запоминаются, как у главного окна
     function openSection(id) {
         section = id
@@ -44,7 +51,7 @@ Window {
     }
     Shortcut { sequences: ["Esc"]; onActivated: win.close() }
 
-    TitleBar { id: titleBar; window: win; width: parent.width; plainTitle: "Настройки" }
+    TitleBar { id: titleBar; window: win; width: parent.width; plainTitle: "Настройки"; minimize: () => win.park() }
 
     component NavItem: Item {
         id: nav

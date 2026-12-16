@@ -163,9 +163,68 @@ bool styleFromJson(const Project &project, const QJsonObject &o, Effects::Style 
     return true;
 }
 
+// ---- Корректирующий слой: все настройки текстом ----
+const Named<Adjust::Params::Type> kAdjust[] = {
+    {Adjust::Params::Type::Levels, "levels"}, {Adjust::Params::Type::Curves, "curves"}, {Adjust::Params::Type::HueSaturation, "hueSaturation"},
+    {Adjust::Params::Type::ColorBalance, "colorBalance"}, {Adjust::Params::Type::BlackWhite, "blackWhite"},
+    {Adjust::Params::Type::Invert, "invert"}, {Adjust::Params::Type::BrightnessContrast, "brightnessContrast"}};
+
+QJsonObject adjustToJson(const Adjust::Params &p) {
+    QJsonArray levels, curves, balance;
+    for (const auto &l : p.levels)
+        levels << QJsonObject{{"inBlack", l.inBlack}, {"inWhite", l.inWhite}, {"gamma", l.gamma}, {"outBlack", l.outBlack}, {"outWhite", l.outWhite}};
+    for (const auto &c : p.curves) {
+        QJsonArray pts;
+        for (const QPointF &pt : c)
+            pts << QJsonArray{pt.x(), pt.y()};
+        curves << pts;
+    }
+    for (const auto &range : p.balance)
+        balance << QJsonArray{range[0], range[1], range[2]};
+    return QJsonObject{{"type", keyOf(kAdjust, p.type)}, {"levels", levels}, {"curves", curves}, {"hue", p.hue}, {"saturation", p.saturation},
+                       {"lightness", p.lightness}, {"colorize", p.colorize}, {"balance", balance}, {"preserveLuminosity", p.preserveLuminosity},
+                       {"bw", QJsonArray{p.bwReds, p.bwYellows, p.bwGreens, p.bwCyans, p.bwBlues, p.bwMagentas}},
+                       {"brightness", p.brightness}, {"contrast", p.contrast}};
+}
+
+bool adjustFromJson(const QJsonObject &o, Adjust::Params &p) {
+    const Adjust::Params def;
+    if (!valueOf(kAdjust, o["type"].toString(), p.type))
+        return false; // коррекция из более новой версии программы
+    const QJsonArray levels = o["levels"].toArray(), curves = o["curves"].toArray(), balance = o["balance"].toArray(), bw = o["bw"].toArray();
+    for (size_t i = 0; i < 4 && qsizetype(i) < levels.size(); ++i) {
+        const QJsonObject l = levels[qsizetype(i)].toObject();
+        p.levels[i] = {l["inBlack"].toInt(0), l["inWhite"].toInt(255), l["gamma"].toDouble(1.0), l["outBlack"].toInt(0), l["outWhite"].toInt(255)};
+    }
+    for (size_t i = 0; i < 4 && qsizetype(i) < curves.size(); ++i) {
+        const QJsonArray pts = curves[qsizetype(i)].toArray();
+        for (const QJsonValue &v : pts)
+            p.curves[i].append(QPointF(v.toArray()[0].toDouble(), v.toArray()[1].toDouble()));
+    }
+    p.hue = o["hue"].toDouble(def.hue);
+    p.saturation = o["saturation"].toDouble(def.saturation);
+    p.lightness = o["lightness"].toDouble(def.lightness);
+    p.colorize = o["colorize"].toBool(def.colorize);
+    for (size_t i = 0; i < 3 && qsizetype(i) < balance.size(); ++i)
+        for (size_t k = 0; k < 3; ++k)
+            p.balance[i][k] = balance[qsizetype(i)].toArray()[qsizetype(k)].toDouble();
+    p.preserveLuminosity = o["preserveLuminosity"].toBool(def.preserveLuminosity);
+    if (bw.size() == 6) {
+        p.bwReds = bw[0].toDouble();
+        p.bwYellows = bw[1].toDouble();
+        p.bwGreens = bw[2].toDouble();
+        p.bwCyans = bw[3].toDouble();
+        p.bwBlues = bw[4].toDouble();
+        p.bwMagentas = bw[5].toDouble();
+    }
+    p.brightness = o["brightness"].toDouble(def.brightness);
+    p.contrast = o["contrast"].toDouble(def.contrast);
+    return true;
+}
+
 QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, bool *ok) {
     QJsonObject o{{"id", l.id}, {"name", l.name}, {"role", l.role},
-                  {"kind", l.kind == Layer::Kind::Group ? "group" : "raster"},
+                  {"kind", l.kind == Layer::Kind::Group ? "group" : l.kind == Layer::Kind::Adjustment ? "adjust" : "raster"},
                   {"visible", l.visible}, {"opacity", double(l.opacity)}, {"blend", Blend::key(l.blend)}, {"clip", l.clip}};
     if (l.kind == Layer::Kind::Group) {
         o["passThrough"] = l.passThrough;
@@ -173,6 +232,8 @@ QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, boo
         for (const Layer &c : l.children)
             kids << toJson(project, c, used, ok);
         o["children"] = kids;
+    } else if (l.kind == Layer::Kind::Adjustment) {
+        o["adjust"] = adjustToJson(l.adjust);
     } else if (!l.image.isNull() && l.role != QLatin1String("original")) {
         const QByteArray key = storeImage(project, l.image, false, ok);
         o["image"] = QString::fromLatin1(key.toHex());
@@ -197,8 +258,16 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
     l.id = o["id"].toString();
     l.name = o["name"].toString();
     l.role = o["role"].toString();
-    l.kind = o["kind"].toString() == QLatin1String("group") ? Layer::Kind::Group : Layer::Kind::Raster;
     l.visible = o["visible"].toBool(true);
+    const QString kind = o["kind"].toString();
+    l.kind = kind == QLatin1String("group") ? Layer::Kind::Group : kind == QLatin1String("adjust") ? Layer::Kind::Adjustment : Layer::Kind::Raster;
+    if (l.kind == Layer::Kind::Adjustment && !adjustFromJson(o["adjust"].toObject(), l.adjust)) {
+        // коррекция, которой эта версия программы не знает: слой остаётся в списке, но выключен — страница не портится
+        l.adjust = Adjust::Params();
+        l.adjust.type = Adjust::Params::Type::Levels;
+        l.visible = false;
+    }
+
     l.opacity = float(qBound(0.0, o["opacity"].toDouble(1.0), 1.0));
     l.blend = Blend::fromKey(o["blend"].toString());
     l.clip = o["clip"].toBool(false);

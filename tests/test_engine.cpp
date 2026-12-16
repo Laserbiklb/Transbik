@@ -4066,6 +4066,75 @@ private slots:
         const Adjust::Applier ap(lv.adjust);
         const Blend::Rgb want = ap.apply({200 / 255.0f, 100 / 255.0f, 0});
         NEAR(at(img, 2, 2), int(std::lround(want.r * 255)), int(std::lround(want.g * 255)), int(std::lround(want.b * 255)), 255);
+        // Проект: корректирующие слои со всеми настройками сохраняются и читаются без потерь
+        {
+            using P = Adjust::Params;
+            std::vector<Layer> stack{bg, box};
+            int n = 0;
+            for (P::Type type : {P::Type::Levels, P::Type::Curves, P::Type::HueSaturation, P::Type::ColorBalance, P::Type::BlackWhite, P::Type::Invert, P::Type::BrightnessContrast}) {
+                Layer a = adj(QString("a%1").arg(++n), type);
+                a.name = QString("Коррекция %1").arg(n);
+                a.opacity = 0.5f + 0.05f * n;
+                a.blend = n == 3 ? Mode::Overlay : Mode::Normal;
+                a.clip = n == 5;
+                P &p = a.adjust;
+                for (size_t c = 0; c < 4; ++c) {
+                    p.levels[c] = {3 + int(c) + n, 250 - int(c) - n, 0.8 + 0.1 * double(c) + 0.01 * n, 5 + int(c), 240 + int(c)};
+                    p.curves[c] = {QPointF(0, c * 3.5), QPointF(100.25 + n, 120 - double(c)), QPointF(255, 250 - n)};
+                }
+                p.hue = 12.5 * n;
+                p.saturation = -7.25 * n;
+                p.lightness = 3.5 * n;
+                p.colorize = n % 2 == 1;
+                p.balance = {{{1.0 * n, -2.0 * n, 3.0 * n}, {-4.0 * n, 5.0 * n, -6.0 * n}, {7.0 * n, -8.0 * n, 9.0 * n}}};
+                p.preserveLuminosity = n % 2 == 0;
+                p.bwReds = 10 + n;
+                p.bwYellows = 20 + n;
+                p.bwGreens = 30 + n;
+                p.bwCyans = 40 + n;
+                p.bwBlues = 50 + n;
+                p.bwMagentas = 60 + n;
+                p.brightness = -20.5 + 9 * n;
+                p.contrast = 30.5 - 8 * n;
+                if (n == 2) {
+                    a.mask = QImage(20, 15, QImage::Format_Grayscale8);
+                    a.mask.fill(90);
+                    a.maskPos = QPoint(5, 5);
+                    a.maskOutside = 200;
+                }
+                stack.push_back(a);
+            }
+            QTemporaryDir dir;
+            PageDoc::Doc doc;
+            doc.size = page;
+            doc.layers = stack;
+            {
+                Project p;
+                QVERIFY(p.open(dir.path()));
+                QVERIFY(PageDoc::save(p, "page-1", doc));
+            }
+            Project p;
+            QVERIFY(p.open(dir.path()));
+            PageDoc::Doc got;
+            QString err;
+            QVERIFY2(PageDoc::load(p, "page-1", got, &err), qPrintable(err));
+            QCOMPARE(got.layers.size(), stack.size());
+            for (size_t i = 2; i < stack.size(); ++i) {
+                QCOMPARE(got.layers[i].kind, Layer::Kind::Adjustment);
+                QCOMPARE(got.layers[i].name, stack[i].name);
+                QCOMPARE(got.layers[i].clip, stack[i].clip);
+                QVERIFY2(Adjust::fingerprint(got.layers[i].adjust) == Adjust::fingerprint(stack[i].adjust), qPrintable(QString("коррекция %1 прочитана не так, как записана").arg(i - 1)));
+            }
+            QCOMPARE(Compositor::flatten(got.layers, page), Compositor::flatten(stack, page)); // страница после чтения — точка в точку
+            // коррекция, которой эта версия не знает: слой остаётся, но выключен; остальное читается
+            QByteArray json = p.doc("page-1");
+            QVERIFY(json.contains("\"type\":\"invert\""));
+            json.replace("\"type\":\"invert\"", "\"type\":\"из будущего\"");
+            QVERIFY(p.setDoc("page-1", json));
+            QVERIFY2(PageDoc::load(p, "page-1", got, &err), qPrintable(err));
+            QCOMPARE(got.layers.size(), stack.size());
+            QVERIFY(!got.layers[7].visible && got.layers[6].visible);
+        }
         // скорость: страница 1200×1800, один корректирующий слой
         const QSize big(1200, 1800);
         QImage noise(big, QImage::Format_RGBA8888);

@@ -1,5 +1,6 @@
 // Показ на видеокарте должен давать ту же картинку, что эталон (Compositor::flatten).
 #include "engine/Compositor.h"
+#include "engine/Adjust.h"
 #include "engine/Effects.h"
 #include "engine/GpuCompositor.h"
 #include <QOffscreenSurface>
@@ -263,6 +264,107 @@ private slots:
         same("слой с эффектами и маской", {bg, group("g", {fx}, false)}, page);
         QCOMPARE(m_gpu->effectsComputed(), before + 2);
         same("после слоёв с эффектами — обычные", {bg}, page);
+    }
+
+    // Корректирующие слои на экране — те же, что в готовом файле
+    void adjustmentLayers() {
+        using P = Adjust::Params;
+        const QSize page(96, 64);
+        const Layer bg = raster("bg", pattern(96, 64, 6));          // непрозрачная пёстрая картинка
+        const Layer part = raster("part", pattern(50, 40, 4), QPoint(20, 10)); // с полупрозрачными точками
+        auto adj = [](const QString &id, P::Type type) {
+            Layer l;
+            l.kind = Layer::Kind::Adjustment;
+            l.id = id;
+            l.adjust.type = type;
+            return l;
+        };
+        QList<Layer> kinds;
+        Layer l = adj("levels", P::Type::Levels);
+        l.adjust.levels[0] = {30, 200, 1.8, 10, 240};
+        l.adjust.levels[2] = {0, 180, 0.7, 0, 255};
+        kinds << l;
+        l = adj("curves", P::Type::Curves);
+        l.adjust.curves[0] = {QPointF(0, 0), QPointF(70, 40), QPointF(180, 215), QPointF(255, 255)};
+        l.adjust.curves[3] = {QPointF(0, 30), QPointF(255, 200)};
+        kinds << l;
+        l = adj("hue", P::Type::HueSaturation);
+        l.adjust.hue = 47;
+        l.adjust.saturation = 35;
+        l.adjust.lightness = -15;
+        kinds << l;
+        l = adj("desat", P::Type::HueSaturation);
+        l.adjust.hue = -120;
+        l.adjust.saturation = -60;
+        l.adjust.lightness = 25;
+        kinds << l;
+        l = adj("colorize", P::Type::HueSaturation);
+        l.adjust.colorize = true;
+        l.adjust.hue = 200;
+        l.adjust.saturation = 40;
+        l.adjust.lightness = 10;
+        kinds << l;
+        l = adj("balance", P::Type::ColorBalance);
+        l.adjust.balance = {{{-30, 0, 40}, {20, -40, 60}, {40, 0, -30}}};
+        kinds << l;
+        l = adj("balance-free", P::Type::ColorBalance);
+        l.adjust.balance = {{{-30, 0, 40}, {20, -40, 60}, {40, 0, -30}}};
+        l.adjust.preserveLuminosity = false;
+        kinds << l;
+        l = adj("bw", P::Type::BlackWhite);
+        l.adjust.bwReds = 70;
+        l.adjust.bwBlues = -20;
+        l.adjust.bwCyans = 130;
+        kinds << l;
+        kinds << adj("invert", P::Type::Invert);
+        l = adj("bright", P::Type::BrightnessContrast);
+        l.adjust.brightness = 60;
+        l.adjust.contrast = 40;
+        kinds << l;
+        l = adj("dark", P::Type::BrightnessContrast);
+        l.adjust.brightness = -130;
+        l.adjust.contrast = -30;
+        kinds << l;
+        for (const Layer &k : std::as_const(kinds)) {
+            const QByteArray name = k.id.toUtf8();
+            same(("коррекция на всю страницу: " + name).constData(), {bg, part, k}, page);
+            same(("коррекция над полупрозрачным: " + name).constData(), {part, k}, page);
+        }
+        // непрозрачность, маска, наложение, обтравка, группы — на двух разных коррекциях
+        for (int n : {0, 2, 7}) {
+            Layer k = kinds[n];
+            const QByteArray name = k.id.toUtf8();
+            k.opacity = 0.6f;
+            same(("непрозрачность: " + name).constData(), {bg, k}, page);
+            k.mask = maskImage(60, 40);
+            k.maskPos = QPoint(10, 12);
+            k.maskOutside = 40;
+            same(("маска: " + name).constData(), {bg, part, k}, page);
+            k.blend = Mode::Multiply;
+            same(("умножение: " + name).constData(), {bg, part, k}, page);
+            k.blend = Mode::Luminosity;
+            same(("свечение: " + name).constData(), {bg, part, k}, page);
+            k.blend = Mode::Normal;
+            k.clip = true;
+            same(("обтравка: " + name).constData(), {bg, part, k}, page);
+            Layer k2 = kinds[8];
+            k2.clip = true;
+            same(("две коррекции с обтравкой: " + name).constData(), {bg, part, k, k2}, page);
+            k.clip = false;
+            same(("в обычной группе: " + name).constData(), {bg, group("g", {part, k}, false)}, page);
+            same(("в сквозной группе: " + name).constData(), {bg, group("g", {part, k}, true)}, page);
+            Layer g = group("g", {part, k}, true);
+            g.opacity = 0.5f;
+            same(("в полупрозрачной сквозной группе: " + name).constData(), {bg, g}, page);
+        }
+        same("несколько коррекций подряд", {bg, part, kinds[0], kinds[2], kinds[5], kinds[9]}, page, Qt::transparent, 2);
+        // спрятанная коррекция и слой с обтравкой по коррекции
+        Layer hidden = kinds[8];
+        hidden.visible = false;
+        same("спрятанная коррекция", {bg, hidden}, page);
+        Layer over = raster("over", pattern(96, 64, 3));
+        over.clip = true;
+        same("слой с обтравкой по коррекции не рисуется", {bg, kinds[8], over}, page);
     }
 
     void dissolveIsExact() {

@@ -1,5 +1,6 @@
 #pragma once
 #include "Blend.h"
+#include <QByteArray>
 #include <QList>
 #include <QPointF>
 #include <array>
@@ -48,12 +49,19 @@ class Applier {
 public:
     explicit Applier(const Params &params);
     Blend::Rgb apply(Blend::Rgb c) const;
+    // «Табличная» коррекция (уровни, кривые, инверсия, яркость / контраст, цветовой баланс): выход каждого канала
+    // зависит только от его входа. table()[канал][вход 0…255] — выход 0…1. Нужна видеокарте.
+    bool isTable() const { return m_table; }
+    const std::array<std::array<float, 256>, 3> &table() const { return m_lut; }
 
 private:
     Params m_p;
     std::array<std::array<float, 256>, 3> m_lut{}; // у «табличных» коррекций: каждому каналу своя таблица (уже с общим каналом)
     bool m_table = false;
 };
+
+// Отпечаток настроек: одинаковые настройки — одинаковый отпечаток
+QByteArray fingerprint(const Params &p);
 
 // Кривая по точкам: таблица на 256 входов, значения 0…255 (гладкая линия через точки, как в Photoshop)
 std::array<float, 256> curveTable(QList<QPointF> points);

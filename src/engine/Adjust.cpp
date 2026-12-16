@@ -1,4 +1,6 @@
 #include "Adjust.h"
+#include <QDataStream>
+#include <QIODevice>
 #include <algorithm>
 #include <cmath>
 #include <iterator>
@@ -339,6 +341,25 @@ Rgb Applier::apply(Rgb c) const {
     default:
         return c;
     }
+}
+
+QByteArray fingerprint(const Params &p) {
+    QByteArray out;
+    QDataStream s(&out, QIODevice::WriteOnly);
+    s << qint32(p.type);
+    for (const auto &l : p.levels)
+        s << l.inBlack << l.inWhite << l.gamma << l.outBlack << l.outWhite;
+    for (const auto &c : p.curves) {
+        s << qint32(c.size());
+        for (const QPointF &pt : c)
+            s << pt.x() << pt.y();
+    }
+    s << p.hue << p.saturation << p.lightness << p.colorize << p.preserveLuminosity;
+    for (const auto &range : p.balance)
+        for (double v : range)
+            s << v;
+    s << p.bwReds << p.bwYellows << p.bwGreens << p.bwCyans << p.bwBlues << p.bwMagentas << p.brightness << p.contrast;
+    return out;
 }
 
 }

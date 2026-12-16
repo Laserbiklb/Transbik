@@ -19,9 +19,12 @@ struct Ubo {
     qint32 op;
     qint32 hasMask;
     qint32 seed;
-    float pad[2];
+    qint32 adjust;
+    qint32 adjustFlag;
+    float adjA[4];
+    float adjB[4];
 };
-static_assert(sizeof(Ubo) == 64);
+static_assert(sizeof(Ubo) == 96);
 }
 
 GpuCompositor::GpuCompositor(QRhi *rhi) : m_rhi(rhi), m_fx(std::make_unique<Effects::Cache>()) {
@@ -144,6 +147,12 @@ void GpuCompositor::draw(QRhiTextureRenderTarget *rt, QRhiGraphicsPipeline *pipe
     u.mode = p.mode;
     u.op = p.op;
     u.seed = qint32(p.seed);
+    u.adjust = p.adjust;
+    u.adjustFlag = p.adjustFlag;
+    for (int i = 0; i < 4; ++i) {
+        u.adjA[i] = p.adjA[i];
+        u.adjB[i] = p.adjB[i];
+    }
     if (!m_updates)
         m_updates = m_rhi->nextResourceUpdateBatch();
     m_updates->updateDynamicBuffer(res.ubo.get(), 0, sizeof u, &u);
@@ -208,6 +217,65 @@ GpuCompositor::Target *GpuCompositor::cleared(QColor c) {
     return t;
 }
 
+// Корректирующий слой: один проход — перекрасить то, что уже сложено в backdrop. Табличные коррекции отдают
+// видеокарте таблицу 256×1 (дробные числа), остальные — свои числа.
+GpuCompositor::Target *GpuCompositor::adjustPass(QRhiTexture *backdrop, const Layer &l, Params p) {
+    using T = Adjust::Params::Type;
+    p.op = 4;
+    QRhiTexture *table = nullptr;
+    const Adjust::Params &a = l.adjust;
+    if (a.type == T::HueSaturation) {
+        p.adjust = 1;
+        p.adjustFlag = a.colorize ? 1 : 0;
+        p.adjA[0] = a.colorize ? float(std::fmod(std::fmod(a.hue, 360.0) + 360.0, 360.0) / 360.0) : float(a.hue / 360.0);
+        p.adjA[1] = float(a.colorize ? std::clamp(a.saturation, 0.0, 100.0) / 100.0 : std::clamp(a.saturation, -100.0, 100.0) / 100.0);
+        p.adjA[2] = float(std::clamp(a.lightness, -100.0, 100.0) / 100.0);
+    } else if (a.type == T::BlackWhite) {
+        p.adjust = 2;
+        p.adjA[0] = float(a.bwReds / 100.0);
+        p.adjA[1] = float(a.bwYellows / 100.0);
+        p.adjA[2] = float(a.bwGreens / 100.0);
+        p.adjB[0] = float(a.bwCyans / 100.0);
+        p.adjB[1] = float(a.bwBlues / 100.0);
+        p.adjB[2] = float(a.bwMagentas / 100.0);
+    } else {
+        p.adjust = 0;
+        // таблица строится один раз на настройки и живёт, пока ими пользуются
+        const QByteArray key = Adjust::fingerprint(a);
+        auto it = m_adjustTables.find(key);
+        if (it == m_adjustTables.end()) {
+            const Adjust::Applier ap(a);
+            QImage img(256, 1, QImage::Format_RGBA32FPx4);
+            float *row = reinterpret_cast<float *>(img.scanLine(0));
+            for (int v = 0; v < 256; ++v) {
+                for (size_t c = 0; c < 3; ++c)
+                    row[v * 4 + int(c)] = ap.table()[c][size_t(v)];
+                row[v * 4 + 3] = 1.0f;
+            }
+            if (m_adjustTables.size() > 64)
+                m_adjustTables.clear();
+            it = m_adjustTables.insert(key, img);
+        }
+        const QImage &img = it.value();
+        auto found = m_textures.find(img.cacheKey());
+        if (found == m_textures.end()) {
+            Cached c;
+            c.tex.reset(m_rhi->newTexture(QRhiTexture::RGBA32F, img.size()));
+            if (c.tex->create()) {
+                if (!m_updates)
+                    m_updates = m_rhi->nextResourceUpdateBatch();
+                m_updates->uploadTexture(c.tex.get(), img);
+                found = m_textures.emplace(img.cacheKey(), std::move(c)).first;
+            }
+        }
+        if (found == m_textures.end())
+            return nullptr;
+        found->second.used = m_frame;
+        table = found->second.tex.get();
+    }
+    return pass(backdrop, table, p);
+}
+
 // Содержимое слоя без его непрозрачности, наложения и маски — в свою цель
 GpuCompositor::Target *GpuCompositor::content(const Layer &l) {
     if (l.kind == Layer::Kind::Group)
@@ -245,6 +313,13 @@ GpuCompositor::Target *GpuCompositor::renderList(const std::vector<Layer> &layer
         bp.seed = Compositor::seedOf(base);
         bp.maskOf = &base;
 
+        if (base.kind == Layer::Kind::Adjustment) {
+            // слои с обтравкой по корректирующему слою не рисуются — как в эталоне
+            if (Target *out = adjustPass(dst->tex.get(), base, bp))
+                replace(out);
+            i = j - 1;
+            continue;
+        }
         if (base.kind == Layer::Kind::Group && base.passThrough && !hasClipped) {
             if (base.opacity >= 1 && !base.hasMask()) {
                 Target *r = renderList(base.children, dst, ownsDst);
@@ -283,7 +358,11 @@ GpuCompositor::Target *GpuCompositor::renderList(const std::vector<Layer> &layer
             cp.maskOf = &cl;
             cp.op = 1;
             Target *next = nullptr;
-            if (cl.kind == Layer::Kind::Raster) {
+            if (cl.kind == Layer::Kind::Adjustment) {
+                next = adjustPass(buf->tex.get(), cl, cp);
+                if (!next)
+                    continue;
+            } else if (cl.kind == Layer::Kind::Raster) {
                 if (cl.image.isNull())
                     continue;
                 cp.srcRect = QRect(cl.pos, cl.image.size());

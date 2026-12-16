@@ -1,6 +1,9 @@
 #pragma once
 #include "Layer.h"
+#include <QByteArray>
 #include <QColor>
+#include <QHash>
+#include <QImage>
 #include <QSize>
 #include <rhi/qrhi.h>
 #include <memory>
@@ -49,6 +52,8 @@ private:
         int mode = 0, op = 0;
         quint32 seed = 0;
         const Layer *maskOf = nullptr;
+        int adjust = 0, adjustFlag = 0;
+        float adjA[4] = {0, 0, 0, 0}, adjB[4] = {0, 0, 0, 0};
     };
 
     bool ensure(QSize page);
@@ -61,6 +66,7 @@ private:
               const QColor *clear = nullptr);
     Target *renderList(const std::vector<Layer> &layers, Target *dst, bool ownsDst);
     Target *content(const Layer &l);
+    Target *adjustPass(QRhiTexture *backdrop, const Layer &l, Params p);
 
     QRhi *m_rhi;
     bool m_ok = false;
@@ -84,4 +90,5 @@ private:
     QShader m_vs, m_fs;
     std::unique_ptr<Effects::Cache> m_fx;
     std::vector<Layer> m_expanded;
+    QHash<QByteArray, QImage> m_adjustTables;
 };

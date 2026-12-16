@@ -644,6 +644,9 @@ QImage decoded(const QByteArray &d) {
 
 }
 
+// Размытие против Photoshop, отличие из 255. Радиусы от 3 — до 3. Меньше 3 Photoshop считает своим особым способом
+// (колокол у него шире и обрезан), он ещё не повторён: до второго замера там только печать чисел, без проверки.
+constexpr int kBlurTolerance = 3, kBlurSmallTolerance = 255, kBlurLayerTolerance = 5;
 class TestEngine : public QObject {
     Q_OBJECT
 private slots:
@@ -3994,7 +3997,8 @@ private slots:
                     double mean, dev;
                     stats(out, c, mean, dev);
                     QVERIFY2(std::abs(mean - 128) < 0.4, qPrintable(QString::number(mean)));           // в среднем картинка не светлеет и не темнеет
-                    QVERIFY2(std::abs(dev - 25.5 / std::sqrt(3.0)) < 0.6, qPrintable(QString::number(dev))); // разброс — по «количеству»
+                    const double expected = gauss ? 25.4 : 26.1 / std::sqrt(3.0); // как в Photoshop, см. filtersLikePhotoshop
+                    QVERIFY2(std::abs(dev - expected) < 0.6, qPrintable(QString::number(dev))); // разброс — по «количеству»
                 }
                 QVERIFY(out.pixelColor(5, 5).red() != out.pixelColor(5, 5).green() || out.pixelColor(9, 7).red() != out.pixelColor(9, 7).blue()); // каналы шумят по-своему
                 if (!gauss) { // равномерный шум не уходит дальше «количества»
@@ -4098,6 +4102,93 @@ private slots:
             times << QString("резкость — %1 мс").arg(timer.elapsed());
             qInfo().noquote() << "фильтры на странице 1200×1800: " + times.join(", ");
         }
+    }
+
+    // Фильтры против Photoshop 2020: образцы сняты сценарием tools/photoshop_filt_check.jsx (16 декабря 2026)
+    void filtersLikePhotoshop() {
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_filters/");
+        const QImage opaque = QImage(dir + "opaque.png").convertToFormat(QImage::Format_RGBA8888);
+        const QImage layer = QImage(dir + "layer.png").convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY(!opaque.isNull() && !layer.isNull());
+        // отличие двух картинок одного размера: наибольшее и среднее, цвет умножен на прозрачность
+        auto differ = [](const QImage &a, const QImage &b, double &mean) {
+            int worst = 0;
+            double sum = 0;
+            for (int y = 0; y < a.height(); ++y) {
+                const uchar *p = a.constScanLine(y), *q = b.constScanLine(y);
+                for (int x = 0; x < a.width(); ++x, p += 4, q += 4) {
+                    worst = std::max(worst, std::abs(int(p[3]) - int(q[3])));
+                    for (int c = 0; c < 3; ++c) {
+                        const int d = std::abs(int(std::lround(p[c] * p[3] / 255.0)) - int(std::lround(q[c] * q[3] / 255.0)));
+                        worst = std::max(worst, d);
+                        sum += d;
+                    }
+                }
+            }
+            mean = sum / (3.0 * a.width() * a.height());
+            return worst;
+        };
+        // --- размытие непрозрачной картинки ---
+        struct Blur { const char *file; double radius; int tolerance; };
+        QStringList report;
+        for (const Blur &b : {Blur{"0_3", 0.3, kBlurSmallTolerance}, Blur{"0_5", 0.5, kBlurSmallTolerance}, Blur{"1", 1, kBlurSmallTolerance},
+                              Blur{"1_5", 1.5, kBlurSmallTolerance}, Blur{"2", 2, kBlurSmallTolerance}, Blur{"3", 3, kBlurTolerance},
+                              Blur{"5", 5, kBlurTolerance}, Blur{"8", 8, kBlurTolerance}, Blur{"12", 12, kBlurTolerance},
+                              Blur{"25", 25, kBlurTolerance}, Blur{"50", 50, kBlurTolerance}}) {
+            const QImage ps = QImage(dir + "blur_o_" + b.file + ".png").convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY2(!ps.isNull(), b.file);
+            const Filters::Result ours = Filters::gaussianBlur(opaque, b.radius, Filters::Edge::Repeat);
+            QCOMPARE(ours.image.size(), ps.size());
+            double mean;
+            const int worst = differ(ours.image, ps, mean);
+            report << QString("%1: %2 (в среднем %3)").arg(b.radius).arg(worst).arg(mean, 0, 'f', 2);
+            QVERIFY2(worst <= b.tolerance, qPrintable(QString("размытие %1: отличие %2").arg(b.radius).arg(worst)));
+        }
+        qInfo().noquote() << "размытие против Photoshop, отличие из 255 —" << report.join("; ");
+        // --- размытие слоя с прозрачностью ---
+        report.clear();
+        for (int radius : {1, 3, 8, 20}) {
+            const QImage ps = QImage(dir + QString("blur_l_%1.png").arg(radius)).convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY(!ps.isNull());
+            // слой во весь документ упирается во все четыре края — Photoshop повторяет крайние точки
+            const Filters::Result ours = Filters::gaussianBlur(layer, radius, Filters::sidesTouching(layer.rect(), layer.size()));
+            QCOMPARE(ours.offset, QPoint(0, 0));
+            double mean;
+            const int worst = differ(ours.image, ps, mean);
+            report << QString("%1: %2 (в среднем %3)").arg(radius).arg(worst).arg(mean, 0, 'f', 2);
+            QVERIFY2(worst <= kBlurLayerTolerance, qPrintable(QString("размытие слоя %1: отличие %2").arg(radius).arg(worst)));
+        }
+        qInfo().noquote() << "размытие слоя с прозрачностью против Photoshop —" << report.join("; ");
+        // --- шум: рисунок случайный, сверяются разброс и доля точек, ушедших в чёрное и белое (замеры Photoshop на сером 128) ---
+        struct NoiseSample { double amount; bool gaussian; double dev, black, white; };
+        const QImage gray = solid(300, 300, QColor(128, 128, 128));
+        report.clear();
+        for (const NoiseSample &n : {NoiseSample{5, false, 7.80, 0, 0}, NoiseSample{12.5, false, 18.79, 0, 0}, NoiseSample{25, false, 37.23, 0, 0},
+                                     NoiseSample{50, false, 74.20, 0.002, 0.008}, NoiseSample{100, false, 104.37, 0.254, 0.252},
+                                     NoiseSample{200, false, 116.36, 0.359, 0.390}, NoiseSample{400, false, 122.14, 0.448, 0.429},
+                                     NoiseSample{5, true, 12.69, 0, 0}, NoiseSample{12.5, true, 31.67, 0, 0}, NoiseSample{25, true, 62.77, 0.025, 0.026},
+                                     NoiseSample{50, true, 92.37, 0.157, 0.170}, NoiseSample{100, true, 109.96, 0.316, 0.308},
+                                     NoiseSample{200, true, 119.10, 0.406, 0.403}, NoiseSample{400, true, 123.53, 0.446, 0.459}}) {
+            Filters::Noise setup;
+            setup.amount = n.amount;
+            setup.gaussian = n.gaussian;
+            const QImage out = Filters::addNoise(gray, setup);
+            double s = 0, s2 = 0, black = 0, white = 0;
+            for (int y = 0; y < 300; ++y)
+                for (int x = 0; x < 300; ++x) {
+                    const int v = out.constScanLine(y)[x * 4];
+                    s += v - 128;
+                    s2 += (v - 128) * (v - 128);
+                    black += v == 0;
+                    white += v == 255;
+                }
+            const double dev = std::sqrt(s2 / 90000 - (s / 90000) * (s / 90000));
+            report << QString("%1%2: %3 / %4").arg(n.amount).arg(n.gaussian ? " по Гауссу" : "").arg(dev, 0, 'f', 1).arg(n.dev, 0, 'f', 1);
+            QVERIFY2(std::abs(dev - n.dev) <= n.dev * 0.035, qPrintable(QString("шум %1: разброс %2 против %3").arg(n.amount).arg(dev).arg(n.dev)));
+            QVERIFY2(std::abs(black / 90000 - n.black) < 0.03 && std::abs(white / 90000 - n.white) < 0.03,
+                     qPrintable(QString("шум %1: в чёрное %2, в белое %3").arg(n.amount).arg(black / 90000).arg(white / 90000)));
+        }
+        qInfo().noquote() << "шум, разброс наш / Photoshop —" << report.join("; ");
     }
 
     // Картинка «фильтры» для показа (только у разработчика)

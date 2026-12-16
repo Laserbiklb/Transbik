@@ -78,8 +78,9 @@ QImage toImage(const Planes &p) {
 double sigmaOf(double radius) { return std::clamp(radius, 0.0, 1000.0); }
 
 // Один проход по строкам или столбцам: каждая точка — сумма соседей с весами kernel (kernel[0] — сама точка,
-// kernel[i] — соседи на расстоянии i с обеих сторон). repeat — за краем повторяется крайняя точка, иначе там ноль.
-void convolve(Planes &p, const std::vector<float> &kernel, bool horizontal, bool repeat) {
+// kernel[i] — соседи на расстоянии i с обеих сторон). repeatLo / repeatHi — за началом / концом строки повторяется
+// крайняя точка, иначе там ноль.
+void convolve(Planes &p, const std::vector<float> &kernel, bool horizontal, bool repeatLo, bool repeatHi) {
     const int len = horizontal ? p.w : p.h, lines = horizontal ? p.h : p.w, r = int(kernel.size()) - 1;
     const size_t step = horizontal ? 4 : size_t(p.w) * 4;
     parallelRows(lines, qint64(p.w) * p.h * std::max(1, r), [&](int l0, int l1) {
@@ -91,7 +92,7 @@ void convolve(Planes &p, const std::vector<float> &kernel, bool horizontal, bool
                 if (i >= 0 && i < len) {
                     const float *s = base + size_t(i) * step;
                     d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
-                } else if (repeat) {
+                } else if (i < 0 ? repeatLo : repeatHi) {
                     const float *s = base + size_t(i < 0 ? 0 : len - 1) * step;
                     d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
                 } else {
@@ -134,7 +135,7 @@ std::vector<float> gaussKernel(double sigma) {
 
 // Один проход «усреднения по окну» с дробной шириной: соседи до n включительно — с весом 1, следующий — с весом frac.
 // Считается бегущей суммой: время не зависит от ширины окна.
-void boxPass(Planes &p, int n, float frac, bool horizontal, bool repeat) {
+void boxPass(Planes &p, int n, float frac, bool horizontal, bool repeatLo, bool repeatHi) {
     const int len = horizontal ? p.w : p.h, lines = horizontal ? p.h : p.w, r = n + 1;
     const size_t step = horizontal ? 4 : size_t(p.w) * 4;
     const float norm = 1.0f / (float(2 * n + 1) + 2.0f * frac);
@@ -144,7 +145,7 @@ void boxPass(Planes &p, int n, float frac, bool horizontal, bool repeat) {
             float *base = horizontal ? p.at(0, l) : p.at(l, 0);
             for (int i = -r; i < len + r; ++i) {
                 float *d = line.data() + size_t(i + r) * 4;
-                const int src = repeat ? std::clamp(i, 0, len - 1) : i;
+                const int src = i < 0 ? (repeatLo ? 0 : i) : i >= len ? (repeatHi ? len - 1 : i) : i;
                 if (src >= 0 && src < len) {
                     const float *s = base + size_t(src) * step;
                     d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3];
@@ -190,61 +191,73 @@ void boxSize(double sigma, int &n, float &frac) {
     frac = float((lo + hi) / 2);
 }
 
-// Вырезать середину: убрать по cut точек с каждой стороны
-Planes cropped(const Planes &p, int cut) {
-    if (cut <= 0)
+// Вырезать середину: убрать слева, сверху, справа и снизу столько точек, сколько сказано
+Planes cropped(const Planes &p, int left, int top, int right, int bottom) {
+    if (left <= 0 && top <= 0 && right <= 0 && bottom <= 0)
         return p;
     Planes out;
-    out.w = p.w - 2 * cut;
-    out.h = p.h - 2 * cut;
+    out.w = p.w - left - right;
+    out.h = p.h - top - bottom;
     out.v.resize(size_t(out.w) * out.h * 4);
     for (int y = 0; y < out.h; ++y)
-        std::copy(p.at(cut, y + cut), p.at(cut, y + cut) + size_t(out.w) * 4, out.at(0, y));
+        std::copy(p.at(left, y + top), p.at(left, y + top) + size_t(out.w) * 4, out.at(0, y));
     return out;
 }
 
-// Размытая копия. src — картинка без запаса; результат больше её на outPad с каждой стороны.
-// Считается на листе с запасом пошире: то, что при размытии уходит за край и возвращается обратно, не теряется.
-Planes blurred(const Planes &src, double sigma, bool repeat, int outPad, bool exact) {
+// Размытая копия. src — картинка без запаса. С той стороны, где края повторяются, результат не растёт;
+// с остальных — больше на outPad. Считается на листе с запасом пошире: то, что при размытии уходит за край
+// и возвращается обратно, не теряется.
+Planes blurred(const Planes &src, double sigma, Sides repeat, int outPad, bool exact) {
     const bool fir = exact || sigma < kExactBelow;
     int n = 0;
     float frac = 0;
     if (!fir)
         boxSize(sigma, n, frac);
-    const int workPad = std::max(outPad, fir ? 0 : kBoxPasses * (n + 1) + 1);
+    const int reach = fir ? 0 : kBoxPasses * (n + 1) + 1;
+    const int workPad = std::max(outPad, reach);
+    // запас листа с каждой стороны: у «повторяющейся» стороны он нужен только быстрому способу (и заполнен крайними точками)
+    const int padL = repeat.left ? reach : workPad, padT = repeat.top ? reach : workPad;
+    const int padR = repeat.right ? reach : workPad, padB = repeat.bottom ? reach : workPad;
     Planes p;
-    p.w = src.w + 2 * workPad;
-    p.h = src.h + 2 * workPad;
+    p.w = src.w + padL + padR;
+    p.h = src.h + padT + padB;
     p.v.assign(size_t(p.w) * p.h * 4, 0.0f);
     for (int y = 0; y < p.h; ++y) {
-        const int sy = y - workPad;
-        if (!repeat && (sy < 0 || sy >= src.h))
-            continue;
-        const float *row = src.at(0, std::clamp(sy, 0, src.h - 1));
-        float *d = p.at(0, y);
-        if (repeat) {
-            for (int x = 0; x < p.w; ++x) {
-                const float *s = row + size_t(std::clamp(x - workPad, 0, src.w - 1)) * 4;
-                d[x * 4] = s[0]; d[x * 4 + 1] = s[1]; d[x * 4 + 2] = s[2]; d[x * 4 + 3] = s[3];
-            }
-        } else {
-            std::copy(row, row + size_t(src.w) * 4, d + size_t(workPad) * 4);
+        int sy = y - padT;
+        if (sy < 0) {
+            if (!repeat.top)
+                continue;
+            sy = 0;
+        } else if (sy >= src.h) {
+            if (!repeat.bottom)
+                continue;
+            sy = src.h - 1;
         }
+        const float *row = src.at(0, sy);
+        float *d = p.at(0, y);
+        std::copy(row, row + size_t(src.w) * 4, d + size_t(padL) * 4);
+        if (repeat.left)
+            for (int x = 0; x < padL; ++x)
+                std::copy(row, row + 4, d + size_t(x) * 4);
+        if (repeat.right)
+            for (int x = padL + src.w; x < p.w; ++x)
+                std::copy(row + size_t(src.w - 1) * 4, row + size_t(src.w) * 4, d + size_t(x) * 4);
     }
     if (fir) {
         const std::vector<float> k = gaussKernel(sigma);
-        convolve(p, k, true, repeat);
-        convolve(p, k, false, repeat);
+        convolve(p, k, true, repeat.left, repeat.right);
+        convolve(p, k, false, repeat.top, repeat.bottom);
     } else {
         for (int i = 0; i < kBoxPasses; ++i)
-            boxPass(p, n, frac, true, repeat);
+            boxPass(p, n, frac, true, repeat.left, repeat.right);
         for (int i = 0; i < kBoxPasses; ++i)
-            boxPass(p, n, frac, false, repeat);
+            boxPass(p, n, frac, false, repeat.top, repeat.bottom);
     }
-    return cropped(p, workPad - outPad);
+    return cropped(p, padL - (repeat.left ? 0 : outPad), padT - (repeat.top ? 0 : outPad),
+                   padR - (repeat.right ? 0 : outPad), padB - (repeat.bottom ? 0 : outPad));
 }
 
-Result blur(const QImage &image, double radius, Edge edge, bool exact) {
+Result blur(const QImage &image, double radius, Sides repeat, bool exact) {
     Result r;
     if (image.isNull())
         return r;
@@ -253,11 +266,15 @@ Result blur(const QImage &image, double radius, Edge edge, bool exact) {
         r.image = image.convertToFormat(QImage::Format_RGBA8888);
         return r;
     }
-    const bool repeat = edge == Edge::Repeat;
-    const int pad = repeat ? 0 : int(std::ceil(sigma * 3.0)) + 1;
+    const int pad = int(std::ceil(sigma * 3.0)) + 1;
     r.image = toImage(blurred(toPlanes(image, 0), sigma, repeat, pad, exact));
-    r.offset = QPoint(-pad, -pad);
+    r.offset = QPoint(repeat.left ? 0 : -pad, repeat.top ? 0 : -pad);
     return r;
+}
+
+Sides sidesOf(Edge edge) {
+    const bool all = edge == Edge::Repeat;
+    return {all, all, all, all};
 }
 
 // Случайное число 0…1 для точки, канала и «номера рисунка»: одно и то же на любом компьютере
@@ -268,18 +285,27 @@ inline float hash01(int x, int y, quint32 salt) {
 }
 }
 
-Result gaussianBlur(const QImage &image, double radius, Edge edge) { return blur(image, radius, edge, false); }
-Result gaussianBlurExact(const QImage &image, double radius, Edge edge) { return blur(image, radius, edge, true); }
+Result gaussianBlur(const QImage &image, double radius, Edge edge) { return blur(image, radius, sidesOf(edge), false); }
+Result gaussianBlur(const QImage &image, double radius, Sides repeat) { return blur(image, radius, repeat, false); }
+Result gaussianBlurExact(const QImage &image, double radius, Edge edge) { return blur(image, radius, sidesOf(edge), true); }
+
+Sides sidesTouching(const QRect &layer, const QSize &page) {
+    return {layer.left() <= 0, layer.top() <= 0, layer.right() >= page.width() - 1, layer.bottom() >= page.height() - 1};
+}
 
 QImage addNoise(const QImage &image, const Noise &noise) {
     QImage out = image.convertToFormat(QImage::Format_RGBA8888);
     const double amount = std::clamp(noise.amount, 0.0, 400.0);
     if (out.isNull() || amount <= 0)
         return out;
-    // Равномерный шум: сдвиг каждого канала — случайное число от −k до +k, k = количество% от 255.
-    // По Гауссу: тот же разброс, что у равномерного с таким же «количеством», только колоколом.
-    const float span = float(amount / 100.0 * 255.0);
-    const float sigma = span / std::sqrt(3.0f);
+    // Числа — по замерам в Photoshop 2020 на сером поле (16 декабря 2026, tools/photoshop_filt_check.jsx).
+    // Равномерный шум: сдвиг каждого канала — случайное число от −k до +k, k = количество% от 256
+    // (12,5% — от −32 до +32, 25% — ±64, при 100% четверть точек уходит в чёрное и четверть в белое).
+    // По Гауссу: колокол с разбросом (сигмой) «количество% от 254,5» — в 1,7 раза шире равномерного
+    // с тем же числом; хвосты колокола обрезаны на 3,4 сигмы, как в Photoshop.
+    const float span = float(amount / 100.0 * 256.0 + 0.5); // +0,5: Photoshop берёт целые сдвиги от −k до k включительно
+    const float sigma = float(amount / 100.0 * 254.5);
+    const float tail = sigma * 3.4f;
     uchar *bits = out.bits();
     const qsizetype stride = out.bytesPerLine();
     const int w = out.width();
@@ -298,7 +324,7 @@ QImage addNoise(const QImage &image, const Noise &noise) {
                     const float u = hash01(x, y, noise.seed * 4u + c);
                     if (noise.gaussian) {
                         const float u2 = hash01(x, y, noise.seed * 4u + c + 0x5bd1e995u);
-                        shift[c] = sigma * std::sqrt(-2.0f * std::log(u)) * std::cos(6.2831853f * u2);
+                        shift[c] = std::clamp(sigma * std::sqrt(-2.0f * std::log(u)) * std::cos(6.2831853f * u2), -tail, tail);
                     } else {
                         shift[c] = (u * 2.0f - 1.0f) * span;
                     }
@@ -321,7 +347,7 @@ QImage smartSharpen(const QImage &image, const Sharpen &sharpen) {
     // Резкость = картинка + (картинка − её размытая копия) × эффект. Края картинки при размытии повторяются,
     // чтобы у края не появлялась тёмная или светлая кайма.
     const Planes sharp = toPlanes(src, 0);
-    const Planes soft = blurred(sharp, sigmaOf(radius), true, 0, false);
+    const Planes soft = blurred(sharp, sigmaOf(radius), Sides{true, true, true, true}, 0, false);
     // «Уменьшить шум»: отличия от размытой копии меньше порога — это рябь, а не край: их не усиливаем (плавно)
     const float limit = float(std::clamp(sharpen.reduceNoise, 0.0, 100.0) / 100.0 * 0.08);
     Planes out = sharp;

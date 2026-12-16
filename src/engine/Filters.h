@@ -1,6 +1,8 @@
 #pragma once
 #include <QImage>
 #include <QPoint>
+#include <QRect>
+#include <QSize>
 
 // Фильтры для картинок и слоёв кистей: размытие по Гауссу, шум, резкость. Меняют сами точки слоя (в отличие от
 // корректирующих слоёв). Картинки — RGBA 8 бит без умножения на прозрачность. Образец — Photoshop.
@@ -16,8 +18,17 @@ enum class Edge {
     Repeat,      // за краем — те же точки, что на краю; размер не меняется (слой во всю страницу: оригинал, чистая страница)
 };
 
+// То же по каждой стороне отдельно: true — за этим краем повторяются крайние точки (и картинка в эту сторону не растёт).
+// Так поступает Photoshop у краёв документа: слой, который упирается в край страницы, у этого края не «гаснет».
+struct Sides {
+    bool left = false, top = false, right = false, bottom = false;
+};
+// Какими сторонами слой (его место на странице) упирается в края страницы
+Sides sidesTouching(const QRect &layer, const QSize &page);
+
 // Размытие по Гауссу. radius — «Радиус» в точках, как в Photoshop (0,1…1000).
 Result gaussianBlur(const QImage &image, double radius, Edge edge = Edge::Transparent);
+Result gaussianBlur(const QImage &image, double radius, Sides repeat);
 // То же, но честным счётом без ускорений — эталон для проверки быстрого способа (медленно на больших радиусах)
 Result gaussianBlurExact(const QImage &image, double radius, Edge edge = Edge::Transparent);
 

@@ -1,6 +1,5 @@
 #include "WindowChrome.h"
 #include <QGuiApplication>
-#include <QPlatformSurfaceEvent>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -35,59 +34,27 @@ void WindowChrome::setPress(bool p) {
     if (p != m_press) { m_press = p; emit maxPressedChanged(p); }
 }
 
-// Окно Windows у QML-окна создаётся и уничтожается не раз: появляется при первом показе, пропадает при закрытии
-// (окно настроек) и создаётся заново при следующем показе. Поэтому помощник не держится за одно окно Windows,
-// а настраивает каждое новое, когда оно появилось, и забывает его, когда оно уходит.
-// Само окно здесь никогда не создаётся принудительно (winId() у окна без окна Windows создал бы его —
-// а внутри обработки сообщений Windows это заканчивается бесконечным созданием и вылетом).
 void WindowChrome::attach(QQuickWindow *window) {
     m_window = window;
-    window->installEventFilter(this);
 #ifdef Q_OS_WIN
-    qApp->installNativeEventFilter(this);
-#endif
-    if (window->handle())
-        hook();
-}
-
-bool WindowChrome::eventFilter(QObject *watched, QEvent *event) {
-    if (watched == m_window && event->type() == QEvent::PlatformSurface) {
-        const auto type = static_cast<QPlatformSurfaceEvent *>(event)->surfaceEventType();
-        if (type == QPlatformSurfaceEvent::SurfaceCreated)
-            hook();
-        else if (type == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
-            m_hwnd = 0;
-    }
-    return false;
-}
-
-void WindowChrome::hook() {
-#ifdef Q_OS_WIN
-    if (!m_window || !m_window->handle())
-        return;
-    HWND hwnd = reinterpret_cast<HWND>(m_window->winId()); // окно Windows уже есть — это только его номер
-    m_hwnd = quintptr(hwnd);
-    m_hover = m_press = false;
+    HWND hwnd = reinterpret_cast<HWND>(window->winId());
     // Стиль обычного окна — тогда Windows сама даёт прилипание, анимации и тень; рамку убираем в WM_NCCALCSIZE.
     SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU);
     const MARGINS shadow{0, 0, 1, 0};
     DwmExtendFrameIntoClientArea(hwnd, &shadow);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    qApp->installNativeEventFilter(this);
 #endif
 }
 
 bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) {
 #ifdef Q_OS_WIN
-    if (!m_window || !m_hwnd || eventType != "windows_generic_MSG")
+    if (!m_window || eventType != "windows_generic_MSG")
         return false;
     MSG *msg = static_cast<MSG *>(message);
-    HWND hwnd = reinterpret_cast<HWND>(m_hwnd);
+    HWND hwnd = reinterpret_cast<HWND>(m_window->winId());
     if (msg->hwnd != hwnd)
         return false;
-    // Для сообщений из очереди (щелчки мыши, клавиши) Qt не даёт места под ответ — result пустой
-    qintptr unused = 0;
-    if (!result)
-        result = &unused;
 
     switch (msg->message) {
     case WM_NCCALCSIZE: {

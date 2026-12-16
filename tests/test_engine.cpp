@@ -2500,6 +2500,154 @@ private slots:
         }
     }
 
+    // ---- Эффекты слоя, шаг 2: градиент букв и обводки, наложение узора ----
+    void effectsGradient() {
+        using E = Effects::Effect;
+        using G = Effects::Gradient;
+        // серый прямоугольник 100×40 с прозрачными полями по 10 точек: рамка перехода — сам прямоугольник
+        QImage img(120, 60, QImage::Format_RGBA8888);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            p.fillRect(10, 10, 100, 40, QColor(128, 128, 128));
+        }
+        auto fillOf = [&](const E &e) {
+            Effects::Style st;
+            st.effects << e;
+            for (const Effects::Piece &p : Effects::render(img, QPoint(0, 0), st))
+                if (p.what == "fill")
+                    return p.image;
+            return QImage();
+        };
+        auto grad = [](G::Kind kind, double angle) {
+            E e;
+            e.type = E::Type::GradientOverlay;
+            e.gradient.kind = kind;
+            e.gradient.angle = angle;
+            return e;
+        };
+        auto gray = [](const QImage &f, int x, int y) { return int(f.constScanLine(y)[x * 4]); };
+        // линейный, 0°: слева чёрный, справа белый, ровно по ширине прямоугольника; форма букв не меняется
+        {
+            const QImage f = fillOf(grad(G::Kind::Linear, 0));
+            for (int x : {10, 35, 60, 85, 109})
+                QVERIFY2(std::abs(gray(f, x, 30) - int(std::lround(255.0 * (x - 10 + 0.5) / 100.0))) <= 1, qPrintable(QString("x=%1: %2").arg(x).arg(gray(f, x, 30))));
+            QCOMPARE(gray(f, 60, 12), gray(f, 60, 48)); // поперёк перехода цвет один
+            QCOMPARE(int(f.constScanLine(5)[5 * 4 + 3]), 0);
+            QCOMPARE(int(f.constScanLine(30)[60 * 4 + 3]), 255);
+        }
+        // 90°: снизу чёрный, сверху белый; 180°: справа налево; «обратный» — наоборот
+        {
+            const QImage up = fillOf(grad(G::Kind::Linear, 90));
+            QVERIFY(gray(up, 60, 10) > 245 && gray(up, 60, 49) < 12);
+            const QImage back = fillOf(grad(G::Kind::Linear, 180));
+            QVERIFY(gray(back, 12, 30) > 245 && gray(back, 107, 30) < 12);
+            E e = grad(G::Kind::Linear, 0);
+            e.gradient.reverse = true;
+            const QImage rev = fillOf(e);
+            QVERIFY(gray(rev, 12, 30) > 245 && gray(rev, 107, 30) < 12);
+        }
+        // масштаб 50%: переход вдвое короче, по краям — крайние цвета
+        {
+            E e = grad(G::Kind::Linear, 0);
+            e.gradient.scale = 0.5;
+            const QImage f = fillOf(e);
+            QCOMPARE(gray(f, 20, 30), 0);
+            QCOMPARE(gray(f, 100, 30), 255);
+            QVERIFY(std::abs(gray(f, 60, 30) - 130) <= 4);
+        }
+        // радиальный: в середине первый цвет, к краям по ширине — последний; зеркальный: одинаково влево и вправо от середины
+        {
+            const QImage rad = fillOf(grad(G::Kind::Radial, 0));
+            QVERIFY(gray(rad, 60, 30) < 6);
+            QVERIFY(gray(rad, 108, 30) > 240);
+            QVERIFY(std::abs(gray(rad, 60, 12) - int(255 * 17.5 / 50)) <= 3); // вверх от середины на 17,5 точки из 50
+            const QImage ref = fillOf(grad(G::Kind::Reflected, 0));
+            QCOMPARE(gray(ref, 40, 30), gray(ref, 79, 30));
+            QVERIFY(gray(ref, 59, 30) < 6 && gray(ref, 11, 30) > 245);
+            // ромб: по диагонали темнее к середине и светлее, чем у радиального на том же месте
+            const QImage dia = fillOf(grad(G::Kind::Diamond, 0));
+            QVERIFY(gray(dia, 60, 30) < 8);
+            QVERIFY(gray(dia, 80, 45) > gray(rad, 80, 45));
+            // угловой: вокруг середины — весь переход; направо от середины — начало, сразу под этой линией — конец
+            const QImage ang = fillOf(grad(G::Kind::Angle, 0));
+            QVERIFY(gray(ang, 100, 29) < 8);
+            QVERIFY(gray(ang, 100, 31) > 247);
+            QVERIFY(std::abs(gray(ang, 20, 30) - 128) <= 6); // налево — середина перехода
+        }
+        // три точки цвета и полупрозрачность: красный → зелёный → синий, наложение на 50%
+        {
+            E e = grad(G::Kind::Linear, 0);
+            e.gradient.stops = {{0.0, QColor(255, 0, 0)}, {0.5, QColor(0, 255, 0)}, {1.0, QColor(0, 0, 255)}};
+            QImage f = fillOf(e);
+            QVERIFY(f.pixelColor(11, 30).red() > 245 && f.pixelColor(60, 30).green() > 245 && f.pixelColor(108, 30).blue() > 245);
+            QVERIFY(std::abs(f.pixelColor(35, 30).red() - 128) <= 4 && std::abs(f.pixelColor(35, 30).green() - 128) <= 4);
+            e.opacity = 0.5;
+            f = fillOf(e);
+            QVERIFY(std::abs(f.pixelColor(60, 30).green() - 192) <= 2 && std::abs(f.pixelColor(60, 30).red() - 64) <= 2); // пополам с серым 128
+        }
+        // цвет поверх градиента, градиент поверх узора (как в Photoshop)
+        {
+            Effects::Style st;
+            E color, g = grad(G::Kind::Linear, 0), pat;
+            color.type = E::Type::ColorOverlay;
+            color.color = QColor(10, 200, 30);
+            pat.type = E::Type::PatternOverlay;
+            pat.pattern = QImage(2, 2, QImage::Format_RGBA8888);
+            pat.pattern.fill(QColor(255, 0, 255));
+            st.effects << pat << g << color;
+            QCOMPARE(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30), QColor(10, 200, 30));
+            st.effects[2].on = false;
+            QVERIFY(std::abs(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30).red() - 128) <= 3); // виден градиент
+            st.effects[1].on = false;
+            QCOMPARE(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30), QColor(255, 0, 255));       // виден узор
+        }
+        // узор: плитка 2×2 «шахматка» повторяется от левого верхнего угла букв; масштаб 3 — клетки по 3 точки
+        {
+            E pat;
+            pat.type = E::Type::PatternOverlay;
+            pat.pattern = QImage(2, 2, QImage::Format_RGBA8888);
+            pat.pattern.setPixelColor(0, 0, Qt::black);
+            pat.pattern.setPixelColor(1, 1, Qt::black);
+            pat.pattern.setPixelColor(1, 0, Qt::white);
+            pat.pattern.setPixelColor(0, 1, Qt::white);
+            QImage f = fillOf(pat);
+            QCOMPARE(gray(f, 10, 10), 0);
+            QCOMPARE(gray(f, 11, 10), 255);
+            QCOMPARE(gray(f, 10, 11), 255);
+            QCOMPARE(gray(f, 11, 11), 0);
+            QCOMPARE(gray(f, 50, 30), 0);
+            pat.patternScale = 3;
+            f = fillOf(pat);
+            QCOMPARE(gray(f, 11, 11), 0);   // середина первой клетки 3×3
+            QCOMPARE(gray(f, 14, 11), 255); // середина второй
+            QCOMPARE(gray(f, 14, 14), 0);
+        }
+        // обводка с переходом цвета: слева один цвет, справа другой, форма кольца та же, что у обычной
+        {
+            Effects::Style plain, graded;
+            E s;
+            s.type = E::Type::Stroke;
+            s.size = 6;
+            s.color = Qt::black;
+            plain.effects << s;
+            s.useGradient = true;
+            s.gradient.angle = 0;
+            s.gradient.stops = {{0.0, QColor(255, 0, 0)}, {1.0, QColor(0, 0, 255)}};
+            graded.effects << s;
+            const Effects::Piece a = Effects::render(img, QPoint(0, 0), plain).last(), b = Effects::render(img, QPoint(0, 0), graded).last();
+            QCOMPARE(a.what, QString("stroke"));
+            QCOMPARE(a.image.size(), b.image.size());
+            for (int y = 0; y < a.image.height(); ++y)
+                for (int x = 0; x < a.image.width(); ++x)
+                    QCOMPARE(int(a.image.constScanLine(y)[x * 4 + 3]), int(b.image.constScanLine(y)[x * 4 + 3]));
+            const QPoint off = -b.pos; // место куска на странице → точка картинки куска
+            QVERIFY(b.image.pixelColor(QPoint(6, 30) + off).red() > 235 && b.image.pixelColor(QPoint(113, 30) + off).blue() > 235);
+            const QColor mid = b.image.pixelColor(QPoint(60, 6) + off);
+            QVERIFY(std::abs(mid.red() - 128) <= 6 && std::abs(mid.blue() - 128) <= 6);
+        }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -2979,6 +3127,68 @@ private slots:
             st.effects = c.fx;
             const QImage page = Compositor::flatten({raster("bg", back), Effects::expand(text, st)}, back.size());
             page.save(QString("%1/fx_%2.png").arg(outDir).arg(n));
+        }
+    }
+
+    // Картинка «эффекты, шаг 2» для показа (только у разработчика)
+    void gradientDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilySFX.ttf";
+        using E = Effects::Effect;
+        using G = Effects::Gradient;
+        auto grad = [](G::Kind kind, double angle, QList<G::Stop> stops, double scale = 1.0) {
+            E e;
+            e.type = E::Type::GradientOverlay;
+            e.gradient.kind = kind;
+            e.gradient.angle = angle;
+            e.gradient.stops = stops;
+            e.gradient.scale = scale;
+            return e;
+        };
+        auto stroke = [](double size, QColor c) {
+            E e;
+            e.type = E::Type::Stroke;
+            e.size = size;
+            e.color = c;
+            return e;
+        };
+        const QList<G::Stop> fire{{0.0, QColor("#ffe45c")}, {0.55, QColor("#ff7a18")}, {1.0, QColor("#c4101f")}};
+        const QList<G::Stop> ice{{0.0, QColor("#ffffff")}, {0.5, QColor("#7fd4ff")}, {1.0, QColor("#1d4fd6")}};
+        const QList<G::Stop> rainbow{{0.0, QColor("#ff2d55")}, {0.25, QColor("#ffcc00")}, {0.5, QColor("#34c759")}, {0.75, QColor("#00a2ff")}, {1.0, QColor("#af52de")}};
+        // узор-плитка: косые полосы
+        QImage tile(12, 12, QImage::Format_RGBA8888);
+        for (int y = 0; y < 12; ++y)
+            for (int x = 0; x < 12; ++x)
+                tile.setPixelColor(x, y, ((x + y) % 12) < 6 ? QColor("#ffd21f") : QColor("#2a0a00"));
+        E pat;
+        pat.type = E::Type::PatternOverlay;
+        pat.pattern = tile;
+        E gs = stroke(6, Qt::black);
+        gs.useGradient = true;
+        gs.gradient.angle = 0;
+        gs.gradient.stops = rainbow;
+        QList<QList<E>> cases{
+            {grad(G::Kind::Linear, 270, fire), stroke(4, QColor("#2a0a00"))},
+            {grad(G::Kind::Radial, 0, ice), stroke(4, QColor("#0b1f5c"))},
+            {grad(G::Kind::Reflected, 90, {{0.0, QColor("#ffffff")}, {1.0, QColor("#8a8f98")}}), stroke(4, QColor("#20242c"))},
+            {grad(G::Kind::Angle, 0, rainbow), stroke(4, QColor("#ffffff"))},
+            {pat, stroke(4, QColor("#2a0a00"))},
+            {grad(G::Kind::Linear, 90, {{0.0, QColor("#ffffff")}, {1.0, QColor("#ffffff")}}), gs}};
+        for (int n = 0; n < cases.size(); ++n) {
+            QImage back(400, 190, QImage::Format_RGBA8888);
+            for (int y = 0; y < back.height(); ++y)
+                for (int x = 0; x < back.width(); ++x)
+                    back.setPixelColor(x, y, ((x + y) / 16) % 2 ? QColor(96, 142, 190) : QColor(120, 164, 208));
+            const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(330, 120));
+            QVERIFY(lay);
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+            Effects::Style st;
+            st.effects = cases[n];
+            const QImage page = Compositor::flatten({raster("bg", back), Effects::expand(raster("t", r.layer, QPoint(r.left, r.top)), st)}, back.size());
+            page.save(QString("%1/gr_%2.png").arg(outDir).arg(n));
         }
     }
 

@@ -11,8 +11,23 @@
 // Там, где эффект есть в Photoshop, он устроен так же, как там.
 namespace Effects {
 
+// Переход цвета. Растягивается по рамке слоя (по его видимой части), как «Выровнять по слою» в Photoshop.
+struct Gradient {
+    enum class Kind { Linear, Radial, Reflected, Diamond, Angle }; // линейный, радиальный, зеркальный, ромб, угловой
+    struct Stop { double pos = 0; QColor color; };                 // место точки 0…1 и её цвет (с прозрачностью)
+    Kind kind = Kind::Linear;
+    QList<Stop> stops;          // по возрастанию места; пусто — от чёрного к белому
+    double angle = 90;          // градусы против часовой стрелки: 0 — слева направо, 90 — снизу вверх
+    double scale = 1.0;         // 1 — ровно по рамке слоя, меньше — переход короче
+    bool reverse = false;       // «обратный»
+    // цвет в месте t (0…1)
+    QColor at(double t) const;
+};
+
 struct Effect {
     enum class Type {
+        PatternOverlay,  // наложение узора: плитка поверх букв
+        GradientOverlay, // наложение градиента: переход цвета на буквах
         ColorOverlay, // наложение цвета: красит сами буквы
         Stroke,       // обводка; second — вторая обводка, вокруг первой
         DropShadow,   // тень
@@ -31,6 +46,10 @@ struct Effect {
     Position position = Position::Outside;
     bool second = false;            // обводка 2
     bool knockout = true;           // тень не просвечивает сквозь полупрозрачные буквы (как «Слой выбивает тень» в Photoshop)
+    Gradient gradient;              // наложение градиента; у обводки — если useGradient
+    bool useGradient = false;       // обводка с переходом цвета вместо одного цвета
+    QImage pattern;                 // наложение узора: плитка (любая картинка), повторяется во все стороны
+    double patternScale = 1.0;      // масштаб плитки
 };
 
 struct Style {

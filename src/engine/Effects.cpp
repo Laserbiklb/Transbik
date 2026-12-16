@@ -1,10 +1,33 @@
 #include "Effects.h"
+#include <QRectF>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <vector>
 
 namespace Effects {
+
+QColor Gradient::at(double tIn) const {
+    double t = std::clamp(tIn, 0.0, 1.0);
+    if (reverse)
+        t = 1.0 - t;
+    if (stops.isEmpty())
+        return QColor::fromRgbF(float(t), float(t), float(t), 1.0f);
+    if (t <= stops.first().pos)
+        return stops.first().color;
+    if (t >= stops.last().pos)
+        return stops.last().color;
+    for (int i = 1; i < stops.size(); ++i) {
+        if (t > stops[i].pos)
+            continue;
+        const Stop &a = stops[i - 1], &b = stops[i];
+        const double span = b.pos - a.pos, k = span > 1e-9 ? (t - a.pos) / span : 1.0;
+        return QColor::fromRgbF(float(a.color.redF() + (b.color.redF() - a.color.redF()) * k), float(a.color.greenF() + (b.color.greenF() - a.color.greenF()) * k),
+                                float(a.color.blueF() + (b.color.blueF() - a.color.blueF()) * k), float(a.color.alphaF() + (b.color.alphaF() - a.color.alphaF()) * k));
+    }
+    return stops.last().color;
+}
 
 bool Style::isEmpty() const {
     if (fillOpacity < 1.0)
@@ -226,10 +249,60 @@ QImage solid(const std::vector<float> &alpha, int w, int h, QColor color) {
     return img;
 }
 
+// Переход цвета по рамке box: для каждой точки — её место на переходе (0…1)
+struct GradientMap {
+    const Gradient &g;
+    double cx, cy, half, ux, uy;
+    GradientMap(const Gradient &gr, QRectF box) : g(gr) {
+        const double rad = gr.angle * 3.14159265358979323846 / 180.0;
+        ux = std::cos(rad);
+        uy = -std::sin(rad); // на экране ось y смотрит вниз
+        cx = box.center().x();
+        cy = box.center().y();
+        // переход идёт через всю рамку вдоль своего направления
+        half = std::max(0.5, (std::abs(box.width() * ux) + std::abs(box.height() * uy)) / 2.0 * std::max(0.01, gr.scale));
+    }
+    // x, y — центр точки
+    QColor at(double x, double y) const {
+        const double dx = x - cx, dy = y - cy;
+        const double u = (dx * ux + dy * uy) / half, v = (-dx * uy + dy * ux) / half;
+        double t = 0;
+        switch (g.kind) {
+        case Gradient::Kind::Linear: t = (u + 1.0) / 2.0; break;
+        case Gradient::Kind::Reflected: t = std::abs(u); break;
+        case Gradient::Kind::Radial: t = std::sqrt(u * u + v * v); break;
+        case Gradient::Kind::Diamond: t = std::abs(u) + std::abs(v); break;
+        case Gradient::Kind::Angle: {
+            // угол от направления перехода, против часовой стрелки, полный оборот — весь переход
+            double a = std::atan2(-v, u) / (2.0 * 3.14159265358979323846);
+            t = a < 0 ? a + 1.0 : a;
+            break;
+        }
+        }
+        return g.at(t);
+    }
+};
+
+// Рамка видимой части формы (где непрозрачность не ноль), в точках картинки
+QRectF opaqueBox(const std::vector<float> &a, int w, int h) {
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (a[size_t(y) * w + x] > 0) {
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+    return x1 < 0 ? QRectF(0, 0, w, h) : QRectF(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+}
+
 bool isAround(const Effect &e) { return e.type == Effect::Type::DropShadow || e.type == Effect::Type::OuterGlow || (e.type == Effect::Type::Stroke && e.second); }
 QString nameOf(const Effect &e) {
     switch (e.type) {
     case Effect::Type::ColorOverlay: return QStringLiteral("color");
+    case Effect::Type::GradientOverlay: return QStringLiteral("gradient");
+    case Effect::Type::PatternOverlay: return QStringLiteral("pattern");
     case Effect::Type::Stroke: return e.second ? QStringLiteral("stroke2") : QStringLiteral("stroke");
     case Effect::Type::DropShadow: return QStringLiteral("shadow");
     case Effect::Type::OuterGlow: return QStringLiteral("glow");
@@ -254,7 +327,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         return pieces;
     const QImage image = imageIn.format() == QImage::Format_RGBA8888 ? imageIn : imageIn.convertToFormat(QImage::Format_RGBA8888);
     // первая обводка: на сколько она выступает за край букв (от этого края начинается вторая обводка)
-    const Effect *stroke1 = nullptr, *overlay = nullptr;
+    const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr;
     for (const Effect &e : style.effects) {
         if (!e.on)
             continue;
@@ -262,6 +335,10 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
             stroke1 = &e;
         if (e.type == Effect::Type::ColorOverlay && !overlay)
             overlay = &e;
+        if (e.type == Effect::Type::GradientOverlay && !gradient)
+            gradient = &e;
+        if (e.type == Effect::Type::PatternOverlay && !pattern && !e.pattern.isNull())
+            pattern = &e;
     }
     const double out1 = !stroke1 ? 0.0 : stroke1->position == Effect::Position::Outside ? stroke1->size : stroke1->position == Effect::Position::Center ? stroke1->size / 2.0 : 0.0;
     // запас вокруг картинки: на самую далёкую обводку, тень или свечение
@@ -327,23 +404,57 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     // --- сами буквы: картинка слоя, при наложении цвета — перекрашенная ---
     {
         QImage fill = image.copy();
-        if (overlay && overlay->opacity > 0) {
-            const float k = float(std::clamp(overlay->opacity, 0.0, 1.0) * overlay->color.alphaF());
-            const Blend::Rgb cs{float(overlay->color.redF()), float(overlay->color.greenF()), float(overlay->color.blueF())};
+        // рамка видимой части букв в точках самой картинки (без запаса вокруг)
+        const QRectF box = opaqueBox(a, w, h).translated(-pad, -pad);
+        // положить цвет поверх букв: своим наложением и со своей непрозрачностью; форма букв не меняется
+        auto paint = [&](const Effect &e, const std::function<QColor(int, int)> &colorAt) {
+            const double k0 = std::clamp(e.opacity, 0.0, 1.0);
+            if (k0 <= 0)
+                return;
             for (int y = 0; y < fill.height(); ++y) {
                 uchar *row = fill.scanLine(y);
                 for (int x = 0; x < fill.width(); ++x) {
                     uchar *px = row + x * 4;
                     if (!px[3])
                         continue;
-                    const Blend::Rgb cb{px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f};
-                    const Blend::Rgb mixed = Blend::color(overlay->blend, cb, cs);
+                    const QColor c = colorAt(x, y);
+                    const float k = float(k0 * c.alphaF());
+                    if (k <= 0)
+                        continue;
+                    const Blend::Rgb cb{px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f}, cs{float(c.redF()), float(c.greenF()), float(c.blueF())};
+                    const Blend::Rgb mixed = Blend::color(e.blend, cb, cs);
                     px[0] = uchar(std::lround(Blend::clamp01(cb.r + (mixed.r - cb.r) * k) * 255.0f));
                     px[1] = uchar(std::lround(Blend::clamp01(cb.g + (mixed.g - cb.g) * k) * 255.0f));
                     px[2] = uchar(std::lround(Blend::clamp01(cb.b + (mixed.b - cb.b) * k) * 255.0f));
                 }
             }
+        };
+        // порядок как в Photoshop: снизу узор, над ним переход цвета, сверху сплошной цвет
+        if (pattern) {
+            const QImage tile = pattern->pattern.convertToFormat(QImage::Format_RGBA8888);
+            const double sc = std::max(0.01, pattern->patternScale);
+            const int tw = tile.width(), th = tile.height();
+            paint(*pattern, [&](int x, int y) {
+                // плитка начинается в левом верхнем углу видимой части букв; при масштабе — плавно между точками плитки
+                const double u = (x - box.left() + 0.5) / sc - 0.5, v = (y - box.top() + 0.5) / sc - 0.5;
+                auto wrap = [](int i, int n) { return ((i % n) + n) % n; };
+                if (std::abs(sc - 1.0) < 1e-9)
+                    return tile.pixelColor(wrap(int(std::lround(u)), tw), wrap(int(std::lround(v)), th));
+                const int x0 = int(std::floor(u)), y0 = int(std::floor(v));
+                const double fx = u - x0, fy = v - y0;
+                const QColor c00 = tile.pixelColor(wrap(x0, tw), wrap(y0, th)), c10 = tile.pixelColor(wrap(x0 + 1, tw), wrap(y0, th)),
+                             c01 = tile.pixelColor(wrap(x0, tw), wrap(y0 + 1, th)), c11 = tile.pixelColor(wrap(x0 + 1, tw), wrap(y0 + 1, th));
+                auto mix = [&](float p00, float p10, float p01, float p11) { return float((p00 * (1 - fx) + p10 * fx) * (1 - fy) + (p01 * (1 - fx) + p11 * fx) * fy); };
+                return QColor::fromRgbF(mix(c00.redF(), c10.redF(), c01.redF(), c11.redF()), mix(c00.greenF(), c10.greenF(), c01.greenF(), c11.greenF()),
+                                        mix(c00.blueF(), c10.blueF(), c01.blueF(), c11.blueF()), mix(c00.alphaF(), c10.alphaF(), c01.alphaF(), c11.alphaF()));
+            });
         }
+        if (gradient) {
+            const GradientMap map(gradient->gradient, box);
+            paint(*gradient, [&](int x, int y) { return map.at(x + 0.5, y + 0.5); });
+        }
+        if (overlay)
+            paint(*overlay, [&](int, int) { return overlay->color; });
         if (style.fillOpacity > 0)
             pieces.append({fill, pos, Blend::Mode::Normal, std::clamp(style.fillOpacity, 0.0, 1.0), QStringLiteral("fill")});
     }
@@ -355,7 +466,24 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         std::vector<float> m(a.size());
         for (size_t k = 0; k < m.size(); ++k)
             m[k] = std::max(0.0f, outer[k] - inner[k]);
-        pieces.append({solid(m, w, h, stroke1->color), at, stroke1->blend, std::clamp(stroke1->opacity, 0.0, 1.0), nameOf(*stroke1)});
+        QImage ring = solid(m, w, h, stroke1->color);
+        if (stroke1->useGradient) {
+            // переход цвета — по рамке букв вместе с обводкой
+            const GradientMap map(stroke1->gradient, opaqueBox(a, w, h).adjusted(-out1, -out1, out1, out1));
+            for (int y = 0; y < h; ++y) {
+                uchar *row = ring.scanLine(y);
+                for (int x = 0; x < w; ++x) {
+                    if (m[size_t(y) * w + x] <= 0)
+                        continue;
+                    const QColor c = map.at(x + 0.5, y + 0.5);
+                    row[x * 4] = uchar(c.red());
+                    row[x * 4 + 1] = uchar(c.green());
+                    row[x * 4 + 2] = uchar(c.blue());
+                    row[x * 4 + 3] = uchar(std::lround(std::clamp(m[size_t(y) * w + x], 0.0f, 1.0f) * c.alphaF() * 255.0));
+                }
+            }
+        }
+        pieces.append({ring, at, stroke1->blend, std::clamp(stroke1->opacity, 0.0, 1.0), nameOf(*stroke1)});
     }
     return pieces;
 }

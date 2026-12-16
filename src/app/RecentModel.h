@@ -32,6 +32,9 @@ public:
     // Открыть папку главы или папку перетащенной картинки. Пусто — открыто, иначе что не так.
     Q_INVOKABLE QString openFolder(const QString &pathOrUrl);
     Q_INVOKABLE QString openAt(int row);
+    // Ответ на вопрос «Это глава «…»?» (см. movedFound): продолжить с ней или открыть как новую
+    Q_INVOKABLE QString continueMoved();
+    Q_INVOKABLE QString openAsNew();
     // «Указать, где теперь папка» у главы с пропавшей папкой
     Q_INVOKABLE QString relink(int row, const QString &folder);
     Q_INVOKABLE QString remove(int row);   // возвращает имя убранной главы
@@ -42,6 +45,9 @@ signals:
     void countChanged();
     void openChanged();
     void chapterOpened(const QString &id, const QString &folder);
+    // В открываемой папке лежат страницы главы, у которой папка пропала: её перенесли или переименовали
+    void movedFound(const QString &name, const QString &was, const QString &now, int matched, int total, const QString &thumb);
+    void openFailed(const QString &message, const QString &folder);
 
 private:
     explicit RecentModel(QObject *parent = nullptr);
@@ -52,4 +58,11 @@ private:
     QString m_openId;
     QTimer m_checkTimer;
     QFutureWatcher<QList<bool>> m_checkWatch;
+    struct Moved { int ticket = 0; QString folder; QStringList pages;
+                   QString knownId;                       // проект этой самой папки уже есть (главу убирали из списка)
+                   QString id, was; int matched = 0, total = 0; };  // глава с пропавшей папкой, чьи страницы тут лежат
+    QString finishOpen(const QString &folder, const QStringList &pages, const QString &knownId = {});
+    QFutureWatcher<Moved> m_movedWatch;
+    Moved m_moved;      // ждёт ответа пользователя
+    int m_ticket = 0;   // номер последнего запроса: ответ на устаревший не нужен
 };

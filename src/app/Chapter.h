@@ -2,6 +2,7 @@
 #include "core/Project.h"
 #include <QAbstractListModel>
 #include <QQmlEngine>
+#include <QFutureWatcher>
 #include <QTimer>
 
 class Settings;
@@ -63,4 +64,8 @@ private:
     bool m_dirty = false, m_saving = false, m_afterEach = false;
     QTimer m_autosave, m_place;
     void savePlace();
+    // Отпечатки страниц считаются в фоне после открытия — по ним глава узнаётся, если папку перенесут
+    struct Prints { QString id; QList<Project::Page> pages; };
+    void startPrints(const QList<Project::Page> &pages);
+    QFutureWatcher<Prints> m_prints;
 };

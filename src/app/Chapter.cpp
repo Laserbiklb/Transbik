@@ -3,11 +3,13 @@
 #include "Chapter.h"
 #include "ThumbProvider.h"
 #include "core/ChapterFolder.h"
+#include "core/Fingerprint.h"
 #include "core/Paths.h"
 #include "core/Settings.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QtConcurrent>
 
 Chapter *Chapter::instance() {
     static Chapter *c = new Chapter;
@@ -26,6 +28,13 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
     m_place.setSingleShot(true);
     m_place.setInterval(400);
     connect(&m_place, &QTimer::timeout, this, &Chapter::savePlace);
+    connect(&m_prints, &QFutureWatcher<Prints>::finished, this, [this] {
+        const Prints r = m_prints.result();
+        if (!isOpen() || r.id != m_id)
+            return; // пока считались, открыли другую главу
+        if (!m_project.setPages(r.pages))
+            qWarning().noquote() << "Отпечатки страниц не записались";
+    });
 }
 
 void Chapter::init(Settings *settings) {
@@ -72,10 +81,18 @@ QString Chapter::open(const QString &id, const QString &folder) {
         qWarning().noquote() << "Проект главы не открылся:" << err;
         return QStringLiteral("Проект главы не открылся: ") + err;
     }
+    // Отпечаток страницы остаётся прежним, пока файл не менялся (то же имя, размер и дата)
+    QHash<QString, Project::Page> known;
+    for (const Project::Page &pg : m_project.pages())
+        known.insert(pg.file, pg);
     QList<Project::Page> rec;
     for (const QString &p : pages) {
         const QFileInfo fi(p);
-        rec << Project::Page{fi.fileName(), fi.size(), fi.lastModified().toMSecsSinceEpoch()};
+        Project::Page pg{fi.fileName(), fi.size(), fi.lastModified().toMSecsSinceEpoch(), {}};
+        const auto old = known.constFind(pg.file);
+        if (old != known.constEnd() && old->size == pg.size && old->mtimeMs == pg.mtimeMs)
+            pg.hash = old->hash;
+        rec << pg;
     }
     m_project.setPages(rec);
     m_project.setMeta(QStringLiteral("folder"), folder);
@@ -93,7 +110,24 @@ QString Chapter::open(const QString &id, const QString &folder) {
     emit pageChanged();
     emit stepChanged();
     emit saveStateChanged();
+    startPrints(rec);
     return {};
+}
+
+void Chapter::startPrints(const QList<Project::Page> &pages) {
+    bool need = false;
+    for (const Project::Page &pg : pages)
+        need = need || pg.hash.isEmpty();
+    if (!need)
+        return;
+    const QString id = m_id, folder = m_folder;
+    m_prints.setFuture(QtConcurrent::run([id, folder, pages] {
+        Prints out{id, pages};
+        for (Project::Page &pg : out.pages)
+            if (pg.hash.isEmpty())
+                pg.hash = Fingerprint::fileHash(QDir(folder).filePath(pg.file));
+        return out;
+    }));
 }
 
 void Chapter::close() {

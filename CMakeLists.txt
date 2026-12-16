@@ -21,6 +21,7 @@ qt_add_library(tbcore STATIC
     src/core/FolderScan.h src/core/FolderScan.cpp
     src/core/ViewMath.h src/core/ViewMath.cpp
     src/core/Project.h src/core/Project.cpp
+    src/core/Fingerprint.h src/core/Fingerprint.cpp
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql)
@@ -60,10 +61,12 @@ qt_add_qml_module(Transbik2
         qml/controls/Pill.qml
         qml/controls/PillButton.qml
         qml/controls/StepsBar.qml
+        qml/controls/TWindowDialog.qml
         qml/screens/StartScreen.qml
         qml/screens/ChapterCard.qml
         qml/screens/FolderPicker.qml
         qml/screens/ChapterScreen.qml
+        qml/screens/RelinkDialog.qml
     RESOURCES
         assets/fonts/Inter-Regular.ttf
         assets/fonts/Inter-Medium.ttf

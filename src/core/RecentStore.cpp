@@ -116,13 +116,13 @@ int RecentStore::indexOfId(const QString &id) const {
     return -1;
 }
 
-QString RecentStore::touch(const QString &folder, int pages, const QString &firstPage, const QDateTime &now) {
+QString RecentStore::touch(const QString &folder, int pages, const QString &firstPage, const QDateTime &now, const QString &knownId) {
     RecentEntry e;
     const int row = indexOfPath(folder);
     if (row >= 0) {
         e = m_items.takeAt(row);
     } else {
-        e.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        e.id = knownId.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : knownId;
         e.name = QFileInfo(QDir::cleanPath(folder)).fileName();
     }
     e.path = QDir::cleanPath(folder);

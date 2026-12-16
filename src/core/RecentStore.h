@@ -38,7 +38,7 @@ public:
     int indexOfId(const QString &id) const;
 
     // Открыли папку главы: запись встаёт наверх (новая или уже бывшая). Возвращает id.
-    QString touch(const QString &folder, int pages, const QString &firstPage, const QDateTime &now);
+    QString touch(const QString &folder, int pages, const QString &firstPage, const QDateTime &now, const QString &knownId = {});  // knownId — проект этой главы уже есть, хотя в списке её нет
     void update(int row, const RecentEntry &e);
 
     // Крестик — убрать из списка, папка остаётся; возврат ставит главу на прежнее место.

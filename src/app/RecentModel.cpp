@@ -1,6 +1,7 @@
 #include "RecentModel.h"
 #include "ThumbProvider.h"
 #include "core/ChapterFolder.h"
+#include "core/Fingerprint.h"
 #include "core/Paths.h"
 #include <QDir>
 #include <QFileInfo>
@@ -22,6 +23,20 @@ RecentModel::RecentModel(QObject *parent) : QAbstractListModel(parent), m_store(
     // чтобы спящий диск или сетевая папка не тормозили окно.
     m_checkTimer.setInterval(20000);
     connect(&m_checkTimer, &QTimer::timeout, this, &RecentModel::checkFolders);
+    connect(&m_movedWatch, &QFutureWatcher<Moved>::finished, this, [this] {
+        const Moved m = m_movedWatch.result();
+        if (m.ticket != m_ticket)
+            return; // за это время попросили открыть другое
+        if (m.id.isEmpty()) {
+            const QString err = finishOpen(m.folder, m.pages, m.knownId);
+            if (!err.isEmpty())
+                emit openFailed(err, m.folder);
+            return;
+        }
+        m_moved = m;
+        emit movedFound(QFileInfo(m.was).fileName(), QDir::toNativeSeparators(m.was), QDir::toNativeSeparators(m.folder), m.matched, m.total,
+                        ThumbProvider::url(m.pages.first(), QFileInfo(m.pages.first()).lastModified().toMSecsSinceEpoch()));
+    });
     connect(&m_checkWatch, &QFutureWatcher<QList<bool>>::finished, this, [this] {
         const QList<bool> missing = m_checkWatch.result();
         if (missing.size() != m_missing.size())
@@ -109,8 +124,73 @@ QString RecentModel::openFolder(const QString &pathOrUrl) {
     if (pages.isEmpty())
         return QStringLiteral("В папке нет картинок");
 
+    ++m_ticket;
+    m_moved = {};
+    if (m_store.indexOfPath(folder) >= 0)
+        return finishOpen(folder, pages);
+    // Папки нет в «Недавних». Смотрим проекты глав (в фоне: диск пропавшей главы может спать):
+    // 1) проект этой самой папки уже есть — главу убирали из списка или она ушла за восьмую; продолжаем его;
+    // 2) здесь лежат страницы главы, у которой папка пропала, — её перенесли или переименовали; узнаём по картинкам.
+    QHash<QString, QString> listed; // id → папка
+    for (const RecentEntry &e : m_store.entries())
+        listed.insert(e.id, e.path);
+    const int ticket = m_ticket;
+    const QString projects = Paths::projectsDir();
+    m_movedWatch.setFuture(QtConcurrent::run([ticket, folder, pages, listed, projects] {
+        Moved out{ticket, folder, pages, {}, {}, {}, 0, 0};
+        QList<Fingerprint::Candidate> cands;
+        QHash<QString, QString> wasOf;
+        const QStringList ids = QDir(projects).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &id : ids) {
+            const Fingerprint::Stored st = Fingerprint::ofProject(QDir(projects).filePath(id));
+            const QString was = listed.value(id, st.folder);
+            if (was.isEmpty())
+                continue;
+            if (Fingerprint::samePath(was, folder)) {
+                out.knownId = id;
+                return out;
+            }
+            if (!QFileInfo(was).isDir()) {
+                cands << Fingerprint::Candidate{id, st.pages};
+                wasOf.insert(id, was);
+            }
+        }
+        const Fingerprint::Match m = Fingerprint::findMoved(pages, cands);
+        out.id = m.id;
+        out.was = wasOf.value(m.id);
+        out.matched = m.matched;
+        out.total = m.total;
+        return out;
+    }));
+    return {};
+}
+
+QString RecentModel::continueMoved() {
+    const Moved m = m_moved;
+    m_moved = {};
+    if (m.folder.isEmpty() || m.id.isEmpty())
+        return {};
+    qInfo().noquote() << "Глава узнана по картинкам:" << QDir::toNativeSeparators(m.was) << "→" << QDir::toNativeSeparators(m.folder)
+                      << "·" << m.matched << "из" << m.total;
+    const int row = m_store.indexOfId(m.id);
+    if (row >= 0) {
+        RecentEntry e = m_store.entries()[row];
+        e.path = QDir::cleanPath(m.folder);
+        e.name = QFileInfo(e.path).fileName();
+        m_store.update(row, e);
+    }
+    return finishOpen(m.folder, m.pages, m.id);
+}
+
+QString RecentModel::openAsNew() {
+    const Moved m = m_moved;
+    m_moved = {};
+    return m.folder.isEmpty() ? QString() : finishOpen(m.folder, m.pages);
+}
+
+QString RecentModel::finishOpen(const QString &folder, const QStringList &pages, const QString &knownId) {
     beginResetModel();
-    m_openId = m_store.touch(folder, int(pages.size()), pages.first(), QDateTime::currentDateTime());
+    m_openId = m_store.touch(folder, int(pages.size()), pages.first(), QDateTime::currentDateTime(), knownId);
     m_missing.fill(false, m_store.entries().size());
     endResetModel();
     save();

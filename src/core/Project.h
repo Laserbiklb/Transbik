@@ -9,7 +9,7 @@
 // Новые версии Transbik 2 всегда открывают проекты прошлых версий (номер схемы в meta.schema).
 class Project {
 public:
-    struct Page { QString file; qint64 size = 0; qint64 mtimeMs = 0; };
+    struct Page { QString file; qint64 size = 0; qint64 mtimeMs = 0; QByteArray hash; }; // hash — отпечаток содержимого (SHA-1), пусто — ещё не посчитан
 
     Project() = default;
     ~Project();

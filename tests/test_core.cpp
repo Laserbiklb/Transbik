@@ -1,6 +1,8 @@
+#include <QCryptographicHash>
 #include "core/ChapterFolder.h"
 #include "core/FolderScan.h"
 #include "core/NaturalSort.h"
+#include "core/Fingerprint.h"
 #include "core/Paths.h"
 #include "core/Project.h"
 #include "core/ViewMath.h"
@@ -241,6 +243,88 @@ private slots:
         QString err;
         QVERIFY(!newer.open(pdir, &err));
         QVERIFY(err.contains("более новой"));
+    }
+
+    void movedChapter() {
+        using namespace Fingerprint;
+        QTemporaryDir dir;
+        auto put = [&](const QString &rel, const QByteArray &data) {
+            const QString p = dir.filePath(rel);
+            QDir().mkpath(QFileInfo(p).absolutePath());
+            QFile f(p);
+            f.open(QIODevice::WriteOnly);
+            f.write(data);
+            return p;
+        };
+        // Старая глава: 4 страницы. Её отпечатки — как их запомнил проект.
+        QList<Print> old;
+        QStringList moved;
+        for (int i = 0; i < 4; ++i) {
+            const QByteArray data = QByteArray(1000 + i, char('a' + i));
+            old << Print{data.size(), QCryptographicHash::hash(data, QCryptographicHash::Sha1)};
+            moved << put(QString("Архив/Крыша/стр %1.png").arg(i), data); // имена другие — узнаём по содержимому
+        }
+        QCOMPARE(fileHash(moved[0]), old[0].hash);
+        int reads = 0;
+        auto counting = [&](const QString &p) { ++reads; return fileHash(p); };
+
+        // Все страницы на месте
+        Match m = findMoved(moved, {{"глава-9", old}}, counting);
+        QCOMPARE(m.id, QString("глава-9"));
+        QCOMPARE(m.matched, 4);
+        QCOMPARE(m.total, 4);
+        QCOMPARE(reads, 4); // каждый файл прочитан один раз
+
+        // Совсем другая папка: размеры не те — содержимое не читается вовсе
+        reads = 0;
+        const QStringList other{put("Новая/1.png", QByteArray(50, 'x')), put("Новая/2.png", QByteArray(60, 'y'))};
+        QVERIFY(!findMoved(other, {{"глава-9", old}}, counting).found());
+        QCOMPARE(reads, 0);
+
+        // Размер тот же, содержимое другое — не она
+        const QStringList fake{put("Подделка/1.png", QByteArray(1000, 'z')), put("Подделка/2.png", QByteArray(1001, 'z')),
+                               put("Подделка/3.png", QByteArray(1002, 'z'))};
+        QVERIFY(!findMoved(fake, {{"глава-9", old}}).found());
+
+        // Половина страниц (2 из 4) плюс новая — узнаём; одна из четырёх — уже нет
+        m = findMoved({moved[0], moved[3], other[0]}, {{"глава-9", old}});
+        QCOMPARE(m.matched, 2);
+        QCOMPARE(m.total, 4);
+        QVERIFY(!findMoved({moved[1], other[0]}, {{"глава-9", old}}).found());
+        QVERIFY(enough(1, 2) && enough(6, 11) && !enough(5, 11) && !enough(0, 0));
+
+        // Одинаковые страницы не считаются дважды
+        QList<Print> twins{old[0], old[0]};
+        m = findMoved({moved[0]}, {{"близнецы", twins}});
+        QCOMPARE(m.matched, 1);
+
+        // Из двух пропавших глав выбирается та, что совпала полнее
+        QList<Print> partial{old[0], old[1], Print{7, "нет"}, Print{8, "нет"}};
+        m = findMoved(moved, {{"частично", partial}, {"глава-9", old}});
+        QCOMPARE(m.id, QString("глава-9"));
+        // Глава без посчитанных отпечатков не подходит никому
+        QVERIFY(!findMoved(moved, {{"пустая", {Print{1000, {}}, Print{1001, {}}}}}).found());
+
+        // Отпечатки переживают закрытие проекта
+        const QString pdir = dir.filePath("Проекты/g9");
+        {
+            Project p;
+            QVERIFY(p.open(pdir));
+            QVERIFY(p.setPages({{"1.png", old[0].size, 1, old[0].hash}, {"2.png", old[1].size, 2, {}}}));
+        }
+        {
+            Project p;
+            QVERIFY(p.open(pdir));
+            QVERIFY(p.setMeta("folder", "D:/Комиксы/Глава 9"));
+        }
+        QCOMPARE(ofProject(pdir).folder, QString("D:/Комиксы/Глава 9"));
+        QVERIFY(samePath("D:/Комиксы/Глава 9/", "D:/Комиксы//Глава 9"));
+        const QList<Print> back = ofProject(pdir).pages;
+        QCOMPARE(back.size(), 2);
+        QCOMPARE(back[0], old[0]);
+        QVERIFY(back[1].hash.isEmpty());
+        QVERIFY(ofProject(dir.filePath("Проекты/нет такого")).pages.isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("Проекты/нет такого"))); // чтение ничего не создаёт
     }
 
     void thumbs() {

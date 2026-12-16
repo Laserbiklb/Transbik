@@ -28,6 +28,12 @@ Window {
             if (err.length > 0) openError.show(err, folder)
             else win.screen = "chapter"
         }
+        function onMovedFound(name, was, now, matched, total, thumb) {
+            if (App.devAction.startsWith("movedyes=")) { Recent.continueMoved(); return }
+            if (App.devAction.startsWith("movedno=")) { Recent.openAsNew(); return }
+            relinkDialog.show(name, was, now, matched, total, thumb)
+        }
+        function onOpenFailed(message, folder) { openError.show(message, folder) }
     }
 
     TitleBar {
@@ -98,6 +104,13 @@ Window {
         }
     }
 
+    RelinkDialog {
+        id: relinkDialog
+        function done(err) { if (err.length > 0) openError.show(err, now) }
+        onContinueWith: done(Recent.continueMoved())
+        onAsNew: done(Recent.openAsNew())
+    }
+
     TDialog {
         id: openError
         icon: Icons.folder
@@ -138,6 +151,8 @@ Window {
 
     Component.onCompleted: {
         App.windowReady()
+        const eq = App.devAction.indexOf("=")
+        if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
         if (App.devAction !== "chapter" && App.devAction !== "zoom") win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()

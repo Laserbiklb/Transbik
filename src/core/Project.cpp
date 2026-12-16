@@ -36,7 +36,7 @@ bool Project::open(const QString &dir, QString *error) {
         return fail(QStringLiteral("Эта глава сделана в более новой версии Transbik 2"));
     if (schema < 1) {
         if (!m_db.transaction()
-            || !exec(QStringLiteral("CREATE TABLE IF NOT EXISTS pages (idx INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER, mtime INTEGER)"))
+            || !exec(QStringLiteral("CREATE TABLE IF NOT EXISTS pages (idx INTEGER PRIMARY KEY, file TEXT NOT NULL, size INTEGER, mtime INTEGER, hash BLOB)"))
             || !setMeta(QStringLiteral("schema"), kSchema) || !m_db.commit())
             return fail(m_db.lastError().text());
     }
@@ -82,9 +82,9 @@ bool Project::setMetaMany(const QList<QPair<QString, QVariant>> &values) {
 QList<Project::Page> Project::pages() const {
     QList<Page> out;
     QSqlQuery q(m_db);
-    if (q.exec(QStringLiteral("SELECT file, size, mtime FROM pages ORDER BY idx")))
+    if (q.exec(QStringLiteral("SELECT file, size, mtime, hash FROM pages ORDER BY idx")))
         while (q.next())
-            out << Page{q.value(0).toString(), q.value(1).toLongLong(), q.value(2).toLongLong()};
+            out << Page{q.value(0).toString(), q.value(1).toLongLong(), q.value(2).toLongLong(), q.value(3).toByteArray()};
     return out;
 }
 
@@ -93,12 +93,13 @@ bool Project::setPages(const QList<Page> &pages) {
         return false;
     QSqlQuery q(m_db);
     bool ok = q.exec(QStringLiteral("DELETE FROM pages"));
-    q.prepare(QStringLiteral("INSERT INTO pages(idx, file, size, mtime) VALUES(?, ?, ?, ?)"));
+    q.prepare(QStringLiteral("INSERT INTO pages(idx, file, size, mtime, hash) VALUES(?, ?, ?, ?, ?)"));
     for (int i = 0; ok && i < pages.size(); ++i) {
         q.addBindValue(i);
         q.addBindValue(pages[i].file);
         q.addBindValue(pages[i].size);
         q.addBindValue(pages[i].mtimeMs);
+        q.addBindValue(pages[i].hash.isEmpty() ? QVariant(QMetaType(QMetaType::QByteArray)) : QVariant(pages[i].hash));
         ok = q.exec();
     }
     if (!ok) {

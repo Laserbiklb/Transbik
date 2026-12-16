@@ -199,7 +199,7 @@ Window {
             if (!acted) { App.devLog("шаг: " + st[0]); st[1](); acted = true; return }
             if (!st[2]()) console.warn("Проверка окна: не получилось — " + st[0])
             acted = false
-            if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена"); Qt.quit() }
+            if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена [window-check-ok]"); Qt.quit() }
         }
     }
 

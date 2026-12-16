@@ -89,8 +89,16 @@ Window {
             TText { x: 12; y: 26; width: parent.width - 24; elide: Text.ElideRight; text: Chapter.isOpen ? Chapter.name : "Глава не открыта"; w: 600 }
             TText { x: 12; y: 44; text: "формат, язык, звуки, улучшение"; size: 12; color: Theme.faint }
         }
-        Column {
+        // Список разделов прокручивается, если окно низкое: «Помощь» внизу всегда видна и ничем не перекрыта
+        Flickable {
             y: chapterBox.visible ? 129 : 48
+            width: parent.width
+            height: parent.height - y - 56
+            contentHeight: navList.height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: navList
             spacing: 2
             Repeater {
                 model: win.groups
@@ -108,6 +116,7 @@ Window {
                 visible: search.text.trim().length > 0 && win.groups.every(g => g.items.filter(win.matches).length === 0)
                 leftPadding: 16; topPadding: 14; text: "Ничего не найдено"; color: Theme.faint
             }
+        }
         }
         NavItem { anchors.bottom: parent.bottom; anchors.bottomMargin: 12; item: ({ id: "", text: "Помощь", icon: Icons.help }) }
     }

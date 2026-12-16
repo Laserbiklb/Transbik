@@ -43,7 +43,7 @@ jobs:
           start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbhome" --dev-action winstates
           echo Код выхода проверки окна: %ERRORLEVEL%
           type "%RUNNER_TEMP%\tbhome\data\logs\transbik.log"
-          findstr /c:"Проверка окна пройдена" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)
+          findstr /c:"window-check-ok" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)
           findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul && (echo В журнале проверки окна есть предупреждения & exit /b 1)
           if exist "%RUNNER_TEMP%\tbhome\data\crashes\*.dmp" (echo Программа вылетела во время проверки окна & exit /b 1)
           rem ---- Теперь сама программа: без ключей для проверок ----

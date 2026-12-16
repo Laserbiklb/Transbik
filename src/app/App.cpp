@@ -2,6 +2,8 @@
 #include "core/Log.h"
 #include "core/Settings.h"
 #include "platform/WindowChrome.h"
+#include <QGuiApplication>
+#include <QScreen>
 
 App *App::instance() {
     static App *a = new App;
@@ -69,4 +71,45 @@ void App::setTitleBarItems(QQuickWindow *window, QQuickItem *bar, QQuickItem *ma
 
 void App::windowReady() {
     qInfo().noquote() << QStringLiteral("Окно готово: %1 мс от запуска").arg(Log::msSinceStart());
+}
+
+void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over) {
+    Settings *s = m_settings;
+    const QString rectKey = key + QStringLiteral("/rect"), maxKey = key + QStringLiteral("/maximized");
+    const QRect saved = s->value(rectKey).toRect();
+    QRect r = saved.isValid() ? saved : QRect(0, 0, defaultWidth, defaultHeight);
+    r.setSize(r.size().expandedTo(w->minimumSize()));
+    const QRect title(r.left(), r.top(), r.width(), 44);
+    bool visible = false;
+    for (QScreen *sc : QGuiApplication::screens())
+        visible = visible || sc->availableGeometry().intersects(title);
+    if (!saved.isValid() || !visible) {
+        QScreen *screen = over && over->screen() ? over->screen() : QGuiApplication::primaryScreen();
+        const QRect a = screen->availableGeometry();
+        r.setSize(r.size().boundedTo(a.size()));
+        r.moveCenter(over ? over->geometry().center() : a.center());
+        // не вылезать за экран
+        r.moveLeft(qBound(a.left(), r.left(), qMax(a.left(), a.right() - r.width() + 1)));
+        r.moveTop(qBound(a.top(), r.top(), qMax(a.top(), a.bottom() - r.height() + 1)));
+    }
+    w->setGeometry(r);
+    if (s->value(maxKey).toBool())
+        w->showMaximized();
+    else
+        w->show();
+
+    if (w->property("tbPlaced").toBool())
+        return; // запоминание уже подключено (окно открывают не первый раз)
+    w->setProperty("tbPlaced", true);
+    auto remember = [w, s, rectKey, maxKey] {
+        if (w->visibility() == QWindow::Windowed)
+            s->setValue(rectKey, w->geometry());
+        if (w->visibility() == QWindow::Windowed || w->visibility() == QWindow::Maximized)
+            s->setValue(maxKey, w->visibility() == QWindow::Maximized);
+    };
+    connect(w, &QWindow::xChanged, w, remember);
+    connect(w, &QWindow::yChanged, w, remember);
+    connect(w, &QWindow::widthChanged, w, remember);
+    connect(w, &QWindow::heightChanged, w, remember);
+    connect(w, &QWindow::visibilityChanged, w, remember);
 }

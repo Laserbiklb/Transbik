@@ -40,6 +40,9 @@ public:
     Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback = {}) const;
     Q_INVOKABLE void setSetting(const QString &key, const QVariant &value);
     Q_INVOKABLE void setTitleBarItems(QQuickWindow *window, QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons);
+    // Окно открывается, как было: запоминаются обычный размер, место и развёрнутость (настройки <key>/rect, <key>/maximized).
+    // Первый раз — по центру окна over (или экрана). Если заголовок не попадает ни на один экран — тоже по центру.
+    Q_INVOKABLE void placeWindow(QQuickWindow *window, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over = nullptr);
     Q_INVOKABLE void windowReady();
 
 signals:

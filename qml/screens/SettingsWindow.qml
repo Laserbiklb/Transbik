@@ -35,7 +35,13 @@ Window {
         const q = search.text.trim().toLowerCase()
         return q.length === 0 || item.text.toLowerCase().indexOf(q) >= 0 || (item.words || "").indexOf(q) >= 0
     }
-    function openSection(id) { section = id; show(); raise(); requestActivate() }
+    property Window mainWindow
+    // Размер, место и развёрнутость запоминаются, как у главного окна
+    function openSection(id) {
+        section = id
+        if (!visible) App.placeWindow(win, "settingsWindow", 1200, 760, mainWindow)
+        raise(); requestActivate()
+    }
     Shortcut { sequences: ["Esc"]; onActivated: win.close() }
 
     TitleBar { id: titleBar; window: win; width: parent.width; plainTitle: "Настройки" }

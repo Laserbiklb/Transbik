@@ -126,7 +126,7 @@ Window {
         }
     }
 
-    SettingsWindow { id: settingsWindow; transientParent: win }
+    SettingsWindow { id: settingsWindow; transientParent: win; mainWindow: win }
 
     RelinkDialog {
         id: relinkDialog
@@ -178,11 +178,11 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "settings", "settings-view"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
-            settingsWindow.width = 1440; settingsWindow.height = 900
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
+            if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }

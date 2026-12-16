@@ -7,6 +7,9 @@
 #include FT_SIZES_H
 #include FT_STROKER_H
 #include FT_BITMAP_H
+#include FT_TRUETYPE_TABLES_H
+#include <QDir>
+#include <QFileInfo>
 #include <cmath>
 
 namespace {
@@ -339,4 +342,89 @@ double capRatio(const QString &path) {
     QMutexLocker lock(&m);
     cache.insert(path, v);
     return v;
+}
+
+namespace {
+FaceInfo readInfo(const QString &path) {
+    FaceInfo info;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return info;
+    // файл не читаем целиком (в папке шрифтов Windows их сотни): отображаем в память, FreeType возьмёт только заголовки
+    const qint64 size = f.size();
+    uchar *mapped = size > 0 ? f.map(0, size) : nullptr;
+    QByteArray whole;
+    if (!mapped)
+        whole = f.readAll();
+    const FT_Byte *bytes = mapped ? mapped : reinterpret_cast<const FT_Byte *>(whole.constData());
+    QMutexLocker lock(&g_ft);
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(library(), bytes, FT_Long(mapped ? size : whole.size()), 0, &face) == 0) {
+        info.ok = true;
+        info.family = QString::fromUtf8(face->family_name ? face->family_name : "").trimmed().toLower();
+        info.bold = face->style_flags & FT_STYLE_FLAG_BOLD;
+        info.italic = face->style_flags & FT_STYLE_FLAG_ITALIC;
+        if (const auto *os2 = static_cast<const TT_OS2 *>(FT_Get_Sfnt_Table(face, FT_SFNT_OS2))) {
+            info.weight = os2->usWeightClass;
+            info.bold = info.bold || info.weight >= 600;
+        } else if (info.bold) {
+            info.weight = 700;
+        }
+        FT_Done_Face(face);
+    }
+    return info;
+}
+}
+
+FaceInfo faceInfo(const QString &path) {
+    static QMutex m;
+    static QHash<QString, FaceInfo> cache;
+    {
+        QMutexLocker lock(&m);
+        const auto it = cache.constFind(path);
+        if (it != cache.constEnd())
+            return *it;
+    }
+    const FaceInfo info = readInfo(path);
+    QMutexLocker lock(&m);
+    cache.insert(path, info);
+    return info;
+}
+
+QString styleSibling(const QString &path, bool bold, bool italic) {
+    const FaceInfo own = faceInfo(path);
+    if (!own.ok || own.family.isEmpty() || (own.bold == bold && own.italic == italic))
+        return {};
+    if (own.bold && !bold)
+        return {}; // «менее жирного» брата не ищем
+    static QMutex m;
+    static QHash<QString, QStringList> folders; // папка → файлы шрифтов (по алфавиту, чтобы выбор не зависел от порядка на диске)
+    const QString dir = QFileInfo(path).absolutePath();
+    QStringList files;
+    {
+        QMutexLocker lock(&m);
+        auto it = folders.constFind(dir);
+        if (it == folders.constEnd()) {
+            QStringList found;
+            for (const QFileInfo &fi : QDir(dir).entryInfoList({QStringLiteral("*.ttf"), QStringLiteral("*.otf"), QStringLiteral("*.ttc")}, QDir::Files, QDir::Name | QDir::IgnoreCase))
+                found << fi.absoluteFilePath();
+            it = folders.insert(dir, found);
+        }
+        files = *it;
+    }
+    QString best;
+    int bestWeight = 0;
+    for (const QString &file : std::as_const(files)) {
+        if (file == QFileInfo(path).absoluteFilePath())
+            continue;
+        const FaceInfo fi = faceInfo(file);
+        if (!fi.ok || fi.family != own.family || fi.bold != bold || fi.italic != italic)
+            continue;
+        // из нескольких жирных — ближайший к обычному «жирному» (700)
+        if (best.isEmpty() || std::abs(fi.weight - 700) < std::abs(bestWeight - 700)) {
+            best = file;
+            bestWeight = fi.weight;
+        }
+    }
+    return best;
 }

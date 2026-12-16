@@ -43,5 +43,12 @@ void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &fon
 
 // Шрифты по пути и размеру (как lru_cache у старого кода)
 std::shared_ptr<FontFace> fontAt(const QString &path, int size);
+// Что за шрифт в файле: семья («Comic Sans MS»), жирный ли, наклонный ли (по данным самого шрифта)
+struct FaceInfo { QString family; bool bold = false, italic = false; int weight = 400; bool ok = false; };
+FaceInfo faceInfo(const QString &path);
+// Файл той же семьи с нужным начертанием из той же папки (comic.ttf → comicbd.ttf). Пусто — такого файла нет
+// (или сам шрифт уже такой). Папка просматривается один раз и запоминается.
+QString styleSibling(const QString &path, bool bold, bool italic);
+
 // Высота прописной буквы в долях размера шрифта (по «Н», «H», «П», «A» на размере 200) — как cap_ratio
 double capRatio(const QString &path);

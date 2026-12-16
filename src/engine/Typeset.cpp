@@ -1,3 +1,4 @@
+#include <functional>
 #include <QFile>
 #include <unordered_map>
 #include <climits>
@@ -1630,11 +1631,19 @@ int letterCount(const QString &s) {
         n += c.isLetter();
     return n;
 }
-struct Broken { QStringList lines; double slack = 0, penalty = 0; int soft = 0; bool ok = false; };
+struct Broken { QStringList lines; std::vector<int> at; double slack = 0, penalty = 0; int soft = 0; bool ok = false; };
+QString pieceLine(const QList<Piece> &ps, int a, int b) { // строка из кусков [a, b)
+    QString t;
+    for (int k = a; k < b; ++k)
+        t += ((ps[k].space && k > a) ? QStringLiteral(" ") : QString()) + ps[k].text;
+    if (ps[b - 1].soft)
+        t += QLatin1Char('-');
+    return t;
+}
 
 // Лучшее разбиение кусков ровно на widths.size() строк: перебор всех разбиений (динамическое программирование)
 // lengths — запомненные ширины строк из кусков [a, b) для этого размера (одни и те же строки меряются сотни раз)
-Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vector<double> &widths, std::vector<double> &lengths) {
+Broken breakLines(const QList<Piece> &ps, const std::function<double(int, int)> &measure, const std::vector<double> &widths, std::vector<double> &lengths) {
     const int n = int(widths.size()), m = int(ps.size());
     Broken res;
     if (m < n || n == 0)
@@ -1643,14 +1652,6 @@ Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vecto
     struct Cell { double cost = 1e18, slack = 0, pen = 0; int from = -1; };
     std::vector<std::vector<Cell>> dp(size_t(n) + 1, std::vector<Cell>(size_t(m) + 1));
     dp[0][0].cost = 0;
-    auto lineText = [&](int a, int b) { // куски [a, b)
-        QString t;
-        for (int k = a; k < b; ++k)
-            t += ((ps[k].space && k > a) ? QStringLiteral(" ") : QString()) + ps[k].text;
-        if (ps[b - 1].soft)
-            t += QLatin1Char('-');
-        return t;
-    };
     for (int i = 1; i <= n; ++i) {
         for (int b = i; b <= m - (n - i); ++b) {
             for (int a = b - 1; a >= i - 1; --a) {
@@ -1658,7 +1659,7 @@ Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vecto
                     continue;
                 double &memo = lengths[size_t(a) * (size_t(m) + 1) + size_t(b)];
                 if (memo < 0)
-                    memo = font.length(lineText(a, b));
+                    memo = measure(a, b);
                 const double len = memo;
                 if (len > widths[size_t(i) - 1])
                     break; // длиннее уже не влезет
@@ -1717,10 +1718,12 @@ Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vecto
     int b = m;
     for (int i = n; i >= 1; --i) {
         const int a = dp[size_t(i)][size_t(b)].from;
-        lines.prepend(lineText(a, b));
+        lines.prepend(pieceLine(ps, a, b));
+        res.at.insert(res.at.begin(), a);
         res.soft += ps[b - 1].soft && i < n;
         b = a;
     }
+    res.at.push_back(m);
     res.lines = lines;
     res.slack = dp[size_t(n)][size_t(m)].slack;
     res.penalty = dp[size_t(n)][size_t(m)].pen;
@@ -1732,6 +1735,54 @@ Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vecto
 static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QString &path, const Mask &bubble, const BubbleOptions &opt);
 
 static std::optional<BubbleLayout> layoutOne(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt);
+
+StyledText decodeStyled(const QString &marked, bool boldAll) {
+    StyledText out;
+    quint8 now = boldAll ? kStyleBold : 0;
+    for (QChar c : marked) {
+        const char16_t u = c.unicode();
+        if (u == kBoldOn)
+            now |= kStyleBold;
+        else if (u == kBoldOff)
+            now = boldAll ? now : quint8(now & ~kStyleBold);
+        else if (u == kItalicOn)
+            now |= kStyleItalic;
+        else if (u == kItalicOff)
+            now &= ~kStyleItalic;
+        else if (u == kUnderOn)
+            now |= kStyleUnder;
+        else if (u == kUnderOff)
+            now &= ~kStyleUnder;
+        else if (u == kStrikeOn)
+            now |= kStyleStrike;
+        else if (u == kStrikeOff)
+            now &= ~kStyleStrike;
+        else if (isMark(c))
+            continue; // свой цвет слов и правка букв — на следующих шагах
+        else {
+            out.text += c;
+            out.style << now;
+        }
+    }
+    return out;
+}
+
+QString encodeStyled(const QString &text, const QList<quint8> &style) {
+    static const struct { quint8 bit; char16_t on, off; } marks[] = {
+        {kStyleBold, kBoldOn, kBoldOff}, {kStyleItalic, kItalicOn, kItalicOff}, {kStyleUnder, kUnderOn, kUnderOff}, {kStyleStrike, kStrikeOn, kStrikeOff}};
+    QString out;
+    quint8 now = 0;
+    for (int i = 0; i <= text.size(); ++i) {
+        const quint8 want = i < text.size() && i < style.size() ? style[i] : 0;
+        for (const auto &mk : marks)
+            if ((now ^ want) & mk.bit)
+                out += QChar((want & mk.bit) ? mk.on : mk.off);
+        now = want;
+        if (i < text.size())
+            out += text[i];
+    }
+    return out;
+}
 
 namespace {
 // Разрезать пузырь по «талии»: две глубокие вмятины контура напротив друг друга, короткий разрез между ними,
@@ -2032,10 +2083,38 @@ std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &pat
 
 QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     QList<BubblePart> out;
-    const QStringList words = splitWs(text);
+    // слова чистого текста и оформление каждого знака: куски для половинок собираем заново вместе с пометками
+    const StyledText styled = decodeStyled(text, false);
+    QStringList words;
+    QList<QList<quint8>> wordStyle;
+    for (int i = 0; i < styled.text.size();) {
+        if (styled.text[i].isSpace()) {
+            ++i;
+            continue;
+        }
+        int j = i;
+        while (j < styled.text.size() && !styled.text[j].isSpace())
+            ++j;
+        words << styled.text.mid(i, j - i);
+        wordStyle << styled.style.mid(i, j - i);
+        i = j;
+    }
+    auto chunk = [&](int from, int to) {
+        QString t;
+        QList<quint8> st;
+        for (int k = from; k < to; ++k) {
+            if (k > from) {
+                t += QLatin1Char(' ');
+                st << quint8(wordStyle[k - 1].last() & wordStyle[k].first());
+            }
+            t += words[k];
+            st += wordStyle[k];
+        }
+        return encodeStyled(t, st);
+    };
     auto single = [&]() {
         if (auto one = layoutOne(text, path, whole, opt))
-            out.append({words.join(QLatin1Char(' ')), *one});
+            out.append({chunk(0, int(words.size())), *one});
         return out;
     };
     if (words.size() < 2 || opt.anchor)
@@ -2093,7 +2172,7 @@ QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, co
         if (it == memo.end()) {
             BubbleOptions o = opt;
             o.maxSize = maxSize;
-            it = memo.insert(key, layoutOne(words.mid(from, to - from).join(QLatin1Char(' ')), path, lobes[size_t(lobe)], o));
+            it = memo.insert(key, layoutOne(chunk(from, to), path, lobes[size_t(lobe)], o));
         }
         return it.value();
     };
@@ -2141,7 +2220,7 @@ QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, co
                         break;
                     t.fits = t.fits && lay->fits;
                     pen += lay->penalty;
-                    t.parts.append({words.mid(at[size_t(i)], at[size_t(i) + 1] - at[size_t(i)]).join(QLatin1Char(' ')), *lay});
+                    t.parts.append({chunk(at[size_t(i)], at[size_t(i) + 1]), *lay});
                     if (i + 1 < k) {
                         const QString &last = words[at[size_t(i) + 1] - 1];
                         if (QStringLiteral(".!?…").contains(last.back()))
@@ -2175,7 +2254,7 @@ QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, co
 }
 
 static std::optional<BubbleLayout> layoutOne(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
-    if (splitWs(text).isEmpty() || whole.empty())
+    if (splitWs(decodeStyled(text).text).isEmpty() || whole.empty())
         return std::nullopt;
     // работаем только с прямоугольником вокруг пузыря: страница большая, пузырь маленький
     int x0 = whole.w, y0 = whole.h, x1 = -1, y1 = -1;
@@ -2218,7 +2297,14 @@ static std::optional<BubbleLayout> layoutOne(const QString &text, const QString 
     return out;
 }
 
-static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QString &path, const Mask &bubble, const BubbleOptions &opt) {
+static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const QString &path, const Mask &bubble, const BubbleOptions &opt) {
+    const StyledText styled = decodeStyled(marked, opt.boldAll);
+    const QString text = styled.text;
+    bool anyBold = false;
+    for (quint8 f : styled.style)
+        anyBold = anyBold || (f & kStyleBold);
+    // жирные куски — жирным файлом той же семьи; нет такого файла — буквы утолщаются на месте
+    const QString boldPath = anyBold ? styleSibling(path, true, false) : QString();
     const int W = bubble.w, H = bubble.h;
     const std::vector<float> dt = edgeDistance(bubble);
     float dmax = 0;
@@ -2276,6 +2362,41 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
             letters += c;
 
     const QList<Piece> piecesPlain = makePieces(text, false), piecesHyph = makePieces(text, true, nullptr, true);
+    // где каждый кусок стоит в чистом тексте (чтобы знать оформление его знаков)
+    auto startsOf = [&](const QList<Piece> &ps) {
+        std::vector<int> at;
+        int cur = 0;
+        for (const Piece &pc : ps) {
+            while (cur < text.size() && text[cur].isSpace())
+                ++cur;
+            at.push_back(cur);
+            cur += int(pc.text.size());
+        }
+        return at;
+    };
+    const std::vector<int> startPlain = startsOf(piecesPlain), startHyph = startsOf(piecesHyph);
+    // строка из кусков [a, b) по кускам одного оформления
+    auto runsOf = [&](bool hyph, int a, int b) {
+        const QList<Piece> &ps = hyph ? piecesHyph : piecesPlain;
+        const std::vector<int> &st = hyph ? startHyph : startPlain;
+        QList<BubbleLayout::Run> runs;
+        auto put = [&](QChar c, quint8 f) {
+            f &= kStyleBold; // пока на ширину и вид влияет только жирный
+            if (runs.isEmpty() || runs.last().style != f)
+                runs.append({QString(), f});
+            runs.last().text += c;
+        };
+        auto styleAt = [&](int i) { return i >= 0 && i < styled.style.size() ? styled.style[i] : quint8(0); };
+        for (int k = a; k < b; ++k) {
+            if (ps[k].space && k > a)
+                put(QLatin1Char(' '), styleAt(st[size_t(k)]) & styleAt(st[size_t(k) - 1] + int(ps[k - 1].text.size()) - 1));
+            for (int i = 0; i < ps[k].text.size(); ++i)
+                put(ps[k].text[i], styleAt(st[size_t(k)] + i));
+        }
+        if (ps[b - 1].soft)
+            put(QLatin1Char('-'), styleAt(st[size_t(b) - 1] + int(ps[b - 1].text.size()) - 1));
+        return runs;
+    };
     std::unordered_map<int, std::vector<double>> lengthMemo;
     std::unordered_map<int, std::pair<double, double>> extents;
     QString uniqueLetters;
@@ -2284,7 +2405,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
             uniqueLetters += c;
     double airK = opt.minAir;
     std::vector<float> reachR(size_t(W) * H), reachL(size_t(W) * H);
-    struct Cand { int size = 0; Broken br; double cx = 0, cy = 0, pitch = 0, cap = 0, letter = 0, air = 0, score = -1e18; };
+    struct Cand { int size = 0; bool hyph = false; Broken br; double cx = 0, cy = 0, pitch = 0, cap = 0, letter = 0, air = 0, score = -1e18; };
     auto tryAt = [&](int size, int n, double cy, bool hyph, double pitchK) -> std::optional<Cand> {
         const auto font = fontAt(path, size);
         if (!font)
@@ -2335,11 +2456,22 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
             room += w;
         if (font->length(letters) > room)
             return std::nullopt;
-        Broken br = breakLines(ps, *font, widths, lengths);
+        const std::shared_ptr<FontFace> boldFont = !boldPath.isEmpty() ? fontAt(boldPath, size) : nullptr;
+        const double faux = anyBold && !boldFont ? 2.0 * qMax(1, pyRound(cap * 0.055)) : 0.0; // утолщённые буквы шире на толщину с каждой стороны
+        const std::function<double(int, int)> measure = [&](int a, int b) {
+            if (!anyBold)
+                return font->length(pieceLine(ps, a, b));
+            double w = 0;
+            for (const BubbleLayout::Run &r : runsOf(hyph, a, b))
+                w += (r.style & kStyleBold) ? (boldFont ? boldFont->length(r.text) : font->length(r.text) + faux) : font->length(r.text);
+            return w;
+        };
+        Broken br = breakLines(ps, measure, widths, lengths);
         if (!br.ok)
             return std::nullopt;
         Cand c;
         c.size = size;
+        c.hyph = hyph;
         c.br = br;
         c.cx = cx;
         c.cy = cy;
@@ -2530,6 +2662,76 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
     out.letter = pick->letter;
     out.penalty = pick->br.penalty;
     out.fits = fits;
+    out.boldPath = boldPath;
+    for (size_t i = 0; i + 1 < pick->br.at.size(); ++i)
+        out.runs.append(runsOf(pick->hyph, pick->br.at[i], pick->br.at[i + 1]));
+    return out;
+}
+Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &st, QPoint origin) {
+    Rendered out;
+    const Layout &lay = bl.layout;
+    if (!lay.font || lay.lines.isEmpty() || !lay.center)
+        return out;
+    const int size = lay.font->size();
+    const std::shared_ptr<FontFace> font = lay.font, boldFont = !bl.boldPath.isEmpty() ? fontAt(bl.boldPath, size) : nullptr;
+    const double cap = lay.cap, pitch = lay.pitch;
+    const int sw = st.stroke.isEmpty() ? 0 : qMax(1, pyRound(st.strokeW));
+    const int thick = qMax(1, pyRound(cap * 0.055)); // утолщение, когда жирного файла нет
+    QList<QList<BubbleLayout::Run>> rows = bl.runs;
+    if (rows.size() != lay.lines.size()) {
+        rows.clear();
+        for (const QString &l : lay.lines)
+            rows.append({BubbleLayout::Run{l, 0}});
+    }
+    bool anyFaux = false;
+    auto runWidth = [&](const BubbleLayout::Run &r) {
+        if (!(r.style & kStyleBold))
+            return font->length(r.text);
+        return boldFont ? boldFont->length(r.text) : font->length(r.text) + 2.0 * thick;
+    };
+    std::vector<double> widths;
+    double bw = 1;
+    for (const auto &row : std::as_const(rows)) {
+        double w = 0;
+        for (const auto &r : row) {
+            w += runWidth(r);
+            anyFaux = anyFaux || ((r.style & kStyleBold) && !boldFont);
+        }
+        widths.push_back(w);
+        bw = qMax(bw, w);
+    }
+    const double bh = pitch * (rows.size() - 1) + cap;
+    const int pad = sw + (anyFaux ? thick : 0) + int(size * 0.6) + 6;
+    // слой стоит на целых точках страницы, дробная часть места уходит в положение букв внутри слоя
+    const double pageLeft = origin.x() + lay.center->x() - bw / 2.0 - pad, pageTop = origin.y() + lay.center->y() - bh / 2.0 - pad;
+    out.left = int(std::floor(pageLeft));
+    out.top = int(std::floor(pageTop));
+    const double fx = pageLeft - out.left, fy = pageTop - out.top;
+    QImage layer(int(std::ceil(bw)) + 2 * pad + 2, int(std::ceil(bh)) + 2 * pad + 2, QImage::Format_RGBA8888);
+    layer.fill(Qt::transparent);
+    auto pass = [&](const QColor &color, int stroke) {
+        for (int i = 0; i < rows.size(); ++i) {
+            double x = pad + fx + (bw - widths[size_t(i)]) / 2.0;
+            const double baseY = pad + fy + i * pitch + cap;
+            for (const auto &r : rows[i]) {
+                const bool bold = r.style & kStyleBold;
+                const bool fauxBold = bold && !boldFont;
+                const FontFace &face = bold && boldFont ? *boldFont : *font;
+                if (!r.text.trimmed().isEmpty())
+                    drawText(layer, QPointF(x + (fauxBold ? thick : 0), baseY), r.text, face, color, QStringLiteral("ls"), stroke + (fauxBold ? thick : 0));
+                x += runWidth(r);
+            }
+        }
+    };
+    // сначала обводка всех строк, потом заливка всех строк — иначе обводка следующей строки закрасит буквы предыдущей
+    if (sw > 0)
+        pass(QColor(st.stroke), sw);
+    pass(QColor(st.fill), 0);
+    out.layer = layer;
+    out.size = size;
+    out.shrink = 1.0;
+    out.lines = lay.lines;
+    out.strokeW = sw;
     return out;
 }
 }

@@ -1688,13 +1688,7 @@ private slots:
                 QCOMPARE(QString(joined).remove(' '), QString(text).remove(' '));
             hyph += lay->layout.hyph;
             // рисуем и смотрим: все закрашенные точки внутри пузыря и не ближе к краю, чем положено
-            Typeset::Geom g;
-            g.cx = lay->layout.center->x();
-            g.cy = lay->layout.center->y();
-            g.w = 10;
-            g.h = 10;
-            g.cap = lay->layout.cap;
-            const Typeset::Rendered r = Typeset::render(text, font, g, Typeset::Style(), QPoint(0, 0), nullptr, true, false, {}, false, &lay->layout);
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
             const std::vector<float> dt = Typeset::edgeDistance(m);
             double minAir = 1e9;
             bool out = false;
@@ -1741,6 +1735,104 @@ private slots:
         QCOMPARE(outside, 0);
         QCOMPARE(tight, 0);
     }
+    // ---- Жирный настоящим шрифтом: поиск жирного файла той же семьи ----
+    void fontSiblings() {
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/");
+        const FaceInfo regular = faceInfo(dir + "Inter-Regular.ttf"), bold = faceInfo(dir + "Inter-Bold.ttf");
+        QVERIFY(regular.ok && bold.ok);
+        qInfo().noquote() << "Inter:" << regular.family << regular.weight << regular.bold << "/" << bold.family << bold.weight << bold.bold;
+        QVERIFY(!regular.bold && bold.bold);
+        QCOMPARE(QFileInfo(styleSibling(dir + "Inter-Regular.ttf", true, false)).fileName(), QString("Inter-Bold.ttf"));
+        QVERIFY(styleSibling(dir + "Inter-Bold.ttf", true, false).isEmpty());   // уже жирный
+        QVERIFY(styleSibling(dir + "Inter-Regular.ttf", false, true).isEmpty()); // наклонного Inter в папке нет
+        const QString mine = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (!mine.isEmpty()) {
+            for (const QString &f : {QString("comic.ttf"), QString("TransbikDialog-Regular.ttf"), QString("TwilyComic.ttf"), QString("arialbd.ttf")})
+                qInfo().noquote() << f << "→ жирный:" << QFileInfo(styleSibling(mine + "/" + f, true, false)).fileName()
+                                  << "| семья" << faceInfo(mine + "/" + f).family << faceInfo(mine + "/" + f).weight;
+        }
+    }
+
+    // ---- Жирный в новой раскладке: меряется и рисуется жирным файлом ----
+    void bubbleBold() {
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/");
+        QImage img(360, 240, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(180, 120), 165, 105);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const QString plainText = "ЭТО БЫЛО ОЧЕНЬ ВАЖНО ДЛЯ НАС";
+        const QString marked = QString("ЭТО БЫЛО ") + QChar(Typeset::kBoldOn) + "ОЧЕНЬ ВАЖНО" + QChar(Typeset::kBoldOff) + " ДЛЯ НАС";
+        // пометки туда и обратно
+        const Typeset::StyledText st = Typeset::decodeStyled(marked);
+        QCOMPARE(st.text, plainText);
+        QCOMPARE(Typeset::encodeStyled(st.text, st.style), marked);
+        const std::vector<float> dt = Typeset::edgeDistance(m);
+        auto check = [&](const QString &font, bool wantFile, int *size) {
+            const auto lay = Typeset::layoutBubble(marked, font, m);
+            QVERIFY(lay && lay->fits);
+            QCOMPARE(!lay->boldPath.isEmpty(), wantFile);
+            // жирные куски — ровно «ОЧЕНЬ ВАЖНО», остальное обычное
+            QString bold, all;
+            for (const auto &row : lay->runs)
+                for (const auto &r : row) {
+                    all += r.text;
+                    if (r.style & Typeset::kStyleBold)
+                        bold += r.text;
+                }
+            QCOMPARE(QString(bold).remove(' ').remove('-'), QString("ОЧЕНЬВАЖНО"));
+            QCOMPARE(QString(all).remove(' ').remove('-'), QString(plainText).remove(' '));
+            // нарисованное — внутри пузыря, с воздухом
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+            double air = 1e9;
+            qint64 ink = 0;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x)
+                    if (r.layer.constScanLine(y)[x * 4 + 3] >= 128) {
+                        const int px = x + r.left, py = y + r.top;
+                        QVERIFY(px >= 0 && py >= 0 && px < m.w && py < m.h && m.at(px, py));
+                        air = qMin(air, double(dt[size_t(py) * m.w + px]));
+                        ++ink;
+                    }
+            QVERIFY2(air >= 0.85 * lay->letter, qPrintable(QString("воздух %1 при ширине буквы %2").arg(air).arg(lay->letter)));
+            // та же раскладка без жирного: краски меньше
+            Typeset::BubbleLayout thin = *lay;
+            for (auto &row : thin.runs)
+                for (auto &run : row)
+                    run.style = 0;
+            const Typeset::Rendered r0 = Typeset::renderBubble(thin, font, Typeset::Style());
+            qint64 ink0 = 0;
+            for (int y = 0; y < r0.layer.height(); ++y)
+                for (int x = 0; x < r0.layer.width(); ++x)
+                    ink0 += r0.layer.constScanLine(y)[x * 4 + 3] >= 128;
+            QVERIFY(ink > ink0);
+            *size = lay->layout.font->size();
+        };
+        int withFile = 0, thickened = 0;
+        check(dir + "Inter-Regular.ttf", true, &withFile); // рядом лежит Inter-Bold
+        check(dir + "Inter-Bold.ttf", false, &thickened);  // у жирного «ещё более жирного» файла нет — утолщение
+        QVERIFY(withFile > 0 && thickened > 0);
+        qInfo() << "жирный файлом: размер" << withFile << "; утолщением: размер" << thickened;
+        // вся фраза жирная
+        Typeset::BubbleOptions o;
+        o.boldAll = true;
+        const auto all = Typeset::layoutBubble(plainText, dir + "Inter-Regular.ttf", m, o);
+        QVERIFY(all && all->runs.size() == all->layout.lines.size());
+        for (const auto &row : all->runs)
+            for (const auto &r : row)
+                QVERIFY(r.style & Typeset::kStyleBold);
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -1824,12 +1916,7 @@ private slots:
             QCOMPARE(parts[0].layout.layout.font->size(), parts[1].layout.layout.font->size());
             for (int i = 0; i < 2; ++i) {
                 QVERIFY(parts[i].layout.fits);
-                Typeset::Geom g;
-                g.cx = parts[i].layout.layout.center->x();
-                g.cy = parts[i].layout.layout.center->y();
-                g.w = g.h = 10;
-                g.cap = parts[i].layout.layout.cap;
-                const Typeset::Rendered r = Typeset::render(parts[i].text, font, g, Typeset::Style(), QPoint(0, 0), nullptr, true, false, {}, false, &parts[i].layout.layout);
+                const Typeset::Rendered r = Typeset::renderBubble(parts[i].layout, font, Typeset::Style());
                 for (int y = 0; y < r.layer.height(); ++y)
                     for (int x = 0; x < r.layer.width(); ++x)
                         if (r.layer.constScanLine(y)[x * 4 + 3] >= 128)
@@ -1853,6 +1940,56 @@ private slots:
         for (int k = 0; k < 10; ++k)
             Typeset::splitLobes(circles);
         qInfo().noquote() << QString("Поиск половинок пузыря: %1 мс").arg(t.nsecsElapsed() / 1e7, 0, 'f', 2);
+    }
+
+    // Картинка «жирный утолщением / жирный настоящим шрифтом» для показа (только у разработчика)
+    void boldDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        QImage img(430, 250, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(215, 125), 205, 115);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const QString marked = QString("Я ЖЕ ГОВОРИЛ: ") + QChar(Typeset::kBoldOn) + "НИКОГДА" + QChar(Typeset::kBoldOff) + " НЕ ТРОГАЙ ЭТУ " + QChar(Typeset::kBoldOn) + "КНОПКУ!" + QChar(Typeset::kBoldOff);
+        int n = 0;
+        for (const QString &name : {QString("comic.ttf"), QString("TransbikDialog-Regular.ttf")}) {
+            // тот же шрифт без жирного файла рядом — в отдельной папке
+            const QString lone = QDir::tempPath() + "/tb-lone-font";
+            QDir().mkpath(lone);
+            QFile::remove(lone + "/" + name);
+            QVERIFY(QFile::copy(fonts + "/" + name, lone + "/" + name));
+            for (const QString &font : {lone + "/" + name, fonts + "/" + name}) {
+                const auto lay = Typeset::layoutBubble(marked, font, m);
+                QVERIFY(lay);
+                Typeset::Style st;
+                st.fill = "#2f0002";
+                const Typeset::Rendered r = Typeset::renderBubble(*lay, font, st);
+                QImage shot(m.w, m.h, QImage::Format_RGB32);
+                shot.fill(QColor(150, 160, 180));
+                for (int y = 0; y < m.h; ++y)
+                    for (int x = 0; x < m.w; ++x)
+                        if (m.at(x, y))
+                            shot.setPixel(x, y, qRgb(255, 255, 255));
+                QPainter p(&shot);
+                p.drawImage(r.left, r.top, r.layer);
+                p.end();
+                shot.save(QString("%1/bold_%2.png").arg(outDir).arg(n++));
+                qInfo().noquote() << name << (lay->boldPath.isEmpty() ? "утолщением" : "файлом " + QFileInfo(lay->boldPath).fileName()) << "размер" << lay->layout.font->size();
+            }
+        }
     }
 
     // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)
@@ -1891,10 +2028,7 @@ private slots:
             const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(text, font, m);
             QList<Typeset::Rendered> newR;
             for (const Typeset::BubblePart &part : parts) {
-                Typeset::Geom g2 = geom;
-                g2.cx = part.layout.layout.center->x();
-                g2.cy = part.layout.layout.center->y();
-                newR.append(Typeset::render(part.text, font, g2, st, QPoint(0, 0), nullptr, true, false, {}, false, &part.layout.layout));
+                newR.append(Typeset::renderBubble(part.layout, font, st));
             }
             // обрезаем по пузырю с полями
             int x0 = m.w, y0 = m.h, x1 = 0, y1 = 0;

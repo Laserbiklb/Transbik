@@ -88,6 +88,7 @@ struct BubbleOptions {
     int maxSize = 400;
     // где стоял текст оригинала: в сдвоенном пузыре фраза ляжет в ту половинку, где эта точка (или ближайшую)
     std::optional<QPointF> anchor;
+    bool boldAll = false;       // вся фраза жирная
 };
 struct BubbleLayout {
     Layout layout;              // шрифт, строки, шаг, высота букв, центр
@@ -95,7 +96,19 @@ struct BubbleLayout {
     double letter = 0;          // ширина буквы этого размера, в точках
     double penalty = 0;         // сумма штрафов разбиения (0 — идеально)
     bool fits = true;           // false — фраза не помещается в пузырь по правилам (воздух уменьшен или текст выходит за край)
+    // строки по кускам одного оформления (жирный и т. д.); у строки без оформления — один кусок
+    struct Run { QString text; quint8 style = 0; };
+    QList<QList<Run>> runs;
+    QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
 };
+// Оформление куска текста (биты)
+constexpr quint8 kStyleBold = 1, kStyleItalic = 2, kStyleUnder = 4, kStyleStrike = 8;
+// Текст с пометками → чистый текст и оформление каждого знака; и обратно
+struct StyledText { QString text; QList<quint8> style; };
+StyledText decodeStyled(const QString &marked, bool boldAll = false);
+QString encodeStyled(const QString &text, const QList<quint8> &style);
+// Нарисовать фразу по новой раскладке: жирные куски — жирным файлом шрифта (если он есть), иначе утолщением
+Rendered renderBubble(const BubbleLayout &layout, const QString &fontPath, const Style &style, QPoint origin = QPoint(0, 0));
 std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});
 // Сдвоенный (строенный) пузырь: «половинки», соединённые узкой перемычкой. Один обычный пузырь — одна часть.
 // Части идут в порядке чтения (сверху вниз, слева направо); каждая — маска размером со входную.

@@ -120,6 +120,8 @@ jobs:
           if ($log) { Get-Content $log.FullName -Encoding utf8 } else { Write-Host "журнала нет" }
           if ($p.HasExited) { Write-Host "Программа закрылась сама, код $($p.ExitCode)"; exit 1 }
           Stop-Process -Id $p.Id -Force
+          # дождаться, пока программа действительно закроется и отпустит свой журнал
+          $p.WaitForExit(10000) | Out-Null
           if (-not $log) { exit 1 }
           $text = Get-Content $log.FullName -Raw -Encoding utf8
           if ($text -notmatch "Окно готово") { Write-Host "В журнале нет «Окно готово»"; exit 1 }

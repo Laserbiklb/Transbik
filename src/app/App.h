@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include <QObject>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -14,6 +15,8 @@ class App : public QObject {
     QML_SINGLETON
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(bool systemChrome READ systemChrome CONSTANT)   // рамку и края окна ведёт Windows
+    Q_PROPERTY(bool ownFrame READ ownFrame CONSTANT)           // своя полоса заголовка (иначе — обычная рамка Windows)
+    Q_PROPERTY(QObject *maxWindow READ maxWindow NOTIFY maxStateChanged) // окно, у чьей кнопки «Развернуть» сейчас мышь
     Q_PROPERTY(bool maxHovered READ maxHovered NOTIFY maxStateChanged)
     Q_PROPERTY(bool maxPressed READ maxPressed NOTIFY maxStateChanged)
     Q_PROPERTY(QString devAction READ devAction CONSTANT)
@@ -27,6 +30,8 @@ public:
 
     QString version() const;
     bool systemChrome() const;
+    bool ownFrame() const { return m_ownFrame; }
+    QObject *maxWindow() const { return m_maxWindow; }
     bool maxHovered() const { return m_maxHovered; }
     bool maxPressed() const { return m_maxPressed; }
     QString devAction() const { return m_devAction; }
@@ -34,16 +39,20 @@ public:
 
     Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback = {}) const;
     Q_INVOKABLE void setSetting(const QString &key, const QVariant &value);
-    Q_INVOKABLE void setTitleBarItems(QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons);
+    Q_INVOKABLE void setTitleBarItems(QQuickWindow *window, QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons);
     Q_INVOKABLE void windowReady();
 
 signals:
     void maxStateChanged();
+    void settingChanged(const QString &key);
 
 private:
     explicit App(QObject *parent = nullptr);
     Settings *m_settings = nullptr;
-    WindowChrome *m_chrome = nullptr;
+    WindowChrome *chromeFor(QQuickWindow *window);
+    QHash<QQuickWindow *, WindowChrome *> m_chromes;
+    QObject *m_maxWindow = nullptr;
+    bool m_ownFrame = true;
     bool m_maxHovered = false, m_maxPressed = false;
     QString m_devAction;
 };

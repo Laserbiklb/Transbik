@@ -5,7 +5,7 @@ import Transbik
 Window {
     id: win
     title: "Transbik 2"
-    flags: Qt.Window | Qt.FramelessWindowHint
+    flags: App.ownFrame ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
     minimumWidth: 1000
     minimumHeight: 640
     color: Theme.bg
@@ -66,6 +66,7 @@ Window {
         saveState: Chapter.saveState
         step: Chapter.step
         onHomeClicked: win.screen = "start"
+        onSettingsClicked: settingsWindow.openSection(settingsWindow.section)
         onFolderClicked: Chapter.showFolder()
         onStepPicked: (s) => Chapter.step = s
     }
@@ -125,6 +126,8 @@ Window {
         }
     }
 
+    SettingsWindow { id: settingsWindow; transientParent: win }
+
     RelinkDialog {
         id: relinkDialog
         function done(err) { if (err.length > 0) openError.show(err, now) }
@@ -149,7 +152,7 @@ Window {
 
     // Края окна для изменения размера. На Windows это делает сама система.
     Repeater {
-        model: App.systemChrome || win.visibility !== Window.Windowed ? [] : [
+        model: !App.ownFrame || App.systemChrome || win.visibility !== Window.Windowed ? [] : [
             [Qt.LeftEdge, 0, 0, 0, 1], [Qt.RightEdge, 1, 0, 0, 1], [Qt.TopEdge, 0, 0, 1, 0], [Qt.BottomEdge, 0, 1, 1, 0],
             [Qt.LeftEdge | Qt.TopEdge, 0, 0, 0, 0], [Qt.RightEdge | Qt.TopEdge, 1, 0, 0, 0],
             [Qt.LeftEdge | Qt.BottomEdge, 0, 1, 0, 0], [Qt.RightEdge | Qt.BottomEdge, 1, 1, 0, 0]
@@ -175,8 +178,12 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "settings", "settings-view"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
+        if (App.devAction.startsWith("settings")) {
+            settingsWindow.width = 1440; settingsWindow.height = 900
+            settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
+        }
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }
         if (App.devAction === "picker") picker.open()

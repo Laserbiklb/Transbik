@@ -10,6 +10,7 @@ Rectangle {
     property string chapterName
     property string saveState: "saved"  // saved | dirty | saving
     property int step: 1
+    property string plainTitle          // не пусто — простая полоса другого окна: значок, название, кнопки окна
     signal settingsClicked()
     signal homeClicked()
     signal folderClicked()
@@ -20,7 +21,7 @@ Rectangle {
     // Перетаскивание окна за пустое место; двойной щелчок — развернуть. На Windows это делает сама система.
     MouseArea {
         anchors.fill: parent
-        enabled: !App.systemChrome
+        enabled: App.ownFrame && !App.systemChrome
         onPressed: bar.window.startSystemMove()
         onDoubleClicked: bar.maximized ? bar.window.showNormal() : bar.window.showMaximized()
     }
@@ -38,7 +39,7 @@ Rectangle {
             Rectangle { x: 5.3; y: 5; width: 10; height: 2.75; radius: 0.5; color: "white" }
             Rectangle { x: 8.93; y: 5; width: 2.75; height: 10.65; radius: 0.5; color: "white" }
         }
-        TText { visible: !bar.chapter; anchors.verticalCenter: parent.verticalCenter; text: "Transbik 2"; w: 700 }
+        TText { visible: !bar.chapter; anchors.verticalCenter: parent.verticalCenter; text: bar.plainTitle.length > 0 ? bar.plainTitle : "Transbik 2"; w: 700 }
         IconButton { id: homeBtn; visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; icon: Icons.home; iconSize: 17; tip: "Недавние главы"; onClicked: bar.homeClicked() }
         // Имя главы: щелчок открывает в Проводнике папку, где лежит комикс
         Rectangle {
@@ -136,8 +137,9 @@ Rectangle {
             Rectangle { width: 26; height: 30; color: Theme.raised; topRightRadius: 8; bottomRightRadius: 8
                 Icon { anchors.centerIn: parent; path: Icons.down; size: 13 } }
         }
-        IconButton { id: settingsBtn; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }
+        IconButton { id: settingsBtn; visible: bar.plainTitle.length === 0; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }
         Row {
+            visible: App.ownFrame   // с обычной рамкой Windows эти кнопки рисует она
             WinButton { id: minBtn; icon: Icons.minus; label: "Свернуть"; onClicked: bar.window.showMinimized() }
             WinButton {
                 id: maxBtn
@@ -145,13 +147,13 @@ Rectangle {
                 label: bar.maximized ? "Свернуть в окно" : "Развернуть"
                 // На Windows кнопку ведёт система (меню раскладок Windows 11), программа только рисует её состояние.
                 system: App.systemChrome
-                systemHot: App.maxHovered
-                systemDown: App.maxPressed
+                systemHot: App.maxHovered && App.maxWindow === bar.window
+                systemDown: App.maxPressed && App.maxWindow === bar.window
                 onClicked: bar.maximized ? bar.window.showNormal() : bar.window.showMaximized()
             }
             WinButton { id: closeBtn; icon: Icons.close; label: "Закрыть"; danger: true; onClicked: bar.window.close() }
         }
     }
 
-    Component.onCompleted: App.setTitleBarItems(bar, maxBtn, [settingsBtn, minBtn, closeBtn, homeBtn, nameBtn, steps])
+    Component.onCompleted: App.setTitleBarItems(bar.window, bar, maxBtn, [settingsBtn, minBtn, closeBtn, homeBtn, nameBtn, steps])
 }

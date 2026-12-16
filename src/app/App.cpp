@@ -13,19 +13,42 @@ App *App::create(QQmlEngine *, QJSEngine *) {
     return instance();
 }
 
-App::App(QObject *parent) : QObject(parent), m_chrome(new WindowChrome(this)) {
-    connect(m_chrome, &WindowChrome::maxHoveredChanged, this, [this](bool h) { m_maxHovered = h; emit maxStateChanged(); });
-    connect(m_chrome, &WindowChrome::maxPressedChanged, this, [this](bool p) { m_maxPressed = p; emit maxStateChanged(); });
+App::App(QObject *parent) : QObject(parent) {}
+
+void App::init(Settings *settings) {
+    m_settings = settings;
+    // «Рамка: своя / обычная Windows» читается один раз при запуске
+    m_ownFrame = settings->value(QStringLiteral("window/frame"), QStringLiteral("own")).toString() != QLatin1String("system");
+    connect(settings, &Settings::changed, this, &App::settingChanged);
 }
 
-void App::init(Settings *settings) { m_settings = settings; }
-void App::attachWindow(QQuickWindow *window) { m_chrome->attach(window); }
+// У каждого окна со своей полосой заголовка — свой помощник (главное окно, окно настроек)
+WindowChrome *App::chromeFor(QQuickWindow *window) {
+    if (WindowChrome *c = m_chromes.value(window))
+        return c;
+    auto *c = new WindowChrome(this);
+    m_chromes.insert(window, c);
+    connect(window, &QObject::destroyed, this, [this, window, c] { m_chromes.remove(window); c->deleteLater(); });
+    connect(c, &WindowChrome::maxHoveredChanged, this, [this, window](bool h) {
+        if (h || m_maxWindow == window) { m_maxWindow = window; m_maxHovered = h; emit maxStateChanged(); }
+    });
+    connect(c, &WindowChrome::maxPressedChanged, this, [this, window](bool p) {
+        if (p || m_maxWindow == window) { m_maxWindow = window; m_maxPressed = p; emit maxStateChanged(); }
+    });
+    c->attach(window);
+    return c;
+}
+
+void App::attachWindow(QQuickWindow *window) {
+    if (m_ownFrame)
+        chromeFor(window);
+}
 
 QString App::version() const { return QStringLiteral(TRANSBIK_VERSION); }
 
 bool App::systemChrome() const {
 #ifdef Q_OS_WIN
-    return true;
+    return m_ownFrame;
 #else
     return false;
 #endif
@@ -34,12 +57,14 @@ bool App::systemChrome() const {
 QVariant App::setting(const QString &key, const QVariant &fallback) const { return m_settings->value(key, fallback); }
 void App::setSetting(const QString &key, const QVariant &value) { m_settings->setValue(key, value); }
 
-void App::setTitleBarItems(QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons) {
+void App::setTitleBarItems(QQuickWindow *window, QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons) {
+    if (!m_ownFrame || !window)
+        return;
     QList<QQuickItem *> list;
     for (const QVariant &v : buttons)
         if (auto *it = qobject_cast<QQuickItem *>(v.value<QObject *>()))
             list << it;
-    m_chrome->setItems(bar, maxButton, list);
+    chromeFor(window)->setItems(bar, maxButton, list);
 }
 
 void App::windowReady() {

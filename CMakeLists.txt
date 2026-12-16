@@ -62,11 +62,18 @@ qt_add_qml_module(Transbik2
         qml/controls/PillButton.qml
         qml/controls/StepsBar.qml
         qml/controls/TWindowDialog.qml
+        qml/controls/Segmented.qml
+        qml/controls/SettingsCard.qml
+        qml/controls/SettingsRow.qml
+        qml/controls/Note.qml
         qml/screens/StartScreen.qml
         qml/screens/ChapterCard.qml
         qml/screens/FolderPicker.qml
         qml/screens/ChapterScreen.qml
         qml/screens/RelinkDialog.qml
+        qml/screens/SettingsWindow.qml
+        qml/screens/SetSave.qml
+        qml/screens/SetView.qml
     RESOURCES
         assets/fonts/Inter-Regular.ttf
         assets/fonts/Inter-Medium.ttf

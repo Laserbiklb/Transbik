@@ -1,0 +1,132 @@
+import QtQuick
+import QtQuick.Window
+import Transbik
+
+// Окно настроек. Всё сохраняется сразу, кнопки «Сохранить» нет.
+// Разделы, чьих функций в программе ещё нет, видны, но погашены.
+Window {
+    id: win
+    title: "Настройки"
+    flags: App.ownFrame ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
+    width: 1200; height: 760
+    minimumWidth: 960; minimumHeight: 600
+    color: Theme.bg
+
+    property string section: "save"
+    readonly property var groups: [
+        { name: "ГЛАВА", items: [
+            { id: "save", text: "Сохранение", icon: Icons.check, words: "автосохранение сохранять минут ctrl+s шагов отмены история снимки вылет закрытие" },
+            { id: "", text: "Чистка и вставка", icon: Icons.eraser },
+            { id: "", text: "Перевод", icon: Icons.bubble },
+            { id: "", text: "Улучшение картинок", icon: Icons.wand },
+            { id: "", text: "Готовые файлы", icon: Icons.folder },
+            { id: "", text: "Водяной знак", icon: Icons.stamp }] },
+        { name: "ПРОГРАММА", items: [
+            { id: "view", text: "Вид и окно", icon: Icons.eye, words: "рамка окно windows заголовок масштаб язык тема" },
+            { id: "", text: "Мастерская", icon: Icons.brush },
+            { id: "", text: "Клавиши", icon: Icons.keys },
+            { id: "", text: "Уведомления", icon: Icons.msg }] },
+        { name: "НЕЙРОСЕТИ И ДИСК", items: [
+            { id: "", text: "ComfyUI и Qwen", icon: Icons.gpu },
+            { id: "", text: "Модели и ускорение", icon: Icons.layers },
+            { id: "", text: "Место на диске", icon: Icons.folderTab }] }
+    ]
+    function matches(item) {
+        const q = search.text.trim().toLowerCase()
+        return q.length === 0 || item.text.toLowerCase().indexOf(q) >= 0 || (item.words || "").indexOf(q) >= 0
+    }
+    function openSection(id) { section = id; show(); raise(); requestActivate() }
+    Shortcut { sequences: ["Esc"]; onActivated: win.close() }
+
+    TitleBar { id: titleBar; window: win; width: parent.width; plainTitle: "Настройки" }
+
+    component NavItem: Item {
+        id: nav
+        property var item
+        readonly property bool on: item.id !== "" && item.id === win.section
+        readonly property bool can: item.id !== ""
+        width: 240; height: 32
+        opacity: can ? 1 : 0.45
+        activeFocusOnTab: can
+        Keys.onReturnPressed: if (can) win.section = item.id
+        Accessible.role: Accessible.PageTab
+        Accessible.name: item.text
+        Rectangle { anchors.fill: parent; color: nav.can && (na.containsMouse || nav.activeFocus) && !nav.on ? "#262626" : "transparent" }
+        Rectangle { width: 3; height: parent.height; color: Theme.acc; visible: nav.on }
+        Icon { x: 16; anchors.verticalCenter: parent.verticalCenter; path: nav.item.icon; size: 15; color: nav.on ? Theme.acc : Theme.faint }
+        TText { x: 41; anchors.verticalCenter: parent.verticalCenter; text: nav.item.text; w: nav.on ? 700 : 500; color: nav.on ? Theme.text : Theme.dim }
+        MouseArea { id: na; anchors.fill: parent; hoverEnabled: true; onClicked: if (nav.can) win.section = nav.item.id }
+        TToolTip { visible: na.containsMouse && !nav.can; text: "Появится вместе с этой частью программы" }
+    }
+
+    Rectangle {
+        id: navCol
+        anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+        width: 240
+        color: Theme.panel
+        TField {
+            id: search
+            x: 12; y: 12; width: 216
+            leftPadding: 33
+            placeholderText: "Найти настройку"
+            Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; path: Icons.search; size: 15; color: Theme.faint }
+        }
+        // Настройки открытой главы — появятся вместе с окном новой главы
+        Rectangle {
+            id: chapterBox
+            x: 12; y: 58; width: 216; height: 68
+            radius: 10
+            color: Theme.raised
+            opacity: 0.45
+            visible: search.text.trim().length === 0
+            TText { x: 12; y: 10; text: "ОТКРЫТАЯ ГЛАВА"; size: 11; w: 600; font.letterSpacing: 0.66; color: Theme.faint }
+            TText { x: 12; y: 26; width: parent.width - 24; elide: Text.ElideRight; text: Chapter.isOpen ? Chapter.name : "Глава не открыта"; w: 600 }
+            TText { x: 12; y: 44; text: "формат, язык, звуки, улучшение"; size: 12; color: Theme.faint }
+        }
+        Column {
+            y: chapterBox.visible ? 129 : 48
+            spacing: 2
+            Repeater {
+                model: win.groups
+                Column {
+                    id: grp
+                    required property var modelData
+                    readonly property var shown: modelData.items.filter(win.matches)
+                    visible: shown.length > 0
+                    spacing: 2
+                    TText { leftPadding: 16; topPadding: 14; bottomPadding: 6; text: grp.modelData.name; size: 11; w: 600; font.letterSpacing: 0.66; color: Theme.faint }
+                    Repeater { model: grp.shown; NavItem { required property var modelData; item: modelData } }
+                }
+            }
+            TText {
+                visible: search.text.trim().length > 0 && win.groups.every(g => g.items.filter(win.matches).length === 0)
+                leftPadding: 16; topPadding: 14; text: "Ничего не найдено"; color: Theme.faint
+            }
+        }
+        NavItem { anchors.bottom: parent.bottom; anchors.bottomMargin: 12; item: ({ id: "", text: "Помощь", icon: Icons.help }) }
+    }
+
+    Flickable {
+        anchors.left: navCol.right; anchors.right: parent.right
+        anchors.top: titleBar.bottom; anchors.bottom: parent.bottom
+        contentHeight: content.height + 56
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: content
+            x: 36; y: 28
+            width: parent.width - 72
+            spacing: 16
+            Column {
+                spacing: 6
+                TText { text: pageLoader.item ? pageLoader.item.title : ""; size: 22; w: 800 }
+                TText { text: pageLoader.item ? pageLoader.item.sub : ""; color: Theme.dim }
+            }
+            Loader {
+                id: pageLoader
+                width: parent.width
+                source: win.section === "view" ? "SetView.qml" : "SetSave.qml"
+            }
+        }
+    }
+}

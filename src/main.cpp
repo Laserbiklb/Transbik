@@ -104,7 +104,11 @@ int main(int argc, char *argv[]) {
 #ifdef TRANSBIK_DEV
     if (!devShot.isEmpty()) {
         QTimer::singleShot(devMs, window, [window, devShot] {
-            window->grabWindow().save(devShot);
+            QQuickWindow *target = window;
+            for (QWindow *w : QGuiApplication::topLevelWindows()) // открыто окно настроек — снимаем его
+                if (auto *q = qobject_cast<QQuickWindow *>(w); q && q != window && q->isVisible())
+                    target = q;
+            target->grabWindow().save(devShot);
             QCoreApplication::quit();
         });
     }

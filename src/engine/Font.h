@@ -1,5 +1,7 @@
 #pragma once
+#include <QColor>
 #include <QHash>
+#include <QImage>
 #include <QRect>
 #include <QString>
 #include <memory>
@@ -17,6 +19,11 @@ public:
     double length(const QString &text) const;
     // Рамка текста от базовой линии — как font.getbbox(text, anchor="ls"): слева, сверху, справа, снизу
     QRect bbox(const QString &text) const;
+    // Маска букв (серая картинка: насколько закрашена каждая точка) и её место относительно точки привязки —
+    // как font.getmask2 в Pillow. stroke — толщина обводки (буквы «раздуваются» наружу), anchor — привязка
+    // ("ls" — слева на базовой линии, "ms" — по центру, "rs" — справа), startX/startY — дробная часть места.
+    struct TextMask { QImage image; int offsetX = 0, offsetY = 0; };
+    TextMask mask(const QString &text, double stroke = 0, const QString &anchor = QStringLiteral("ls"), double startX = 0, double startY = 0) const;
     bool hasGlyph(char32_t ch) const;
     // Нарисуется ли знак этим шрифтом — как has_glyph у старого кода (пробел считается нарисованным)
     bool draws(char32_t ch) const;
@@ -29,6 +36,10 @@ private:
     int m_size = 0;
     mutable QHash<QString, double> m_lengths; // одни и те же куски меряются тысячи раз
 };
+
+// Нарисовать текст на картинке RGBA (без умножения на прозрачность) — как ImageDraw.text в Pillow:
+// stroke > 0 — буквы вместе с обводкой одним цветом (проход обводки)
+void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &font, QColor ink, const QString &anchor, int stroke = 0);
 
 // Шрифты по пути и размеру (как lru_cache у старого кода)
 std::shared_ptr<FontFace> fontAt(const QString &path, int size);

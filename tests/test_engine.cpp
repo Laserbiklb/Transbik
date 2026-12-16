@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QImageWriter>
 #include <QMutex>
 #include <QPainter>
@@ -392,6 +393,51 @@ GoldenResult runTextGolden(const QString &file, const QString &fontDir, const QS
         ++res.checked;
         if (p.text != c["out"].toString() || p.missing != missing)
             note(QString("%1 %2: «%3» → «%4», у старого «%5»").arg(c["font"].toString(), c["upper"].toBool() ? "заглавными" : "как есть", c["text"].toString(), p.text, c["out"].toString()));
+    }
+    return res;
+}
+// Эталон рисования строки (tools/old_draw_gen.py): картинка должна совпасть с Pillow точка в точку
+GoldenResult runDrawGolden(const QString &file, const QString &fontDir, const QString &ownDir, const QString &dumpDir = {}) {
+    GoldenResult res;
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) {
+        res.bad = 1;
+        res.notes << "нет файла " + file;
+        return res;
+    }
+    const QJsonArray cases = QJsonDocument::fromJson(f.readAll()).array();
+    for (int i = 0; i < cases.size(); ++i) {
+        const QJsonObject c = cases[i].toObject();
+        const QString path = (c["own"].toBool() ? ownDir : fontDir) + "/" + c["font"].toString();
+        if (!QFile::exists(path)) {
+            ++res.skipped;
+            continue;
+        }
+        const auto font = fontAt(path, c["size"].toInt());
+        QImage layer(c["w"].toInt(), c["h"].toInt(), QImage::Format_RGBA8888);
+        layer.fill(Qt::transparent);
+        const QPointF at(c["x"].toDouble(), c["y"].toDouble());
+        if (c["stroke"].toInt() > 0)
+            drawText(layer, at, c["text"].toString(), *font, QColor(c["stroke_fill"].toString()), c["anchor"].toString(), c["stroke"].toInt());
+        drawText(layer, at, c["text"].toString(), *font, QColor(c["fill"].toString()), c["anchor"].toString());
+        QCryptographicHash h(QCryptographicHash::Sha1);
+        for (int y = 0; y < layer.height(); ++y)
+            h.addData(QByteArrayView(reinterpret_cast<const char *>(layer.constScanLine(y)), layer.width() * 4));
+        ++res.checked;
+        if (h.result().toHex() != c["sha1"].toString().toLatin1()) {
+            ++res.bad;
+            qint64 ink = 0;
+            for (int y = 0; y < layer.height(); ++y)
+                for (int x = 0; x < layer.width(); ++x)
+                    ink += layer.constScanLine(y)[x * 4 + 3];
+            if (res.notes.size() < 8)
+                res.notes << QString("случай %1: %2 %3 «%4» привязка %5 обводка %6 — краски %7, у Pillow %8").arg(i).arg(c["font"].toString()).arg(c["size"].toInt())
+                                 .arg(c["text"].toString(), c["anchor"].toString()).arg(c["stroke"].toInt()).arg(ink).arg(qint64(c["ink"].toDouble()));
+            if (!dumpDir.isEmpty()) {
+                QDir().mkpath(dumpDir);
+                layer.save(QString("%1/%2.png").arg(dumpDir).arg(i));
+            }
+        }
     }
     return res;
 }
@@ -1458,6 +1504,21 @@ private slots:
                 continue;
             const GoldenResult l = runTextGolden(dir + "/text.json", fonts, own);
             qInfo().noquote() << QString("Подготовка текста и пометки (%1): сверено %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.bad).arg(l.skipped);
+            QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
+        }
+    }
+    void drawTextLikePillow() {
+        const QString own = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts");
+        const GoldenResult r = runDrawGolden(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/draw.json"), own, own, qEnvironmentVariable("TRANSBIK_DRAW_DUMP"));
+        qInfo().noquote() << QString("Рисование строки (Inter): сверено картинок %1, не совпало %2, пропущено %3").arg(r.checked).arg(r.bad).arg(r.skipped);
+        QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        QVERIFY(r.checked > 100 && r.skipped == 0);
+        const QString dirs = qEnvironmentVariable("TRANSBIK_GOLDEN_LOCAL"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        for (const QString &dir : dirs.split(';', Qt::SkipEmptyParts)) {
+            if (fonts.isEmpty() || !QFile::exists(dir + "/draw.json"))
+                continue;
+            const GoldenResult l = runDrawGolden(dir + "/draw.json", fonts, own, qEnvironmentVariable("TRANSBIK_DRAW_DUMP"));
+            qInfo().noquote() << QString("Рисование строки (%1): сверено картинок %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.bad).arg(l.skipped);
             QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
         }
     }

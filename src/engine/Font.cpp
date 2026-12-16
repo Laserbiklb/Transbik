@@ -5,6 +5,9 @@
 #include FT_FREETYPE_H
 #include FT_GLYPH_H
 #include FT_SIZES_H
+#include FT_STROKER_H
+#include FT_BITMAP_H
+#include <cmath>
 
 namespace {
 // Округление 26.6 → точки, как макрос PIXEL в Pillow
@@ -143,6 +146,160 @@ QRect FontFace::bbox(const QString &text) const {
     }
     // от базовой линии: верх — минус yMax, низ — минус yMin
     return QRect(QPoint(int(xMin), int(-yMax)), QPoint(int(xMax) - 1, int(-yMin) - 1));
+}
+
+FontFace::TextMask FontFace::mask(const QString &text, double stroke, const QString &anchorIn, double startX, double startY) const {
+    QMutexLocker lock(&g_ft);
+    TextMask out;
+    FT_Face face = d->face;
+    const QList<Glyph> glyphs = layoutBasic(face, d->kerning, text);
+    FT_Int32 loadFlags = stroke != 0 ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
+    // --- рамка текста и точка привязки (bounding_box_and_anchors) ---
+    long position = 0, xMin = 0, xMax = 0, yMin = 0, yMax = 0;
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(position);
+        position += g.advance;
+        xMax = qMax(xMax, pixel(position));
+        if (FT_Load_Glyph(face, g.index, loadFlags))
+            return out;
+        FT_Glyph glyph;
+        if (FT_Get_Glyph(face->glyph, &glyph))
+            return out;
+        FT_BBox box;
+        FT_Glyph_Get_CBox(glyph, FT_GLYPH_BBOX_PIXELS, &box);
+        xMax = qMax(xMax, long(box.xMax + px));
+        xMin = qMin(xMin, long(box.xMin + px));
+        yMax = qMax(yMax, long(box.yMax));
+        yMin = qMin(yMin, long(box.yMin));
+        FT_Done_Glyph(glyph);
+    }
+    const QString anchor = anchorIn.size() == 2 ? anchorIn : QStringLiteral("la");
+    long xAnchor = 0, yAnchor = 0;
+    if (!glyphs.isEmpty()) {
+        const char ax = anchor[0].toLatin1(), ay = anchor[1].toLatin1();
+        xAnchor = ax == 'm' ? pixel(position / 2) : ax == 'r' ? pixel(position) : 0;
+        const long asc = face->size->metrics.ascender, desc = face->size->metrics.descender;
+        yAnchor = ay == 'a' ? pixel(asc) : ay == 't' ? yMax : ay == 'm' ? pixel((asc + desc) / 2) : ay == 'b' ? yMin : ay == 'd' ? pixel(desc) : 0;
+    }
+    qint64 width = xMax - xMin, height = yMax - yMin;
+    double xOffset = double(-xAnchor + xMin), yOffset = double(yAnchor - yMax);
+    width += qint64(std::ceil(stroke * 2 + startX));
+    height += qint64(std::ceil(stroke * 2 + startY));
+    out.offsetX = int(std::round(xOffset - stroke));
+    out.offsetY = int(std::round(yOffset - stroke));
+    out.image = QImage(int(qMax<qint64>(0, width)), int(qMax<qint64>(0, height)), QImage::Format_Grayscale8);
+    if (glyphs.isEmpty() || width <= 0 || height <= 0)
+        return out;
+    out.image.fill(0);
+    FT_Stroker stroker = nullptr;
+    if (stroke != 0) {
+        if (FT_Stroker_New(library(), &stroker))
+            return out;
+        FT_Stroker_Set(stroker, FT_Fixed(std::round(stroke * 64)), FT_STROKER_LINECAP_ROUND, FT_STROKER_LINEJOIN_ROUND, 0);
+    }
+    // --- где на самом деле лежат точки букв: левый край и верх ---
+    long x = 0, bxMin = 0, byMax = 0;
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(x);
+        if (FT_Load_Glyph(face, g.index, loadFlags | FT_LOAD_RENDER)) {
+            if (stroker)
+                FT_Stroker_Done(stroker);
+            return out;
+        }
+        byMax = qMax(byMax, long(face->glyph->bitmap_top));
+        bxMin = qMin(bxMin, long(face->glyph->bitmap_left + px));
+        x += g.advance;
+    }
+    x = long(std::round((double(-bxMin) + stroke + startX) * 64));
+    const long y = long(std::round((double(-byMax) + (-stroke) - startY) * 64));
+    if (!stroker)
+        loadFlags |= FT_LOAD_RENDER;
+    const int W = out.image.width(), H = out.image.height();
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(x), py = pixel(y);
+        if (FT_Load_Glyph(face, g.index, loadFlags))
+            break;
+        FT_Glyph glyph = nullptr;
+        FT_Bitmap bitmap;
+        long xx, yy;
+        if (stroker) {
+            if (FT_Get_Glyph(face->glyph, &glyph))
+                break;
+            FT_Vector origin{0, 0};
+            if (FT_Glyph_StrokeBorder(&glyph, stroker, 0, 1) || FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, &origin, 1)) {
+                FT_Done_Glyph(glyph);
+                break;
+            }
+            const FT_BitmapGlyph bg = FT_BitmapGlyph(glyph);
+            bitmap = bg->bitmap;
+            xx = px + bg->left;
+            yy = -(py + bg->top);
+        } else {
+            bitmap = face->glyph->bitmap;
+            xx = px + face->glyph->bitmap_left;
+            yy = -(py + face->glyph->bitmap_top);
+        }
+        if (bitmap.buffer && bitmap.pixel_mode == FT_PIXEL_MODE_GRAY) {
+            long x0 = 0, x1 = long(bitmap.width);
+            if (xx < 0)
+                x0 = -xx;
+            if (xx + x1 > W)
+                x1 = W - xx;
+            const unsigned char *source = bitmap.buffer;
+            for (unsigned int by = 0; by < bitmap.rows; ++by, ++yy, source += bitmap.pitch) {
+                if (yy < 0 || yy >= H)
+                    continue;
+                uchar *target = out.image.scanLine(int(yy)) + xx;
+                for (long k = x0; k < x1; ++k) {
+                    const unsigned int a = source[k];
+                    if (a > 0) {
+                        // буквы и обводки соседних букв накладываются друг на друга как полупрозрачные
+                        unsigned int tmp = target[k] * (255 - a) + 128;
+                        const unsigned int v = a + (((tmp >> 8) + tmp) >> 8);
+                        target[k] = target[k] > 0 ? uchar(v < 256 ? v : 255) : uchar(a);
+                    }
+                }
+            }
+        }
+        if (glyph)
+            FT_Done_Glyph(glyph);
+        x += g.advance;
+    }
+    if (stroker)
+        FT_Stroker_Done(stroker);
+    return out;
+}
+
+void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke) {
+    Q_ASSERT(img.format() == QImage::Format_RGBA8888);
+    double ix, iy;
+    const double fx = std::modf(at.x(), &ix), fy = std::modf(at.y(), &iy);
+    const FontFace::TextMask m = font.mask(text, stroke, anchor, fx, fy);
+    if (m.image.isNull() || m.image.width() == 0 || m.image.height() == 0)
+        return;
+    const int dx = int(ix) + m.offsetX, dy = int(iy) + m.offsetY;
+    const uchar ink[4] = {uchar(inkColor.red()), uchar(inkColor.green()), uchar(inkColor.blue()), uchar(inkColor.alpha())};
+    for (int y = 0; y < m.image.height(); ++y) {
+        const int ty = y + dy;
+        if (ty < 0 || ty >= img.height())
+            continue;
+        const uchar *mask = m.image.constScanLine(y);
+        uchar *row = img.scanLine(ty);
+        for (int x = 0; x < m.image.width(); ++x) {
+            const int tx = x + dx;
+            if (tx < 0 || tx >= img.width())
+                continue;
+            uchar *out = row + tx * 4;
+            for (int i = 0; i < 4; ++i) {
+                unsigned int cm = mask[x];
+                // на пустом месте цвет берётся целиком, а прозрачность — по маске (как fill_mask_L в Pillow)
+                if (i != 3 && cm != 0)
+                    cm = 255 - (255 - cm) * (1 - (255 - out[3]) / 255);
+                const unsigned int tmp = out[i] * (255 - cm) + ink[i] * cm + 128;
+                out[i] = uchar(((tmp >> 8) + tmp) >> 8);
+            }
+        }
+    }
 }
 
 std::shared_ptr<FontFace> fontAt(const QString &path, int size) {

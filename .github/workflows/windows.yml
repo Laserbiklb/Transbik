@@ -32,11 +32,11 @@ jobs:
           path: C:\vcpkg\installed
           key: vcpkg-x64-windows-static-md-libjpeg-turbo-libwebp-freetype-1
 
-      - name: Собрать библиотеки (libjpeg-turbo, libwebp, FreeType)
+      - name: Собрать библиотеки сжатия (libjpeg-turbo, libwebp)
         if: steps.libcache.outputs.cache-hit != 'true'
         shell: cmd
         run: |
-          C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md freetype[core]:x64-windows-static-md || exit /b 1
+          C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md || exit /b 1
 
       - name: Собрать и проверить
         shell: cmd

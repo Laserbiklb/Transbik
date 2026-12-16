@@ -44,6 +44,6 @@ for k in range(1, 19):
     if not os.path.exists(p): page(p, k)
 for h, items in (("home", recent), ("home-empty", [])):
     os.makedirs(os.path.join(root, h, "data"), exist_ok=True)
-    json.dump(items, open(os.path.join(root, h, "data", "recent.json"), "w"), ensure_ascii=False)
-    json.dump({"picker/folder": chapters}, open(os.path.join(root, h, "data", "settings.json"), "w"), ensure_ascii=False)
+    json.dump(items, open(os.path.join(root, h, "data", "recent.json"), "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"picker/folder": chapters}, open(os.path.join(root, h, "data", "settings.json"), "w", encoding="utf-8"), ensure_ascii=False)
 print(root)

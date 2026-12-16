@@ -8,7 +8,7 @@ def run(action, shot="x", ms=1600):
     bad = [l for l in out.splitlines() if "[warn]" in l or "[error]" in l]
     assert not bad, bad
     return out
-def recent(): return json.load(open(f"{home}/data/recent.json"))
+def recent(): return json.load(open(f"{home}/data/recent.json", encoding="utf-8"))
 def entries():
     r = recent(); return r["items"] if isinstance(r, dict) else r
 def meta(pid): return dict(sqlite3.connect(f"{home}/data/Проекты/{pid}/project.sqlite").execute("select key,value from meta"))
@@ -32,10 +32,10 @@ ex = entries()[0]; assert ex["path"] == new and ex["id"] != pid, "неполно
 def forget(i):
     shutil.rmtree(f"{home}/data/Проекты/{i}")
     r = recent(); items = r["items"] if isinstance(r, dict) else r; items[:] = [x for x in items if x["id"] != i]
-    json.dump(r, open(f"{home}/data/recent.json", "w"), ensure_ascii=False)
+    json.dump(r, open(f"{home}/data/recent.json", "w", encoding="utf-8"), ensure_ascii=False)
 def unlist(i):
     r = recent(); items = r["items"] if isinstance(r, dict) else r; items[:] = [x for x in items if x["id"] != i]
-    json.dump(r, open(f"{home}/data/recent.json", "w"), ensure_ascii=False)
+    json.dump(r, open(f"{home}/data/recent.json", "w", encoding="utf-8"), ensure_ascii=False)
 forget(ex["id"]); os.rename(f"{T}/спрятана.png", f"{new}/{names[5]}")
 # 2б. Все страницы на месте и один лишний файл
 shutil.copy(glob.glob(f"{T}/Комиксы/Глава 11*/*")[0], f"{new}/zz лишняя.png")

@@ -44,9 +44,13 @@ QImage addNoise(const QImage &image, const Noise &noise);
 struct Sharpen {
     double amount = 100;     // «Эффект», проценты (1…500)
     double radius = 1.0;     // «Радиус», точки (0,1…64)
-    double reduceNoise = 10; // «Уменьшить шум», проценты (0…100): мелкая рябь не усиливается
+    double reduceNoise = 0;  // «Уменьшить шум», проценты (0…100): мелкая рябь не усиливается; 0 — как в Photoshop
+    // Узкий ореол — наша резкость, похожая на новую «Умную резкость» Photoshop (решение Дмитрия 16 декабря 2026).
+    // Классическая — «Контурная резкость» Photoshop точка в точку; в программе не показывается, нужна для сверки.
+    enum class Mode { Narrow, Classic };
+    Mode mode = Mode::Narrow;
 };
-// «Умная резкость» (удаление размытия по Гауссу). Размер картинки не меняется.
+// Резкость. Размер картинки не меняется.
 QImage smartSharpen(const QImage &image, const Sharpen &sharpen);
 
 // Применить фильтр только к выделенному: там, где выделение белое, — точки из filtered, где чёрное — из original.

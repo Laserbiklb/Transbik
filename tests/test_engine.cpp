@@ -4046,6 +4046,15 @@ private slots:
             QCOMPARE(out.pixelColor(5, 10).red(), 100);  // вдали от края — без изменений
             QCOMPARE(out.pixelColor(55, 10).red(), 160);
             QCOMPARE(out.pixelColor(0, 10).red(), 100);  // у края картинки каймы нет
+            QVERIFY(std::abs((100 - out.pixelColor(29, 10).red()) - (out.pixelColor(30, 10).red() - 160)) <= 1); // по обе стороны края одинаково
+            // узкий ореол (как у нас по умолчанию) уже классического: в трёх точках от края след слабее
+            QCOMPARE(sh.mode, Filters::Sharpen::Mode::Narrow);
+            Filters::Sharpen wide = sh;
+            wide.mode = Filters::Sharpen::Mode::Classic;
+            const QImage classic = Filters::smartSharpen(step, wide);
+            QVERIFY(out.pixelColor(33, 10).red() - 160 < classic.pixelColor(33, 10).red() - 160);
+            QVERIFY(100 - out.pixelColor(26, 10).red() < 100 - classic.pixelColor(26, 10).red());
+            QCOMPARE(Filters::Sharpen().reduceNoise, 0.0); // по умолчанию шум не уменьшается, как в Photoshop
             sh.amount = 300;
             QVERIFY(Filters::smartSharpen(step, sh).pixelColor(30, 10).red() > out.pixelColor(30, 10).red()); // сильнее эффект — сильнее край
             sh.amount = 0;
@@ -4194,6 +4203,7 @@ private slots:
             setup.amount = sh.amount;
             setup.radius = sh.radius;
             setup.reduceNoise = 0;
+            setup.mode = Filters::Sharpen::Mode::Classic;
             int worst = 0;
             for (const auto &[name, source] : {std::pair<QString, QImage>{"line", line}, {"steps", steps}, {"opaque", opaque}}) {
                 const QImage ps = QImage(dir + QString("usm_%1_%2_%3.png").arg(name).arg(sh.amount).arg(tag(sh.radius))).convertToFormat(QImage::Format_RGBA8888);
@@ -4205,6 +4215,35 @@ private slots:
             QVERIFY2(worst <= 1 + sh.amount / 100, qPrintable(report.last())); // чем сильнее эффект, тем заметнее округления Photoshop
         }
         qInfo().noquote() << "резкость против «Контурной резкости» Photoshop —" << report.join("; ");
+        // --- наша резкость с узким ореолом против новой «Умной резкости» Photoshop: точного совпадения нет,
+        // проверяется, что в среднем она к ней ближе классической ---
+        report.clear();
+        double narrowSum = 0, classicSum = 0, narrowWorst = 0;
+        for (const Sharp &sh : {Sharp{100, 1}, Sharp{200, 1}, Sharp{500, 1}, Sharp{50, 1}, Sharp{100, 0.5}, Sharp{100, 2}, Sharp{100, 4}, Sharp{200, 3}, Sharp{100, 8}}) {
+            Filters::Sharpen setup;
+            setup.amount = sh.amount;
+            setup.radius = sh.radius;
+            double narrow = 0, classic = 0;
+            for (const auto &[name, source] : {std::pair<QString, QImage>{"steps", steps}, {"opaque", opaque}}) {
+                const QImage ps = QImage(dir + QString("new_%1_%2_%3.png").arg(name).arg(sh.amount).arg(tag(sh.radius))).convertToFormat(QImage::Format_RGBA8888);
+                QVERIFY2(!ps.isNull(), qPrintable(name));
+                double mean;
+                setup.mode = Filters::Sharpen::Mode::Narrow;
+                differ(Filters::smartSharpen(source, setup), ps, mean);
+                narrow += mean / 2;
+                setup.mode = Filters::Sharpen::Mode::Classic;
+                differ(Filters::smartSharpen(source, setup), ps, mean);
+                classic += mean / 2;
+            }
+            narrowSum += narrow / 9;
+            classicSum += classic / 9;
+            narrowWorst = std::max(narrowWorst, narrow);
+            report << QString("%1% радиус %2: %3 (классическая %4)").arg(sh.amount).arg(sh.radius).arg(narrow, 0, 'f', 2).arg(classic, 0, 'f', 2);
+        }
+        qInfo().noquote() << "резкость с узким ореолом против новой «Умной резкости» Photoshop, среднее отличие из 255 —" << report.join("; ")
+                          << QString("; в целом %1 против %2").arg(narrowSum, 0, 'f', 2).arg(classicSum, 0, 'f', 2);
+        QVERIFY(narrowSum < 1.0 && narrowSum < classicSum * 0.6);
+        QVERIFY(narrowWorst < 2.6);
         // --- шум: рисунок случайный, сверяются разброс и доля точек, ушедших в чёрное и белое (замеры Photoshop на сером 128) ---
         struct NoiseSample { double amount; bool gaussian; double dev, black, white; };
         const QImage gray = solid(300, 300, QColor(128, 128, 128));
@@ -4280,6 +4319,13 @@ private slots:
         sh.amount = 200;
         sh.radius = 1.5;
         save(Filters::smartSharpen(soft, sh));
+        { // наша резкость на пробной картинке из сверки с Photoshop — для показа рядом с его образцами
+            const QImage probe(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_filters/opaque.png"));
+            Filters::Sharpen ours;
+            ours.amount = 200;
+            ours.radius = 3;
+            Filters::smartSharpen(probe, ours).save(outDir + "/sharp_narrow.png");
+        }
         QImage sel(150, 170, QImage::Format_Grayscale8);
         sel.fill(255);
         save(Filters::inSelection(pic, Filters::gaussianBlur(pic, 5.0, Filters::Edge::Repeat).image, sel, QPoint(150, 0)));

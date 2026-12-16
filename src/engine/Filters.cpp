@@ -248,7 +248,7 @@ Planes cropped(const Planes &p, int left, int top, int right, int bottom) {
 // Размытая копия. src — картинка без запаса. С той стороны, где края повторяются, результат не растёт;
 // с остальных — больше на outPad. Считается на листе с запасом пошире: то, что при размытии уходит за край
 // и возвращается обратно, не теряется.
-Planes blurred(const Planes &src, double sigma, Sides repeat, int outPad, bool exact) {
+Planes blurred(const Planes &src, double sigma, Sides repeat, int outPad, bool exact, bool plainBell = false) {
     const bool fir = exact || sigma < kExactBelow;
     int n = 0;
     float frac = 0;
@@ -285,7 +285,8 @@ Planes blurred(const Planes &src, double sigma, Sides repeat, int outPad, bool e
                 std::copy(row + size_t(src.w - 1) * 4, row + size_t(src.w) * 4, d + size_t(x) * 4);
     }
     if (fir) {
-        const std::vector<float> k = blurKernel(sigma);
+        // plainBell — честный колокол на любом радиусе, без наборов весов Photoshop для малых радиусов
+        const std::vector<float> k = plainBell ? gaussKernel(sigma) : blurKernel(sigma);
         convolve(p, k, true, repeat.left, repeat.right);
         convolve(p, k, false, repeat.top, repeat.bottom);
     } else {
@@ -381,15 +382,21 @@ QImage addNoise(const QImage &image, const Noise &noise) {
 QImage smartSharpen(const QImage &image, const Sharpen &sharpen) {
     if (image.isNull())
         return image;
-    const double amount = std::clamp(sharpen.amount, 0.0, 500.0) / 100.0, radius = std::clamp(sharpen.radius, 0.1, 64.0);
+    const bool classic = sharpen.mode == Sharpen::Mode::Classic;
+    // Узкий ореол: размытая копия уже (0,75 радиуса), эффект чуть слабее (0,9) — так на тех же числах получается
+    // ближе всего к новой «Умной резкости» Photoshop (подобрано по 18 образцам 16 декабря 2026: среднее отличие
+    // 0,8 из 255 против 1,6 у классической). Сама она подстраивается под картинку, точно её не повторить.
+    const double amount = std::clamp(sharpen.amount, 0.0, 500.0) / 100.0 * (classic ? 1.0 : 0.9);
+    const double radius = std::clamp(sharpen.radius, 0.1, 64.0) * (classic ? 1.0 : 0.75);
     const QImage src = image.convertToFormat(QImage::Format_RGBA8888);
     if (amount <= 0)
         return src;
     // Резкость = картинка + (картинка − её размытая копия) × эффект. Края картинки при размытии повторяются,
-    // чтобы у края не появлялась тёмная или светлая кайма. Это в точности «Контурная резкость» Photoshop и его же
-    // «Умная резкость» в старом режиме (замер 16 декабря 2026: они совпадают точка в точку, наш счёт — до 1–2 из 255).
+    // чтобы у края не появлялась тёмная или светлая кайма. Классическая — в точности «Контурная резкость» Photoshop
+    // и его же «Умная резкость» в старом режиме (замер 16 декабря 2026: они совпадают точка в точку, наш счёт —
+    // до 1–2 из 255); для неё размытие берётся с весами Photoshop, для узкого ореола — честный колокол.
     const Planes sharp = toPlanes(src, 0);
-    const Planes soft = blurred(sharp, sigmaOf(radius), Sides{true, true, true, true}, 0, false);
+    const Planes soft = blurred(sharp, sigmaOf(radius), Sides{true, true, true, true}, 0, false, !classic);
     // «Уменьшить шум»: отличия от размытой копии меньше порога — это рябь, а не край: их не усиливаем (плавно)
     const float limit = float(std::clamp(sharpen.reduceNoise, 0.0, 100.0) / 100.0 * 0.08);
     Planes out = sharp;

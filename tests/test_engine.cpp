@@ -3,8 +3,13 @@
 #include "engine/PageDoc.h"
 #include "engine/Export.h"
 #include "engine/Release.h"
+#include "engine/Psd.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QBuffer>
 #include <QImageWriter>
+#include <QMutex>
 #include <QPainter>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
@@ -79,6 +84,92 @@ JpgInfo jpgInfo(const QByteArray &d) {
         i += 2 + len;
     }
     return info;
+}
+// Пробная стопка слоёв для PSD: все режимы наложения, обтравка, маски, скрытый слой, группы
+std::vector<Layer> psdStack(QSize page) {
+    auto pattern = [](int w, int h, int k, int alpha) {
+        QImage img(w, h, QImage::Format_RGBA8888);
+        for (int y = 0; y < h; ++y) {
+            uchar *p = img.scanLine(y);
+            for (int x = 0; x < w; ++x, p += 4) {
+                p[0] = uchar((x * 3 + k * 60) % 256);
+                p[1] = uchar((y * 2 + x / 5 * k) % 256);
+                p[2] = uchar(((x + y) * 2 + k * 90) % 256);
+                p[3] = uchar(alpha);
+            }
+        }
+        return img;
+    };
+    std::vector<Layer> stack;
+    Layer base = raster("base", pattern(page.width(), page.height(), 1, 255));
+    base.name = QStringLiteral("Чистая страница");
+    stack.push_back(base);
+    for (int m = 0; m < 27; ++m) {
+        Layer l = raster(QStringLiteral("mode-%1").arg(m), pattern(60, 50, m + 2, m % 3 == 0 ? 170 : 255), QPoint(10 + (m % 9) * 66, 10 + (m / 9) * 56));
+        l.name = Blend::name(Blend::Mode(m));
+        l.blend = Blend::Mode(m);
+        l.opacity = m % 4 == 1 ? 0.6f : 1.0f;
+        stack.push_back(l);
+    }
+    Layer clipBase = raster("clip-base", pattern(120, 80, 5, 255), QPoint(20, 190));
+    clipBase.name = QStringLiteral("Основа обтравки");
+    stack.push_back(clipBase);
+    Layer clipped = raster("clipped", pattern(page.width(), page.height(), 6, 200));
+    clipped.name = QStringLiteral("Обтравка");
+    clipped.clip = true;
+    clipped.blend = Blend::Mode::Multiply;
+    stack.push_back(clipped);
+    Layer masked = raster("masked", pattern(200, 100, 7, 255), QPoint(160, 180));
+    masked.name = QStringLiteral("С маской");
+    masked.mask = QImage(100, 60, QImage::Format_Grayscale8);
+    for (int y = 0; y < 60; ++y)
+        for (int x = 0; x < 100; ++x)
+            masked.mask.scanLine(y)[x] = uchar((x * 2 + y) % 256);
+    masked.maskPos = QPoint(200, 200);
+    masked.maskOutside = 0;
+    stack.push_back(masked);
+    Layer soft = raster("soft", pattern(150, 90, 8, 255), QPoint(380, 185));
+    soft.name = QStringLiteral("Маска с серым снаружи");
+    soft.mask = masked.mask;
+    soft.maskPos = QPoint(400, 200);
+    soft.maskOutside = 90;
+    stack.push_back(soft);
+    Layer hidden = raster("hidden", pattern(page.width(), 40, 9, 255), QPoint(0, 120));
+    hidden.name = QStringLiteral("Спрятанная картинка");
+    hidden.visible = false;
+    stack.push_back(hidden);
+    Layer outside = raster("outside", pattern(120, 120, 10, 220), QPoint(page.width() - 60, page.height() - 50));
+    outside.name = QStringLiteral("Выходит за край");
+    outside.blend = Blend::Mode::Screen;
+    stack.push_back(outside);
+    Layer through;
+    through.kind = Layer::Kind::Group;
+    through.id = "g-pass";
+    through.name = QStringLiteral("Группа сквозная");
+    through.passThrough = true;
+    Layer g1 = raster("g1", pattern(90, 60, 11, 255), QPoint(30, 290));
+    g1.name = "g1";
+    g1.blend = Blend::Mode::Overlay;
+    Layer g2 = raster("g2", pattern(90, 60, 12, 160), QPoint(70, 310));
+    g2.name = "g2";
+    g2.blend = Blend::Mode::Difference;
+    through.children = {g1, g2};
+    stack.push_back(through);
+    Layer solidGroup;
+    solidGroup.kind = Layer::Kind::Group;
+    solidGroup.id = "g-norm";
+    solidGroup.name = QStringLiteral("Группа обычная");
+    solidGroup.passThrough = false;
+    solidGroup.blend = Blend::Mode::Multiply;
+    solidGroup.opacity = 0.7f;
+    Layer g3 = raster("g3", pattern(110, 70, 13, 255), QPoint(240, 290));
+    g3.name = "g3";
+    Layer g4 = raster("g4", pattern(110, 70, 14, 200), QPoint(290, 310));
+    g4.name = "g4";
+    g4.blend = Blend::Mode::Screen;
+    solidGroup.children = {g3, g4};
+    stack.push_back(solidGroup);
+    return stack;
 }
 QImage decoded(const QByteArray &d) {
     QImage img;
@@ -920,6 +1011,149 @@ private slots:
         QVERIFY(p.setExported({}));
         QVERIFY(p.exported().isEmpty());
         QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
+    }
+    // ---- PSD ----
+    void psdWrite() {
+        const QSize page(620, 400);
+        const std::vector<Layer> stack = psdStack(page);
+        const QImage composite = Compositor::flatten(stack, page);
+        Export::Meta meta;
+        meta.dotsPerMeterX = meta.dotsPerMeterY = 11811;
+        QString err;
+        const QByteArray psd = Psd::write(stack, page, composite, meta, &err);
+        QVERIFY2(!psd.isEmpty(), qPrintable(err));
+        QCOMPARE(psd.left(4), QByteArray("8BPS"));
+        // размер страницы в заголовке
+        auto u32 = [&](int at) { return (quint32(uchar(psd[at])) << 24) | (quint32(uchar(psd[at + 1])) << 16) | (quint32(uchar(psd[at + 2])) << 8) | uchar(psd[at + 3]); };
+        QCOMPARE(u32(14), quint32(400));
+        QCOMPARE(u32(18), quint32(620));
+        // разделы сходятся по длине: заголовок 26, палитра, сведения, слои, дальше — готовая картинка
+        int at = 26;
+        at += 4 + int(u32(at));
+        at += 4 + int(u32(at));
+        const int layersLen = int(u32(at));
+        QVERIFY(layersLen > 0 && at + 4 + layersLen < psd.size());
+        at += 4 + layersLen;
+        QCOMPARE(int(uchar(psd[at])) * 256 + uchar(psd[at + 1]), 1); // готовая картинка сжата PackBits
+        // все режимы наложения названы в файле своими четырьмя буквами
+        for (int m = 0; m < 27; ++m)
+            QVERIFY2(psd.contains(QByteArray("8BIM") + Blend::psdKey(Blend::Mode(m))), Blend::psdKey(Blend::Mode(m)).constData());
+        QVERIFY(psd.contains("8BIMpass") && psd.contains("lsct") && psd.contains("luni"));
+        // ошибки
+        QVERIFY(Psd::write(stack, QSize(40000, 10), QImage(40000, 10, QImage::Format_RGB888), {}, &err).isEmpty());
+        QVERIFY(err.contains("30000"));
+        QVERIFY(Psd::write(stack, page, QImage(10, 10, QImage::Format_RGB888), {}, &err).isEmpty());
+        // Для сверки сторонней программой (tools/psd_check.py): PSD, готовая картинка и слои отдельными файлами
+        const QString dump = qEnvironmentVariable("TRANSBIK_PSD_DUMP");
+        if (!dump.isEmpty()) {
+            QDir().mkpath(dump);
+            QVERIFY(Export::writeFile(dump + "/test.psd", psd));
+            QVERIFY(composite.save(dump + "/composite.png"));
+            QJsonArray list;
+            std::function<void(const std::vector<Layer> &, QJsonArray &)> walk = [&](const std::vector<Layer> &ls, QJsonArray &into) {
+                for (const Layer &l : ls) {
+                    QJsonObject o{{"id", l.id}, {"name", l.name}, {"group", l.kind == Layer::Kind::Group}, {"visible", l.visible},
+                                  {"opacity", int(std::lround(l.opacity * 255))}, {"blend", QString::fromLatin1(Blend::psdKey(l.blend))},
+                                  {"clip", l.clip}, {"pass", l.passThrough}, {"x", l.pos.x()}, {"y", l.pos.y()},
+                                  {"w", l.image.width()}, {"h", l.image.height()}, {"mask", !l.mask.isNull()},
+                                  {"maskX", l.maskPos.x()}, {"maskY", l.maskPos.y()}, {"maskOutside", l.maskOutside}};
+                    if (!l.image.isNull())
+                        l.image.save(dump + "/" + l.id + ".png");
+                    if (!l.mask.isNull())
+                        l.mask.save(dump + "/" + l.id + ".mask.png");
+                    QJsonArray kids;
+                    walk(l.children, kids);
+                    o["children"] = kids;
+                    into.append(o);
+                }
+            };
+            walk(stack, list);
+            QVERIFY(Export::writeFile(dump + "/layers.json", QJsonDocument(list).toJson()));
+        }
+    }
+
+    void psdSpeed() {
+        const QSize page(1200, 1800);
+        std::vector<Layer> stack;
+        const QImage pageImg = comicPage().convertToFormat(QImage::Format_RGBA8888);
+        for (int i = 0; i < 10; ++i) {
+            Layer l = raster(QString::number(i), i == 0 ? pageImg : pageImg.copy(100 * i, 100, 400, 300), i == 0 ? QPoint() : QPoint(60 * i, 150 * i));
+            l.name = QString("Слой %1").arg(i);
+            stack.push_back(l);
+        }
+        const QImage composite = Compositor::flatten(stack, page);
+        QElapsedTimer t;
+        t.start();
+        const QByteArray psd = Psd::write(stack, page, composite);
+        qInfo().noquote() << QString("Запись PSD 1200×1800, 10 слоёв: %1 мс, %2 КБ").arg(t.elapsed()).arg(psd.size() / 1024);
+        QVERIFY(!psd.isEmpty());
+    }
+    void releasePsd() {
+        QTemporaryDir tmp;
+        const QString dir = tmp.path();
+        auto files = [&] { return QDir(dir).entryList(QDir::Files, QDir::Name); };
+        const QSize size(80, 60);
+        auto render = [&](const QString &, Export::Meta *) {
+            QImage img(size, QImage::Format_RGB888);
+            img.fill(Qt::gray);
+            return img;
+        };
+        QStringList psdAsked;
+        QMutex m;
+        auto renderPsd = [&](const QString &pid, QString *why) {
+            QMutexLocker lock(&m);
+            psdAsked << pid;
+            if (pid == "bad") {
+                *why = "проба сбоя";
+                return QByteArray();
+            }
+            std::vector<Layer> stack{raster("l", solid(80, 60, Qt::red))};
+            return Psd::write(stack, size, Compositor::flatten(stack, size));
+        };
+        QList<Release::Record> rec;
+        auto run = [&](const QList<Release::Page> &pages, bool psd, const QString &psdStamp = {}) {
+            const Release::Plan p = Release::plan(pages, {Export::Options()}, rec, files(), psd, psdStamp);
+            const Release::Outcome o = Release::apply(dir, p, rec, render, 2, {}, renderPsd);
+            rec = o.records;
+            return std::make_pair(p, o);
+        };
+        // PSD только у страниц со слоями: у второй (без текста) — только картинка
+        QList<Release::Page> pages{{"a", "1", true}, {"b", "1", false}, {"c", "1", true}};
+        auto [p1, o1] = run(pages, true);
+        QVERIFY(o1.ok());
+        QCOMPARE(files(), QStringList({"1.png", "1.psd", "2.png", "3.png", "3.psd"}));
+        QCOMPARE(p1.pagesToWrite, 3);
+        QVERIFY(QFile(dir + "/1.psd").size() > 100);
+        QVERIFY(run(pages, true).first.empty());
+        // у страницы пропал текст — её старый PSD удаляется, картинка остаётся
+        pages[2].layered = false;
+        auto [p2, o2] = run(pages, true);
+        QCOMPARE(p2.deletes, QStringList({"3.psd"}));
+        QVERIFY(p2.writes.isEmpty());
+        QCOMPARE(files(), QStringList({"1.png", "1.psd", "2.png", "3.png"}));
+        // сменилась настройка PSD — PSD пишутся заново, PNG нет
+        psdAsked.clear();
+        auto [p3, o3] = run(pages, true, "оригинал скрытым слоем");
+        QCOMPARE(p3.writes.size(), 1);
+        QVERIFY(p3.writes[0].psd);
+        QCOMPARE(psdAsked, QStringList({"a"}));
+        // страницы поменялись местами — PSD переименовываются вместе с картинками
+        pages.swapItemsAt(0, 1); // b, a, c
+        auto [p4, o4] = run(pages, true, "оригинал скрытым слоем");
+        QVERIFY(p4.writes.isEmpty());
+        QVERIFY(o4.ok());
+        QCOMPARE(files(), QStringList({"1.png", "2.png", "2.psd", "3.png"}));
+        // PSD не собрался — ошибка названа, картинка той же страницы записана
+        pages << Release::Page{"bad", "1", true};
+        auto [p5, o5] = run(pages, true, "оригинал скрытым слоем");
+        QCOMPARE(o5.errors.size(), 1);
+        QVERIFY(o5.errors[0].contains("проба сбоя"));
+        QVERIFY(files().contains("4.png") && !files().contains("4.psd"));
+        // выключили PSD — свои PSD удаляются
+        pages.removeLast();
+        auto [p6, o6] = run(pages, false);
+        QVERIFY(o6.ok());
+        QCOMPARE(files(), QStringList({"1.png", "2.png", "3.png"}));
     }
 };
 

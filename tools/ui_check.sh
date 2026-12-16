@@ -37,6 +37,10 @@ for scale in 1.25 1.5 1.75; do
     echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
   done
 done
+# PSD: файл со слоями читает сторонняя программа (psd-tools) — слои, режимы, маски, группы, точки, готовая картинка
+rm -rf "$T/psd"
+TRANSBIK_PSD_DUMP="$T/psd" QT_QPA_PLATFORM=offscreen "$D/../build/test_engine" psdWrite >/dev/null 2>&1 || { echo "СБОЙ: автотест PSD"; fail=1; }
+python3 "$D/psd_check.py" "$T/psd" | tail -1 | grep -q "psd-ok" || { echo "СБОЙ: PSD не прошёл сверку читалкой"; python3 "$D/psd_check.py" "$T/psd" | tail -5; fail=1; }
 # Окна запоминают размер и место: окно настроек после 1440×900 открывается таким же
 "$D/shot.sh" "$T/shot_keep.png" settings-keep "$T/home" 1500 >/dev/null
 python3 - "$T" <<'PY' || fail=1

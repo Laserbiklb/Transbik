@@ -26,7 +26,8 @@ QString stampFor(const QString &pageStamp, const Export::Options &o) {
 
 QString fileName(int number, Export::Format format) { return QStringLiteral("%1.%2").arg(number).arg(Export::extension(format)); }
 
-Plan plan(const QList<Page> &pages, const QList<Export::Options> &formats, const QList<Record> &records, const QStringList &filesOnDisk) {
+Plan plan(const QList<Page> &pages, const QList<Export::Options> &formats, const QList<Record> &records, const QStringList &filesOnDisk,
+          bool psd, const QString &psdStamp) {
     Plan p;
     QSet<QString> disk;
     for (const QString &f : filesOnDisk)
@@ -48,9 +49,41 @@ Plan plan(const QList<Page> &pages, const QList<Export::Options> &formats, const
                     p.renames << Rename{pages[i].pid, ext, it->file, target};
                 continue;
             }
-            p.writes << Write{pages[i].pid, i + 1, o, target, stamp};
+            p.writes << Write{pages[i].pid, i + 1, o, false, target, stamp};
             pagesWritten << pages[i].pid;
             // старый файл этой страницы под другим номером больше не нужен
+            if (it != known.constEnd() && it->file != target && disk.contains(low(it->file)))
+                p.deletes << it->file;
+        }
+    }
+    // PSD: только у страниц со слоями
+    if (psd) {
+        for (int i = 0; i < pages.size(); ++i) {
+            if (!pages[i].layered)
+                continue;
+            const QString ext = QStringLiteral("psd"), target = QStringLiteral("%1.psd").arg(i + 1);
+            QCryptographicHash h(QCryptographicHash::Sha1);
+            h.addData(pages[i].stamp.toUtf8());
+            h.addData(QByteArray("|psd|") + psdStamp.toUtf8());
+            const QString stamp = QString::fromLatin1(h.result().toHex());
+            const QString key = keyOf(pages[i].pid, ext);
+            wantedKeys << key;
+            targets << low(target);
+            const auto it = known.constFind(key);
+            const bool fresh = it != known.constEnd() && it->stamp == stamp && disk.contains(low(it->file));
+            if (fresh) {
+                if (it->file != target)
+                    p.renames << Rename{pages[i].pid, ext, it->file, target};
+                continue;
+            }
+            Write w;
+            w.pid = pages[i].pid;
+            w.number = i + 1;
+            w.psd = true;
+            w.file = target;
+            w.stamp = stamp;
+            p.writes << w;
+            pagesWritten << pages[i].pid;
             if (it != known.constEnd() && it->file != target && disk.contains(low(it->file)))
                 p.deletes << it->file;
         }
@@ -69,7 +102,8 @@ Plan plan(const QList<Page> &pages, const QList<Export::Options> &formats, const
     return p;
 }
 
-Outcome apply(const QString &dirPath, const Plan &plan, const QList<Record> &records, const Render &render, int threads, const Progress &progress) {
+Outcome apply(const QString &dirPath, const Plan &plan, const QList<Record> &records, const Render &render, int threads, const Progress &progress,
+              const RenderPsd &renderPsd) {
     Outcome out;
     QDir dir(dirPath);
     if (!plan.empty() && !dir.exists() && !QDir().mkpath(dirPath)) {
@@ -137,14 +171,30 @@ Outcome apply(const QString &dirPath, const Plan &plan, const QList<Record> &rec
     pool.setMaxThreadCount(threads > 0 ? threads : qMax(1, QThread::idealThreadCount()));
     QtConcurrent::blockingMap(&pool, pageOrder, [&](const QString &pid) {
         Export::Meta meta;
-        const QImage page = render(pid, &meta);
+        bool needPicture = false;
+        for (const Write &w : std::as_const(byPage[pid]))
+            needPicture = needPicture || !w.psd;
+        const QImage page = needPicture ? render(pid, &meta) : QImage();
         for (const Write &w : std::as_const(byPage[pid])) {
             FileResult fr;
             fr.pid = pid;
             fr.file = w.file;
             fr.number = w.number;
             fr.format = w.options.format;
-            if (page.isNull()) {
+            fr.psd = w.psd;
+            const QString ext = w.psd ? QStringLiteral("psd") : Export::extension(w.options.format);
+            if (w.psd) {
+                QString why;
+                const QByteArray data = renderPsd ? renderPsd(pid, &why) : QByteArray();
+                if (data.isEmpty()) {
+                    fr.error = QStringLiteral("Страница %1: PSD не записан (%2)").arg(w.number).arg(why.isEmpty() ? QStringLiteral("не удалось собрать") : why);
+                } else if (Export::writeFile(dir.filePath(w.file), data, &why)) {
+                    fr.ok = true;
+                    fr.bytes = data.size();
+                } else {
+                    fr.error = QStringLiteral("Страница %1: не удалось записать «%2» (%3)").arg(w.number).arg(w.file, why);
+                }
+            } else if (page.isNull()) {
                 fr.error = QStringLiteral("Страница %1: не удалось собрать картинку").arg(w.number);
             } else {
                 const Export::Result r = Export::encode(page, w.options, meta);
@@ -166,10 +216,10 @@ Outcome apply(const QString &dirPath, const Plan &plan, const QList<Record> &rec
             QMutexLocker lock(&mutex);
             results << fr;
             if (fr.ok) {
-                const QString key = keyOf(pid, Export::extension(w.options.format));
+                const QString key = keyOf(pid, ext);
                 if (!state.contains(key))
                     order << key;
-                state[key] = Record{pid, Export::extension(w.options.format), w.file, w.stamp};
+                state[key] = Record{pid, ext, w.file, w.stamp};
                 claimed.insert(low(w.file), key);
             }
             ++done;
@@ -178,7 +228,7 @@ Outcome apply(const QString &dirPath, const Plan &plan, const QList<Record> &rec
         }
     });
     std::sort(results.begin(), results.end(), [](const FileResult &a, const FileResult &b) {
-        return a.number != b.number ? a.number < b.number : int(a.format) < int(b.format);
+        return a.number != b.number ? a.number < b.number : a.psd != b.psd ? !a.psd : int(a.format) < int(b.format);
     });
     for (const FileResult &fr : std::as_const(results)) {
         if (fr.ok)

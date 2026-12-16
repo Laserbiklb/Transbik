@@ -51,6 +51,12 @@ jobs:
           cmake --build build || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           ctest --test-dir build --output-on-failure || (build\test_engine.exe -o "%RUNNER_TEMP%\te.txt,txt" & type "%RUNNER_TEMP%\te.txt" & build\test_core.exe -o "%RUNNER_TEMP%\tc.txt,txt" & type "%RUNNER_TEMP%\tc.txt" & exit /b 1)
+          rem ---- PSD: сверка сторонней читалкой (psd-tools) ----
+          python -m pip install --quiet psd-tools numpy pillow || exit /b 1
+          set "TRANSBIK_PSD_DUMP=%RUNNER_TEMP%\psd"
+          build\test_engine.exe psdWrite || exit /b 1
+          set TRANSBIK_PSD_DUMP=
+          python tools\psd_check.py "%RUNNER_TEMP%\psd" || exit /b 1
           set QT_QPA_PLATFORM=
           mkdir "%RUNNER_TEMP%\tbhome"
           start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbhome" --dev-action winstates

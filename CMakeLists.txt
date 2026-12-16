@@ -112,6 +112,7 @@ qt_add_library(tbengine STATIC
     src/engine/GpuCompositor.h src/engine/GpuCompositor.cpp
     src/engine/Export.h src/engine/Export.cpp
     src/engine/Release.h src/engine/Release.cpp
+    src/engine/Psd.h src/engine/Psd.cpp
 )
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)

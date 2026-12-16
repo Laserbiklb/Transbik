@@ -52,6 +52,7 @@ QImage onCanvas(const Effects::Piece &p, QSize size) {
     }
     return out;
 }
+const int kAdjustTolerance = 1; // насколько корректирующие слои могут отличаться от Photoshop, из 255
 QColor at(const QImage &img, int x, int y) { return img.pixelColor(x, y); }
 bool near(QColor a, int r, int g, int b, int al, int tol = 1) {
     return qAbs(a.red() - r) <= tol && qAbs(a.green() - g) <= tol && qAbs(a.blue() - b) <= tol && qAbs(a.alpha() - al) <= tol;
@@ -3729,7 +3730,7 @@ private slots:
             p.balance[1] = {60, 0, 0};
             const QColor mid = run(p, 128, 128, 128);
             QVERIFY(mid.red() > mid.green() + 20 && mid.green() == mid.blue());
-            QVERIFY(std::abs((std::max({mid.red(), mid.green(), mid.blue()}) + std::min({mid.red(), mid.green(), mid.blue()})) / 2 - 128) <= 1); // светлота сохранена
+            QCOMPARE(mid, QColor(146, 109, 109)); // как в Photoshop: красный поднят, зелёный и синий опущены поровну
             QCOMPARE(run(p, 0, 0, 0), QColor(0, 0, 0));
             QCOMPARE(run(p, 255, 255, 255), QColor(255, 255, 255));
             p.preserveLuminosity = false;
@@ -3755,6 +3756,233 @@ private slots:
             p.contrast = -50;
             QVERIFY(run(p, 64, 64, 64).red() > 70 && run(p, 192, 192, 192).red() < 185);
         }
+    }
+
+    // ---- Корректирующие слои против Photoshop: образцы сняты в Photoshop 2020 (tools/photoshop_adj_check.jsx) ----
+    // Картинка none.png — все цвета сеткой 33×33×33; остальные — она же после одной коррекции в Photoshop.
+    void adjustLikePhotoshop() {
+        using P = Adjust::Params;
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_adjust/");
+        const QImage src = QImage(dir + "none.png").convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY(!src.isNull());
+        struct Sample { QString name; P p; int tolerance; };
+        QList<Sample> samples;
+        auto add = [&](const QString &name, int tolerance, const std::function<void(P &)> &set) {
+            P p;
+            set(p);
+            samples.append({name, p, tolerance});
+        };
+        auto lv = [](P &p, int ch, int inB, int inW, double g, int outB, int outW) {
+            p.type = P::Type::Levels;
+            p.levels[size_t(ch)] = {inB, inW, g, outB, outW};
+        };
+        auto hs = [](P &p, double h, double s, double l, bool colorize) {
+            p.type = P::Type::HueSaturation;
+            p.hue = h;
+            p.saturation = s;
+            p.lightness = l;
+            p.colorize = colorize;
+        };
+        auto cb = [](P &p, std::array<double, 3> sh, std::array<double, 3> md, std::array<double, 3> hl, bool keep) {
+            p.type = P::Type::ColorBalance;
+            p.balance = {sh, md, hl};
+            p.preserveLuminosity = keep;
+        };
+        auto bw = [](P &p, double r, double y, double g, double c, double b, double m) {
+            p.type = P::Type::BlackWhite;
+            p.bwReds = r;
+            p.bwYellows = y;
+            p.bwGreens = g;
+            p.bwCyans = c;
+            p.bwBlues = b;
+            p.bwMagentas = m;
+        };
+        auto bc = [](P &p, double b, double c) {
+            p.type = P::Type::BrightnessContrast;
+            p.brightness = b;
+            p.contrast = c;
+        };
+        const int T = kAdjustTolerance;
+        add("inv", 0, [](P &p) { p.type = P::Type::Invert; });
+        add("lv1", T, [&](P &p) { lv(p, 0, 30, 200, 1.2, 0, 255); });
+        add("lv2", T, [&](P &p) { lv(p, 0, 0, 255, 1.0, 20, 220); });
+        add("lv3", T, [&](P &p) { lv(p, 0, 0, 255, 1.0, 0, 128); lv(p, 1, 0, 128, 1.0, 0, 255); });
+        add("lv4", T, [&](P &p) { lv(p, 0, 0, 255, 2.0, 0, 255); });
+        add("lv5", T, [&](P &p) { lv(p, 0, 0, 255, 0.5, 0, 255); });
+        add("cv1", T, [](P &p) { p.type = P::Type::Curves; p.curves[0] = {QPointF(0, 0), QPointF(70, 40), QPointF(180, 215), QPointF(255, 255)}; });
+        add("cv2", T, [](P &p) { p.type = P::Type::Curves; p.curves[0] = {QPointF(0, 0), QPointF(128, 90), QPointF(255, 255)}; p.curves[3] = {QPointF(0, 0), QPointF(128, 200), QPointF(255, 255)}; });
+        add("cv3", T, [](P &p) { p.type = P::Type::Curves; p.curves[0] = {QPointF(40, 10), QPointF(200, 240)}; });
+        add("cv4", T, [](P &p) { p.type = P::Type::Curves; p.curves[0] = {QPointF(0, 0), QPointF(30, 250), QPointF(60, 250), QPointF(255, 255)}; });
+        add("hs1", T, [&](P &p) { hs(p, 60, 0, 0, false); });
+        add("hs2", T, [&](P &p) { hs(p, -120, 0, 0, false); });
+        add("hs3", 2, [&](P &p) { hs(p, 0, 50, 0, false); });
+        add("hs4", T, [&](P &p) { hs(p, 0, -50, 0, false); });
+        add("hs5", T, [&](P &p) { hs(p, 0, 0, 40, false); });
+        add("hs6", T, [&](P &p) { hs(p, 0, 0, -40, false); });
+        add("hs7", 4, [&](P &p) { hs(p, 30, 20, 10, false); });
+        add("hs8", T, [&](P &p) { hs(p, 240, 50, 0, true); });
+        add("hs9", 2, [&](P &p) { hs(p, 0, 100, 0, false); });
+        add("hs10", T, [&](P &p) { hs(p, 0, -100, 0, false); });
+        add("hs11", T, [&](P &p) { hs(p, 30, 25, 20, true); });
+        add("cb1", T, [&](P &p) { cb(p, {0, 0, 0}, {60, 0, 0}, {0, 0, 0}, true); });
+        add("cb2", T, [&](P &p) { cb(p, {-30, 0, 40}, {0, 0, 0}, {40, 0, -30}, true); });
+        add("cb3", T, [&](P &p) { cb(p, {0, 0, 0}, {60, 0, 0}, {0, 0, 0}, false); });
+        add("cb4", T, [&](P &p) { cb(p, {0, 0, 0}, {0, -50, 0}, {0, 0, 0}, true); });
+        add("cb5", T, [&](P &p) { cb(p, {100, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("cb6", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {100, 0, 0}, false); });
+        add("cb7", T, [&](P &p) { cb(p, {0, 0, 0}, {100, 0, 0}, {0, 0, 0}, false); });
+        add("bw1", T, [&](P &p) { bw(p, 40, 60, 40, 60, 20, 80); });
+        add("bw2", T, [&](P &p) { bw(p, 100, 60, 40, 60, 20, 80); });
+        add("bw3", T, [&](P &p) { bw(p, -50, 120, 10, 200, -100, 300); });
+        add("bc1", T, [&](P &p) { bc(p, 40, 0); });
+        add("bc2", T, [&](P &p) { bc(p, -60, 0); });
+        add("bc3", T, [&](P &p) { bc(p, 0, 50); });
+        add("bc4", T, [&](P &p) { bc(p, 0, -30); });
+        add("bc5", T, [&](P &p) { bc(p, 40, 50); });
+        add("bc6", T, [&](P &p) { bc(p, 150, 0); });
+        add("bc7", 2, [&](P &p) { bc(p, 0, 100); });
+        add("bc8", T, [&](P &p) { bc(p, -150, 0); });
+        add("bc9", T, [&](P &p) { bc(p, 0, -50); });
+        add("bc10", T, [&](P &p) { bc(p, 100, 0); });
+        add("g0", T, [&](P &p) { lv(p, 0, 0, 255, 1.5, 0, 255); });
+        add("g1", T, [&](P &p) { lv(p, 0, 0, 255, 3.0, 0, 255); });
+        add("g2", T, [&](P &p) { lv(p, 0, 0, 255, 5.0, 0, 255); });
+        add("g3", T, [&](P &p) { lv(p, 0, 0, 255, 9.99, 0, 255); });
+        add("g4", T, [&](P &p) { lv(p, 0, 0, 255, 0.25, 0, 255); });
+        add("g5", T, [&](P &p) { lv(p, 0, 0, 255, 0.1, 0, 255); });
+        add("g6", T, [&](P &p) { lv(p, 0, 0, 255, 1.1, 0, 255); });
+        add("g7", T, [&](P &p) { lv(p, 0, 0, 255, 2.5, 0, 255); });
+        add("g8", T, [&](P &p) { lv(p, 0, 50, 200, 2.0, 0, 255); });
+        add("g9", T, [&](P &p) { lv(p, 0, 50, 200, 3.0, 20, 220); });
+        add("csn100", T, [&](P &p) { cb(p, {-100, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("csn75", T, [&](P &p) { cb(p, {-75, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("csn50", T, [&](P &p) { cb(p, {-50, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("csn25", T, [&](P &p) { cb(p, {-25, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("cs25", T, [&](P &p) { cb(p, {25, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("cs50", T, [&](P &p) { cb(p, {50, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("cs75", T, [&](P &p) { cb(p, {75, 0, 0}, {0, 0, 0}, {0, 0, 0}, false); });
+        add("cmn100", T, [&](P &p) { cb(p, {0, 0, 0}, {-100, 0, 0}, {0, 0, 0}, false); });
+        add("cmn75", T, [&](P &p) { cb(p, {0, 0, 0}, {-75, 0, 0}, {0, 0, 0}, false); });
+        add("cmn50", T, [&](P &p) { cb(p, {0, 0, 0}, {-50, 0, 0}, {0, 0, 0}, false); });
+        add("cmn25", T, [&](P &p) { cb(p, {0, 0, 0}, {-25, 0, 0}, {0, 0, 0}, false); });
+        add("cm25", T, [&](P &p) { cb(p, {0, 0, 0}, {25, 0, 0}, {0, 0, 0}, false); });
+        add("cm50", T, [&](P &p) { cb(p, {0, 0, 0}, {50, 0, 0}, {0, 0, 0}, false); });
+        add("cm75", T, [&](P &p) { cb(p, {0, 0, 0}, {75, 0, 0}, {0, 0, 0}, false); });
+        add("chn100", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {-100, 0, 0}, false); });
+        add("chn75", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {-75, 0, 0}, false); });
+        add("chn50", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {-50, 0, 0}, false); });
+        add("chn25", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {-25, 0, 0}, false); });
+        add("ch25", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {25, 0, 0}, false); });
+        add("ch50", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {50, 0, 0}, false); });
+        add("ch75", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {75, 0, 0}, false); });
+        add("cx1", T, [&](P &p) { cb(p, {50, 0, 0}, {50, 0, 0}, {0, 0, 0}, false); });
+        add("cx2", 2, [&](P &p) { cb(p, {0, 0, 0}, {50, 0, 0}, {50, 0, 0}, false); });
+        add("cx3", T, [&](P &p) { cb(p, {-50, 0, 0}, {0, 0, 0}, {50, 0, 0}, false); });
+        add("cx4", T, [&](P &p) { cb(p, {40, 0, 0}, {-60, 0, 0}, {80, 0, 0}, false); });
+        add("cx5", T, [&](P &p) { cb(p, {0, 30, -70}, {20, -40, 60}, {-10, 50, 0}, false); });
+        add("cx6", T, [&](P &p) { cb(p, {0, 30, -70}, {20, -40, 60}, {-10, 50, 0}, true); });
+        add("cx7", T, [&](P &p) { cb(p, {100, 0, 0}, {0, 0, 0}, {0, 0, 0}, true); });
+        add("cx8", T, [&](P &p) { cb(p, {0, 0, 0}, {0, 0, 0}, {0, 0, 100}, true); });
+        add("bn100", T, [&](P &p) { bc(p, -100, 0); });
+        add("bn50", T, [&](P &p) { bc(p, -50, 0); });
+        add("bn25", T, [&](P &p) { bc(p, -25, 0); });
+        add("b25", T, [&](P &p) { bc(p, 25, 0); });
+        add("b50", T, [&](P &p) { bc(p, 50, 0); });
+        add("b75", T, [&](P &p) { bc(p, 75, 0); });
+        add("kn25", T, [&](P &p) { bc(p, 0, -25); });
+        add("k25", T, [&](P &p) { bc(p, 0, 25); });
+        add("k75", T, [&](P &p) { bc(p, 0, 75); });
+        add("bk0", T, [&](P &p) { bc(p, -50, 50); });
+        add("bk1", T, [&](P &p) { bc(p, 50, -50); });
+        add("bk2", 2, [&](P &p) { bc(p, 100, 100); });
+        add("bk3", T, [&](P &p) { bc(p, -100, -50); });
+        add("bk4", T, [&](P &p) { bc(p, 25, 25); });
+        add("h1", 3, [&](P &p) { hs(p, 30, 0, 10, false); });
+        add("h2", 3, [&](P &p) { hs(p, 0, 20, 10, false); });
+        add("h3", 3, [&](P &p) { hs(p, 30, 20, 0, false); });
+        add("h4", 2, [&](P &p) { hs(p, 0, -30, -20, false); });
+        add("h5", T, [&](P &p) { hs(p, 180, 0, 0, false); });
+        add("h6", 2, [&](P &p) { hs(p, 0, 20, 0, false); });
+        add("h7", 3, [&](P &p) { hs(p, -45, 60, -25, false); });
+        add("p5", T, [&](P &p) { bc(p, 5, 0); });
+        add("p10", T, [&](P &p) { bc(p, 10, 0); });
+        add("p15", T, [&](P &p) { bc(p, 15, 0); });
+        add("p20", T, [&](P &p) { bc(p, 20, 0); });
+        add("p30", T, [&](P &p) { bc(p, 30, 0); });
+        add("p60", T, [&](P &p) { bc(p, 60, 0); });
+        add("p90", T, [&](P &p) { bc(p, 90, 0); });
+        add("p110", T, [&](P &p) { bc(p, 110, 0); });
+        add("p120", T, [&](P &p) { bc(p, 120, 0); });
+        add("p125", T, [&](P &p) { bc(p, 125, 0); });
+        add("p135", T, [&](P &p) { bc(p, 135, 0); });
+        add("p140", T, [&](P &p) { bc(p, 140, 0); });
+        add("pn5", T, [&](P &p) { bc(p, -5, 0); });
+        add("pn10", T, [&](P &p) { bc(p, -10, 0); });
+        add("pn15", T, [&](P &p) { bc(p, -15, 0); });
+        add("pn20", T, [&](P &p) { bc(p, -20, 0); });
+        add("pn30", T, [&](P &p) { bc(p, -30, 0); });
+        add("pn40", T, [&](P &p) { bc(p, -40, 0); });
+        add("pn75", T, [&](P &p) { bc(p, -75, 0); });
+        add("pn90", T, [&](P &p) { bc(p, -90, 0); });
+        add("pn110", T, [&](P &p) { bc(p, -110, 0); });
+        add("pn125", T, [&](P &p) { bc(p, -125, 0); });
+        add("pn140", T, [&](P &p) { bc(p, -140, 0); });
+        add("q10", T, [&](P &p) { bc(p, 0, 10); });
+        add("qn10", T, [&](P &p) { bc(p, 0, -10); });
+        add("q90", 2, [&](P &p) { bc(p, 0, 90); });
+        add("qn40", T, [&](P &p) { bc(p, 0, -40); });
+        add("q5", T, [&](P &p) { bc(p, 0, 5); });
+        add("qn5", T, [&](P &p) { bc(p, 0, -5); });
+        add("pq0", T, [&](P &p) { bc(p, 20, -20); });
+        add("pq1", T, [&](P &p) { bc(p, -20, 20); });
+        add("pq2", T, [&](P &p) { bc(p, 75, 25); });
+        add("pq3", T, [&](P &p) { bc(p, -75, -25); });
+        add("pq4", 2, [&](P &p) { bc(p, 120, 80); });
+        add("pq5", 2, [&](P &p) { bc(p, 10, 100); });
+        QStringList report, bad;
+        const QString dump = qEnvironmentVariable("TB_ADJ_DUMP");
+        for (const Sample &sm : samples) {
+            const QImage want = QImage(dir + sm.name + ".png").convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY2(want.size() == src.size(), qPrintable(sm.name));
+            const Adjust::Applier ap(sm.p);
+            int worst = 0;
+            qint64 sum = 0, over1 = 0;
+            QColor worstIn, worstWant, worstGot;
+            QImage got(src.size(), QImage::Format_RGBA8888);
+            for (int y = 0; y < src.height(); ++y) {
+                const uchar *s = src.constScanLine(y), *w = want.constScanLine(y);
+                uchar *g = got.scanLine(y);
+                for (int x = 0; x < src.width(); ++x, s += 4, w += 4, g += 4) {
+                    const Blend::Rgb c = ap.apply({s[0] / 255.0f, s[1] / 255.0f, s[2] / 255.0f});
+                    const int out[3] = {int(std::lround(c.r * 255)), int(std::lround(c.g * 255)), int(std::lround(c.b * 255))};
+                    g[3] = 255;
+                    int dmax = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        g[k] = uchar(out[k]);
+                        const int d = std::abs(out[k] - int(w[k]));
+                        sum += d;
+                        dmax = std::max(dmax, d);
+                    }
+                    over1 += dmax > 1;
+                    if (dmax > worst) {
+                        worst = dmax;
+                        worstIn = QColor(s[0], s[1], s[2]);
+                        worstWant = QColor(w[0], w[1], w[2]);
+                        worstGot = QColor(out[0], out[1], out[2]);
+                    }
+                }
+            }
+            if (!dump.isEmpty())
+                got.save(dump + "/" + sm.name + ".png");
+            const double mean = double(sum) / (double(src.width()) * src.height() * 3);
+            const QString line = QString("%1: до %2, в среднем %3, точек с отличием больше 1 — %4%").arg(sm.name).arg(worst).arg(mean, 0, 'f', 2).arg(100.0 * double(over1) / (src.width() * src.height()), 0, 'f', 1);
+            report << line;
+            if (worst > sm.tolerance)
+                bad << QString("%1 (цвет %2 %3 %4: Photoshop %5 %6 %7, у нас %8 %9 %10)").arg(line).arg(worstIn.red()).arg(worstIn.green()).arg(worstIn.blue())
+                           .arg(worstWant.red()).arg(worstWant.green()).arg(worstWant.blue()).arg(worstGot.red()).arg(worstGot.green()).arg(worstGot.blue());
+        }
+        qInfo().noquote() << "Отличие от Photoshop 2020 (из 255):\n   " + report.join("\n   ");
+        QVERIFY2(bad.isEmpty(), qPrintable("\n" + bad.join("\n")));
     }
 
     // ---- Корректирующий слой в сборке страницы: всё, что ниже; маска; непрозрачность; обтравка; группа; наложение ----

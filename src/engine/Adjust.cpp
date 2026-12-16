@@ -1,6 +1,7 @@
 #include "Adjust.h"
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <vector>
 
 namespace Adjust {
@@ -17,16 +18,91 @@ inline float look(const std::array<float, 256> &t, float v) {
     return t[size_t(i)] + (t[size_t(i) + 1] - t[size_t(i)]) * f;
 }
 
-std::array<float, 256> levelsTable(const Params::LevelsChannel &l) {
+// «Середина» уровней, как её считает Photoshop (снято с Photoshop 2020): степенная кривая x^(1/g), но при g > 1
+// возле чёрного она заменена дугой параболы — та выходит из нуля с наклоном около 2^g и плавно, без излома, переходит
+// в степенную кривую. Так тёмные точки не «взлетают» в сотни раз. x и результат — 0…1.
+double psGamma(double x, double g) {
+    x = std::clamp(x, 0.0, 1.0);
+    const double p = 1.0 / g;
+    if (g <= 1.0 || x <= 0.0)
+        return std::pow(x, p);
+    const double slope = 1.01 * std::pow(2.0, g); // наклон в нуле; множитель 1,01 подобран по образцам
+    const double join = std::pow((2.0 - p) / slope, 1.0 / (1.0 - p)); // где дуга касается степенной кривой
+    if (x >= join)
+        return std::pow(x, p);
+    return slope * x + (p - 1.0) * std::pow(join, p - 2.0) * x * x;
+}
+
+// уровни одного канала: вход [inB, inW] растягивается на 0…1, середина, выход [outB, outW]; всё в единицах 0…255
+std::array<float, 256> levelsTable(double inB, double inW, double gamma, double outB, double outW) {
     std::array<float, 256> t{};
-    const double inB = std::clamp(l.inBlack, 0, 253), inW = std::clamp(l.inWhite, int(inB) + 2, 255);
-    const double g = std::clamp(l.gamma, 0.01, 9.99);
+    inB = std::clamp(inB, 0.0, 253.0);
+    inW = std::clamp(inW, inB + 2.0, 255.0);
+    const double g = std::clamp(gamma, 0.01, 9.99);
+    // Photoshop считает уровни в целых числах 0…255: растянутый вход округляется, середина берётся из таблицы
+    // на 256 значений (тоже целых), потом выход. Повторяем это — на образцах совпадает точка в точку.
     for (int v = 0; v < 256; ++v) {
-        double x = std::clamp((v - inB) / (inW - inB), 0.0, 1.0);
-        x = std::pow(x, 1.0 / g);
-        t[size_t(v)] = float(l.outBlack + x * (l.outWhite - l.outBlack));
+        const double stretched = std::floor(std::clamp((v - inB) / (inW - inB), 0.0, 1.0) * 255.0 + 0.5);
+        const double mid = g == 1.0 ? stretched : std::floor(psGamma(stretched / 255.0, g) * 255.0 + 0.5);
+        t[size_t(v)] = float(outB + mid / 255.0 * (outW - outB));
     }
     return t;
+}
+std::array<float, 256> levelsTable(const Params::LevelsChannel &l) {
+    return levelsTable(l.inBlack, l.inWhite, l.gamma, l.outBlack, l.outWhite);
+}
+
+// Яркость, как в Photoshop 2020 (снято с него на 30 значениях). Для 0 < b ≤ 100: прямая из нуля с наклоном
+// 1,875^(b/100) до середины выхода (127,5), дальше плавное «плечо» до белого — кубическая линия, наклон которой
+// у белого взят из таблицы замеров. Отрицательная яркость — зеркальная (обратная) кривая. За пределами ±100 —
+// два прохода: 100 и остаток.
+std::vector<double> brightnessUp(double b) { // 0 < b ≤ 100; значения на мелкой сетке 0…255 с шагом 1/16
+    static const double at[] = {0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 90, 100};
+    static const double endSlope[] = {1.0, 0.72, 0.56, 0.455, 0.38, 0.325, 0.285, 0.22, 0.18, 0.155, 0.12, 0.10, 0.10};
+    size_t i = 0;
+    while (i + 2 < std::size(at) && b > at[i + 1])
+        ++i;
+    // между замерами — плавно: обратная величина наклона меняется почти по прямой
+    const double f = (b - at[i]) / (at[i + 1] - at[i]);
+    const double s1 = 1.0 / (1.0 / endSlope[i] + (1.0 / endSlope[i + 1] - 1.0 / endSlope[i]) * f);
+    const double k = std::pow(1.875, b / 100.0), yk = 127.5, xk = yk / k, U = 255.0 - xk, D = 255.0 - yk;
+    const double c = (k + s1 - 2.0 * D / U) / (U * U), a = (3.0 * D / U - 2.0 * k - s1) / U;
+    std::vector<double> out(255 * 16 + 1);
+    for (size_t n = 0; n < out.size(); ++n) {
+        const double x = double(n) / 16.0, u = x - xk;
+        out[n] = x <= xk ? k * x : yk + k * u + a * u * u + c * u * u * u;
+    }
+    return out;
+}
+std::array<float, 256> brightnessTable(double b) {
+    std::array<float, 256> t{};
+    for (int v = 0; v < 256; ++v)
+        t[size_t(v)] = float(v);
+    if (b == 0)
+        return t;
+    const std::vector<double> up = brightnessUp(std::min(std::abs(b), 100.0));
+    if (b > 0) {
+        for (int v = 0; v < 256; ++v)
+            t[size_t(v)] = float(std::clamp(up[size_t(v) * 16], 0.0, 255.0));
+    } else {
+        // обратная функция: для каждого выхода ищем вход (кривая строго растёт)
+        size_t n = 0;
+        for (int v = 0; v < 256; ++v) {
+            while (n + 1 < up.size() && up[n + 1] < v)
+                ++n;
+            const double span = n + 1 < up.size() ? up[n + 1] - up[n] : 0.0;
+            const double fr = span > 1e-12 ? std::clamp((v - up[n]) / span, 0.0, 1.0) : 0.0;
+            t[size_t(v)] = float((double(n) + fr) / 16.0);
+        }
+    }
+    if (std::abs(b) <= 100.0)
+        return t;
+    // остаток сверх 100: для плюса — после первого прохода, для минуса — до него
+    const std::array<float, 256> rest = brightnessTable(b > 0 ? b - 100.0 : b + 100.0);
+    std::array<float, 256> out{};
+    for (int v = 0; v < 256; ++v)
+        out[size_t(v)] = b > 0 ? look(rest, t[size_t(v)] / 255.0f) : look(t, rest[size_t(v)] / 255.0f);
+    return out;
 }
 
 // цвет ↔ тон (0…1), насыщенность, светлота (как в Photoshop: светлота — среднее самого яркого и самого тёмного канала)
@@ -157,14 +233,41 @@ Applier::Applier(const Params &params) : m_p(params) {
         break;
     }
     case T::BrightnessContrast: {
-        // яркость двигает середину кривой, контраст изгибает её буквой S (края остаются на месте)
+        // сначала яркость, потом контраст. Контраст — гладкая линия буквой S через четверти: на каждые 100 единиц
+        // четверти расходятся на 25,4 уровня (снято с Photoshop 2020)
         const double b = std::clamp(m_p.brightness, -150.0, 150.0), c = std::clamp(m_p.contrast, -50.0, 100.0);
-        const double shift = 50.0 * b / 150.0;
-        const auto bright = b == 0 ? identity() : curveTable({QPointF(0, 0), QPointF(127.5 - shift, 127.5 + shift), QPointF(255, 255)});
-        const double bend = 30.0 * c / 100.0;
-        const auto contrast = c == 0 ? identity() : curveTable({QPointF(0, 0), QPointF(63.75, 63.75 - bend), QPointF(191.25, 191.25 + bend), QPointF(255, 255)});
+        const auto bright = brightnessTable(b);
+        const double bend = 0.254 * c;
+        const auto contrast = c == 0 ? identity() : curveTable({QPointF(0, 0), QPointF(64, 64 - bend), QPointF(191, 191 + bend), QPointF(255, 255)});
         for (size_t ch = 0; ch < 3; ++ch)
             m_lut[ch] = chain(bright, contrast);
+        m_table = true;
+        break;
+    }
+    case T::ColorBalance: {
+        // В Photoshop цветовой баланс — это уровни по каждому каналу (снято с Photoshop 2020 на 40 образцах):
+        // тени двигают чёрную точку, света — белую, средние тона — середину.
+        std::array<double, 3> sh = m_p.balance[0], md = m_p.balance[1], hl = m_p.balance[2];
+        for (auto *v : {&sh, &md, &hl})
+            for (double &x : *v)
+                x = std::clamp(x, -100.0, 100.0);
+        for (size_t ch = 0; ch < 3; ++ch) {
+            double black, white, gamma;
+            if (m_p.preserveLuminosity) {
+                // «Сохранять свечение»: считается не сам сдвиг канала, а его разница с остальными каналами
+                black = *std::max_element(sh.begin(), sh.end()) - sh[ch];
+                white = 255.0 - (hl[ch] - *std::min_element(hl.begin(), hl.end()));
+                const double mid = (*std::max_element(md.begin(), md.end()) + *std::min_element(md.begin(), md.end())) / 2.0;
+                gamma = std::pow(2.0, (md[ch] - mid) / 100.0);
+            } else {
+                black = std::max(0.0, -sh[ch]);
+                white = 255.0 - std::max(0.0, hl[ch]);
+                gamma = std::pow(2.0, sh[ch] / 200.0 + md[ch] / 100.0 + hl[ch] / 200.0);
+            }
+            const auto t = levelsTable(black, white, gamma, 0, 255);
+            for (int v = 0; v < 256; ++v)
+                m_lut[ch][size_t(v)] = t[size_t(v)] / 255.0f;
+        }
         m_table = true;
         break;
     }
@@ -180,7 +283,12 @@ Rgb Applier::apply(Rgb c) const {
     c = {clamp01(c.r), clamp01(c.g), clamp01(c.b)};
     switch (m_p.type) {
     case T::HueSaturation: {
+        // Порядок как в Photoshop (сверено с Photoshop 2020): сначала светлота, потом тон, потом насыщенность
         const float light = float(std::clamp(m_p.lightness, -100.0, 100.0) / 100.0);
+        if (light > 0)
+            c = {c.r + (1 - c.r) * light, c.g + (1 - c.g) * light, c.b + (1 - c.b) * light};
+        else if (light < 0)
+            c = {c.r * (1 + light), c.g * (1 + light), c.b * (1 + light)};
         if (m_p.colorize) {
             float h, s, l;
             toHsl(c, h, s, l);
@@ -209,32 +317,7 @@ Rgb Applier::apply(Rgb c) const {
                 }
             }
         }
-        if (light > 0)
-            c = {c.r + (1 - c.r) * light, c.g + (1 - c.g) * light, c.b + (1 - c.b) * light};
-        else if (light < 0)
-            c = {c.r * (1 + light), c.g * (1 + light), c.b * (1 + light)};
         return {clamp01(c.r), clamp01(c.g), clamp01(c.b)};
-    }
-    case T::ColorBalance: {
-        // сколько в точке «теней», «средних тонов» и «светов» — по её светлоте, с плавными переходами
-        float h0, s0, l0;
-        toHsl(c, h0, s0, l0);
-        const float a = 0.25f, bnd = 0.333f, scale = 0.7f;
-        const float shadows = clamp01((l0 - bnd) / -a + 0.5f) * scale;
-        const float mids = clamp01((l0 - bnd) / a + 0.5f) * clamp01((l0 + bnd - 1) / -a + 0.5f) * scale;
-        const float highs = clamp01((l0 + bnd - 1) / a + 0.5f) * scale;
-        float v[3] = {c.r, c.g, c.b};
-        for (size_t ch = 0; ch < 3; ++ch) {
-            v[ch] += float(m_p.balance[0][ch] / 100.0) * shadows + float(m_p.balance[1][ch] / 100.0) * mids + float(m_p.balance[2][ch] / 100.0) * highs;
-            v[ch] = clamp01(v[ch]);
-        }
-        Rgb out{v[0], v[1], v[2]};
-        if (m_p.preserveLuminosity) {
-            float h, s, l;
-            toHsl(out, h, s, l);
-            out = fromHsl(h, s, l0);
-        }
-        return {clamp01(out.r), clamp01(out.g), clamp01(out.b)};
     }
     case T::BlackWhite: {
         // серое = самый тёмный канал + доля «чистого» цвета (красный, зелёный, синий) + доля «двойного» (жёлтый, голубой, пурпурный)

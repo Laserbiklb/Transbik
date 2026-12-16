@@ -33,11 +33,22 @@ jobs:
           call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           set "QT=C:\Qt\%QT_VERSION%\msvc2022_64"
           set "PATH=%QT%\bin;%PATH%"
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%" || exit /b 1
+          rem ---- Сначала сборка с ключами для проверок: автотесты и проверка окна на настоящей Windows ----
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%" -DTRANSBIK_DEV=ON || exit /b 1
           cmake --build build || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           ctest --test-dir build --output-on-failure || exit /b 1
           set QT_QPA_PLATFORM=
+          mkdir "%RUNNER_TEMP%\tbhome"
+          start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbhome" --dev-action winstates
+          echo Код выхода проверки окна: %ERRORLEVEL%
+          type "%RUNNER_TEMP%\tbhome\data\logs\transbik.log"
+          findstr /c:"Проверка окна пройдена" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)
+          findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul && (echo В журнале проверки окна есть предупреждения & exit /b 1)
+          if exist "%RUNNER_TEMP%\tbhome\data\crashes\*.dmp" (echo Программа вылетела во время проверки окна & exit /b 1)
+          rem ---- Теперь сама программа: без ключей для проверок ----
+          cmake -S . -B build -DTRANSBIK_DEV=OFF || exit /b 1
+          cmake --build build || exit /b 1
           rem ---- Папка программы: всё своё рядом, у других программ ничего не берётся ----
           mkdir dist\Transbik2 || exit /b 1
           copy build\Transbik2.exe dist\Transbik2\ || exit /b 1

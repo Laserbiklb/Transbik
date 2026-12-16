@@ -44,6 +44,11 @@ public:
     // Первый раз — по центру окна over (или экрана). Если заголовок не попадает ни на один экран — тоже по центру.
     Q_INVOKABLE void placeWindow(QQuickWindow *window, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over = nullptr);
     Q_INVOKABLE void windowReady();
+#ifdef TRANSBIK_DEV
+    // Для проверок: записать строку в журнал; щёлкнуть по своей кнопке «Развернуть» так, как это делает Windows
+    Q_INVOKABLE void devLog(const QString &text);
+    Q_INVOKABLE void devClickMax(QQuickWindow *window);
+#endif
 
 signals:
     void maxStateChanged();

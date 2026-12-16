@@ -171,6 +171,38 @@ Window {
         }
     }
 
+    // Проверка окна на Windows (сборка для проверок): развернуть, вернуть, полный экран, настройки, кнопка «Развернуть»
+    property int devStep: 0
+    readonly property var devSteps: [
+        ["развернуть", () => win.showMaximized(), () => win.visibility === Window.Maximized],
+        ["вернуть", () => win.showNormal(), () => win.visibility === Window.Windowed],
+        ["полный экран (F)", () => win.toggleFullScreen(), () => win.visibility === Window.FullScreen],
+        ["из полного экрана (Esc)", () => win.toggleFullScreen(), () => win.visibility === Window.Windowed],
+        ["открыть настройки", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
+        ["раздел «Вид и окно»", () => settingsWindow.openSection("view"), () => settingsWindow.visible],
+        ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],
+        ["развернуть после настроек", () => win.showMaximized(), () => win.visibility === Window.Maximized],
+        ["полный экран из развёрнутого", () => win.toggleFullScreen(), () => win.visibility === Window.FullScreen],
+        ["обратно в развёрнутое", () => win.toggleFullScreen(), () => win.visibility === Window.Maximized],
+        ["вернуть", () => win.showNormal(), () => win.visibility === Window.Windowed],
+        ["настройки второй раз", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
+        ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],
+        ["кнопка «Развернуть»", () => App.devClickMax(win), () => win.visibility === Window.Maximized],
+        ["кнопка «Свернуть в окно»", () => App.devClickMax(win), () => win.visibility === Window.Windowed]
+    ]
+    Timer {
+        id: devStates
+        interval: 500; repeat: true
+        property bool acted: false
+        onTriggered: {
+            const st = win.devSteps[win.devStep]
+            if (!acted) { App.devLog("шаг: " + st[0]); st[1](); acted = true; return }
+            if (!st[2]()) console.warn("Проверка окна: не получилось — " + st[0])
+            acted = false
+            if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена"); Qt.quit() }
+        }
+    }
+
     Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
 
     Component.onCompleted: {
@@ -184,6 +216,7 @@ Window {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
+        if (App.devAction === "winstates") devStates.start()
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }
         if (App.devAction === "picker") picker.open()

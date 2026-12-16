@@ -8,7 +8,7 @@ Window {
     id: win
     title: "Настройки"
     flags: App.ownFrame ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
-    width: 1200; height: 760
+    width: 1440; height: 900
     minimumWidth: 960; minimumHeight: 600
     color: Theme.bg
 
@@ -39,7 +39,7 @@ Window {
     // Размер, место и развёрнутость запоминаются, как у главного окна
     function openSection(id) {
         section = id
-        if (!visible) App.placeWindow(win, "settingsWindow", 1200, 760, mainWindow)
+        if (!visible) App.placeWindow(win, "settingsWindow", 1440, 900, mainWindow)
         raise(); requestActivate()
     }
     Shortcut { sequences: ["Esc"]; onActivated: win.close() }

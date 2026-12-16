@@ -116,3 +116,22 @@ void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int
     connect(w, &QWindow::visibilityChanged, w, remember);
     remember();
 }
+
+#ifdef TRANSBIK_DEV
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+void App::devLog(const QString &text) { qInfo().noquote() << text; }
+
+void App::devClickMax(QQuickWindow *window) {
+#ifdef Q_OS_WIN
+    if (!window || !window->handle())
+        return;
+    HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    PostMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, 0);
+    PostMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, 0);
+#else
+    window->visibility() == QWindow::Maximized ? window->showNormal() : window->showMaximized();
+#endif
+}
+#endif

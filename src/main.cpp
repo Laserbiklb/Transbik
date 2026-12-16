@@ -1,4 +1,5 @@
 #include "app/App.h"
+#include <QImageReader>
 #include "app/Chapter.h"
 #include "app/RecentModel.h"
 #include "app/ThumbProvider.h"
@@ -44,6 +45,7 @@ int main(int argc, char *argv[]) {
         else if (args[i] == QLatin1String("--dev-action")) App::instance()->setDevAction(args[i + 1]);
     }
 #endif
+    QImageReader::setAllocationLimit(4096); // длинные ленты и большие сканы: предел Qt по умолчанию (256 МБ) им мал
     Paths::init(programDir);
     Log::init();
     CrashDumps::install();

@@ -2,8 +2,10 @@ import QtQuick
 import Transbik
 
 // Настройки → Вид и окно
-Row {
+Grid {
     id: page
+    readonly property bool wide: width >= 1000   // узкое окно — карточки в одну колонку
+    columns: wide ? 2 : 1
     readonly property string title: "Вид и окно"
     readonly property string sub: "Внешний вид программы. Светлой темы нет."
     property string frame: App.setting("window/frame", "own")
@@ -13,7 +15,7 @@ Row {
     }
     spacing: 16
     Column {
-        width: (parent.width - 16) / 2
+        width: page.wide ? (page.width - 16) / 2 : page.width
         spacing: 16
         SettingsCard {
             title: "Окно"
@@ -34,7 +36,7 @@ Row {
         }
     }
     Column {
-        width: (parent.width - 16) / 2
+        width: page.wide ? (page.width - 16) / 2 : page.width
         spacing: 16
         SettingsCard {
             title: "Масштаб страницы"

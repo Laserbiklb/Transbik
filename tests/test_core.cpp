@@ -1,3 +1,4 @@
+#include <QRect>
 #include <QCryptographicHash>
 #include "core/ChapterFolder.h"
 #include "core/FolderScan.h"
@@ -135,11 +136,19 @@ private slots:
             s.setValue("a", 1); // то же значение — не изменение
             s.setValue("имя", QString("Дождь"));
             QCOMPARE(spy.count(), 2);
+            s.setValue("окно", QVariantList{10, 20, 1200, 760}); // прямоугольник окна — списком
+            // Значение, которое в файл не ложится, не теряется молча и не затирает прежнее
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Настройка не сохранена"));
+            s.setValue("окно", QRect(1, 2, 3, 4));
+            QCOMPARE(spy.count(), 3);
         } // закрытие дописывает несохранённое
         Settings s(file);
         QVERIFY(s.load());
         QCOMPARE(s.value("a").toInt(), 1);
         QCOMPARE(s.value("имя").toString(), QString("Дождь"));
+        const QVariantList r = s.value("окно").toList();
+        QCOMPARE(r.size(), 4);
+        QCOMPARE(r[2].toInt(), 1200);
         QVERIFY(!QFile::exists(file + ".bad"));
         QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("не json"); f.close();
         Settings bad(file);

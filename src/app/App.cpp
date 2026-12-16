@@ -76,7 +76,9 @@ void App::windowReady() {
 void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over) {
     Settings *s = m_settings;
     const QString rectKey = key + QStringLiteral("/rect"), maxKey = key + QStringLiteral("/maximized");
-    const QRect saved = s->value(rectKey).toRect();
+    // В settings.json прямоугольник лежит списком [x, y, ширина, высота]
+    const QVariantList rl = s->value(rectKey).toList();
+    const QRect saved = rl.size() == 4 ? QRect(rl[0].toInt(), rl[1].toInt(), rl[2].toInt(), rl[3].toInt()) : QRect();
     QRect r = saved.isValid() ? saved : QRect(0, 0, defaultWidth, defaultHeight);
     r.setSize(r.size().expandedTo(w->minimumSize()));
     const QRect title(r.left(), r.top(), r.width(), 44);
@@ -103,7 +105,7 @@ void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int
     w->setProperty("tbPlaced", true);
     auto remember = [w, s, rectKey, maxKey] {
         if (w->visibility() == QWindow::Windowed)
-            s->setValue(rectKey, w->geometry());
+            s->setValue(rectKey, QVariantList{w->x(), w->y(), w->width(), w->height()});
         if (w->visibility() == QWindow::Windowed || w->visibility() == QWindow::Maximized)
             s->setValue(maxKey, w->visibility() == QWindow::Maximized);
     };
@@ -112,4 +114,5 @@ void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int
     connect(w, &QWindow::widthChanged, w, remember);
     connect(w, &QWindow::heightChanged, w, remember);
     connect(w, &QWindow::visibilityChanged, w, remember);
+    remember();
 }

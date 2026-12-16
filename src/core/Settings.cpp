@@ -1,3 +1,4 @@
+#include <QDebug>
 #include "Settings.h"
 #include <QFile>
 #include <QJsonDocument>
@@ -40,6 +41,11 @@ QVariant Settings::value(const QString &key, const QVariant &fallback) const {
 
 void Settings::setValue(const QString &key, const QVariant &value) {
     const QJsonValue v = QJsonValue::fromVariant(value);
+    if (v.isNull() && value.isValid() && !value.isNull()) {
+        // Такое значение в settings.json не ложится — молча терять нельзя
+        qWarning().noquote() << "Настройка не сохранена: значение этого вида нельзя записать —" << key << value.typeName();
+        return;
+    }
     if (m_data.value(key) == v)
         return;
     m_data.insert(key, v);

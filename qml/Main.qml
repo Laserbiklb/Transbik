@@ -33,6 +33,11 @@ Window {
             if (App.devAction.startsWith("movedno=")) { Recent.openAsNew(); return }
             relinkDialog.show(name, was, now, matched, total, thumb)
         }
+        function onKnownFound(name, folder, thumb) {
+            if (App.devAction.startsWith("movedyes=")) { Recent.continueMoved(); return }
+            if (App.devAction.startsWith("movedno=")) { Recent.openAsNew(); return }
+            relinkDialog.showKnown(name, folder, thumb)
+        }
         function onOpenFailed(message, folder) { openError.show(message, folder) }
     }
 

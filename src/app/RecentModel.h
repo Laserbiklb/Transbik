@@ -32,7 +32,8 @@ public:
     // Открыть папку главы или папку перетащенной картинки. Пусто — открыто, иначе что не так.
     Q_INVOKABLE QString openFolder(const QString &pathOrUrl);
     Q_INVOKABLE QString openAt(int row);
-    // Ответ на вопрос «Это глава «…»?» (см. movedFound): продолжить с ней или открыть как новую
+    // Ответ на вопрос «Это глава «…»?» или «Продолжить «…»?» (см. movedFound, knownFound):
+    // продолжить с прежней работой или открыть как новую
     Q_INVOKABLE QString continueMoved();
     Q_INVOKABLE QString openAsNew();
     // «Указать, где теперь папка» у главы с пропавшей папкой
@@ -47,6 +48,8 @@ signals:
     void chapterOpened(const QString &id, const QString &folder);
     // В открываемой папке лежат страницы главы, у которой папка пропала: её перенесли или переименовали
     void movedFound(const QString &name, const QString &was, const QString &now, int matched, int total, const QString &thumb);
+    // Эту папку уже открывали, а потом главу убрали из списка (или она ушла за восьмую): её работа сохранилась
+    void knownFound(const QString &name, const QString &folder, const QString &thumb);
     void openFailed(const QString &message, const QString &folder);
 
 private:

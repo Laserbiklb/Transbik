@@ -27,8 +27,14 @@ RecentModel::RecentModel(QObject *parent) : QAbstractListModel(parent), m_store(
         const Moved m = m_movedWatch.result();
         if (m.ticket != m_ticket)
             return; // за это время попросили открыть другое
+        const QString thumb = ThumbProvider::url(m.pages.first(), QFileInfo(m.pages.first()).lastModified().toMSecsSinceEpoch());
+        if (!m.knownId.isEmpty()) {
+            m_moved = m;
+            emit knownFound(QFileInfo(m.folder).fileName(), QDir::toNativeSeparators(m.folder), thumb);
+            return;
+        }
         if (m.id.isEmpty()) {
-            const QString err = finishOpen(m.folder, m.pages, m.knownId);
+            const QString err = finishOpen(m.folder, m.pages);
             if (!err.isEmpty())
                 emit openFailed(err, m.folder);
             return;
@@ -144,7 +150,7 @@ QString RecentModel::openFolder(const QString &pathOrUrl) {
         for (const QString &id : ids) {
             const Fingerprint::Stored st = Fingerprint::ofProject(QDir(projects).filePath(id));
             const QString was = listed.value(id, st.folder);
-            if (was.isEmpty())
+            if (was.isEmpty() || st.detached)
                 continue;
             if (Fingerprint::samePath(was, folder)) {
                 out.knownId = id;
@@ -168,7 +174,11 @@ QString RecentModel::openFolder(const QString &pathOrUrl) {
 QString RecentModel::continueMoved() {
     const Moved m = m_moved;
     m_moved = {};
-    if (m.folder.isEmpty() || m.id.isEmpty())
+    if (m.folder.isEmpty())
+        return {};
+    if (!m.knownId.isEmpty())
+        return finishOpen(m.folder, m.pages, m.knownId);
+    if (m.id.isEmpty())
         return {};
     qInfo().noquote() << "Глава узнана по картинкам:" << QDir::toNativeSeparators(m.was) << "→" << QDir::toNativeSeparators(m.folder)
                       << "·" << m.matched << "из" << m.total;
@@ -185,7 +195,12 @@ QString RecentModel::continueMoved() {
 QString RecentModel::openAsNew() {
     const Moved m = m_moved;
     m_moved = {};
-    return m.folder.isEmpty() ? QString() : finishOpen(m.folder, m.pages);
+    if (m.folder.isEmpty())
+        return {};
+    // Прежний проект остаётся на диске, но больше не предлагается
+    if (!m.knownId.isEmpty() && !Fingerprint::detach(QDir(Paths::projectsDir()).filePath(m.knownId)))
+        qWarning().noquote() << "Не удалось отложить прежний проект главы";
+    return finishOpen(m.folder, m.pages);
 }
 
 QString RecentModel::finishOpen(const QString &folder, const QStringList &pages, const QString &knownId) {

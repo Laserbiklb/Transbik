@@ -17,7 +17,7 @@ QByteArray fileHash(const QString &path) {
     return h.addData(&f) ? h.result() : QByteArray();
 }
 
-bool enough(int matched, int total) { return matched > 0 && matched * 2 >= total; }
+bool enough(int matched, int total) { return total > 0 && matched == total; }
 
 Match findMoved(const QStringList &newPages, const QList<Candidate> &candidates,
                 const std::function<QByteArray(const QString &)> &hash) {
@@ -80,9 +80,16 @@ Stored ofProject(const QString &projectDir) {
     if (!p.open(projectDir))
         return out;
     out.folder = p.meta(QStringLiteral("folder")).toString();
+    out.detached = p.meta(QStringLiteral("detached"), 0).toInt() != 0;
     for (const Project::Page &pg : p.pages())
         out.pages << Print{pg.size, pg.hash};
     return out;
+}
+
+bool detach(const QString &projectDir) {
+    Project p;
+    return QFileInfo::exists(QDir(projectDir).filePath(QStringLiteral("project.sqlite"))) && p.open(projectDir)
+           && p.setMeta(QStringLiteral("detached"), 1);
 }
 
 bool samePath(const QString &a, const QString &b) {

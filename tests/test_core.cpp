@@ -286,19 +286,18 @@ private slots:
                                put("Подделка/3.png", QByteArray(1002, 'z'))};
         QVERIFY(!findMoved(fake, {{"глава-9", old}}).found());
 
-        // Половина страниц (2 из 4) плюс новая — узнаём; одна из четырёх — уже нет
-        m = findMoved({moved[0], moved[3], other[0]}, {{"глава-9", old}});
-        QCOMPARE(m.matched, 2);
+        // Только полное совпадение: не хватает хотя бы одной страницы — не спрашиваем; лишний файл не мешает
+        QVERIFY(!findMoved({moved[0], moved[1], moved[3], other[0]}, {{"глава-9", old}}).found());
+        m = findMoved(moved + other, {{"глава-9", old}});
+        QCOMPARE(m.matched, 4);
         QCOMPARE(m.total, 4);
-        QVERIFY(!findMoved({moved[1], other[0]}, {{"глава-9", old}}).found());
-        QVERIFY(enough(1, 2) && enough(6, 11) && !enough(5, 11) && !enough(0, 0));
+        QVERIFY(enough(11, 11) && !enough(10, 11) && !enough(1, 2) && !enough(0, 0));
 
         // Одинаковые страницы не считаются дважды
         QList<Print> twins{old[0], old[0]};
-        m = findMoved({moved[0]}, {{"близнецы", twins}});
-        QCOMPARE(m.matched, 1);
+        QVERIFY(!findMoved({moved[0]}, {{"близнецы", twins}}).found());
 
-        // Из двух пропавших глав выбирается та, что совпала полнее
+        // Из двух пропавших глав подходит только та, что совпала целиком
         QList<Print> partial{old[0], old[1], Print{7, "нет"}, Print{8, "нет"}};
         m = findMoved(moved, {{"частично", partial}, {"глава-9", old}});
         QCOMPARE(m.id, QString("глава-9"));
@@ -323,6 +322,11 @@ private slots:
         QCOMPARE(back.size(), 2);
         QCOMPARE(back[0], old[0]);
         QVERIFY(back[1].hash.isEmpty());
+        // «Начать заново»: от проекта отказались
+        QVERIFY(!ofProject(pdir).detached);
+        QVERIFY(detach(pdir));
+        QVERIFY(ofProject(pdir).detached);
+        QVERIFY(!detach(dir.filePath("Проекты/нет такого")));
         QVERIFY(ofProject(dir.filePath("Проекты/нет такого")).pages.isEmpty());
         QVERIFY(!QFileInfo::exists(dir.filePath("Проекты/нет такого"))); // чтение ничего не создаёт
     }

@@ -29,7 +29,8 @@ struct Match {
 
 QByteArray fileHash(const QString &path);
 
-// Главу считаем той же, если в новой папке нашлась хотя бы половина её страниц.
+// Главу считаем той же, только если в новой папке нашлись все её страницы (решение 16 декабря).
+// Лишние файлы в новой папке не мешают.
 bool enough(int matched, int total);
 
 // Ищет среди пропавших глав ту, чьи страницы лежат в новой папке. Сначала сверяет размеры файлов —
@@ -41,11 +42,15 @@ Match findMoved(const QStringList &newPages, const QList<Candidate> &candidates,
 // Что проект главы (data/Проекты/<id>) помнит о ней: папку и отпечатки страниц. Пусто, если проекта нет.
 struct Stored {
     QString folder;
+    bool detached = false; // от этого проекта отказались («Начать заново») — больше его не предлагаем
     QList<Print> pages;
 };
 Stored ofProject(const QString &projectDir);
 
 // Одна и та же папка? (в Windows регистр букв не важен)
 bool samePath(const QString &a, const QString &b);
+
+// «Начать заново»: проект остаётся на диске, но программа его больше не предлагает.
+bool detach(const QString &projectDir);
 
 }

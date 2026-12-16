@@ -106,6 +106,63 @@ JpgInfo jpgInfo(const QByteArray &d) {
     return info;
 }
 // Пробная стопка слоёв для PSD: все режимы наложения, обтравка, маски, скрытый слой, группы
+// Корректирующие слои всех видов с разными непрозрачностью, маской, наложением — для проверки записи в PSD
+std::vector<Layer> adjustSamples() {
+    std::vector<Layer> out;
+    using P = Adjust::Params;
+    auto adj = [](const QString &id, const QString &name, P::Type type) {
+        Layer l;
+        l.kind = Layer::Kind::Adjustment;
+        l.id = id;
+        l.name = name;
+        l.adjust.type = type;
+        return l;
+    };
+    Layer a = adj("adj-levels", QStringLiteral("Уровни"), P::Type::Levels);
+    a.adjust.levels[0] = {12, 240, 1.25, 4, 250};
+    a.adjust.levels[2] = {0, 200, 0.8, 0, 255};
+    a.opacity = 0.5f;
+    out.push_back(a);
+    a = adj("adj-curves", QStringLiteral("Кривые"), P::Type::Curves);
+    a.adjust.curves[0] = {QPointF(0, 0), QPointF(70, 60), QPointF(180, 200), QPointF(255, 255)};
+    a.adjust.curves[3] = {QPointF(0, 10), QPointF(255, 240)};
+    a.mask = QImage(200, 100, QImage::Format_Grayscale8);
+    a.mask.fill(255);
+    a.maskPos = QPoint(300, 200);
+    a.maskOutside = 0;
+    out.push_back(a);
+    a = adj("adj-hue", QStringLiteral("Цветовой тон / насыщенность"), P::Type::HueSaturation);
+    a.adjust.hue = 20;
+    a.adjust.saturation = 15;
+    a.adjust.lightness = -5;
+    a.opacity = 0.4f;
+    out.push_back(a);
+    a = adj("adj-tint", QStringLiteral("Тонирование"), P::Type::HueSaturation);
+    a.adjust.colorize = true;
+    a.adjust.hue = 215;
+    a.adjust.saturation = 30;
+    a.adjust.lightness = 5;
+    a.visible = false;
+    out.push_back(a);
+    a = adj("adj-balance", QStringLiteral("Цветовой баланс"), P::Type::ColorBalance);
+    a.adjust.balance = {{{-10, 0, 15}, {5, -8, 12}, {10, 0, -6}}};
+    a.blend = Blend::Mode::SoftLight;
+    out.push_back(a);
+    a = adj("adj-bw", QStringLiteral("Чёрно-белое"), P::Type::BlackWhite);
+    a.adjust.bwReds = 55;
+    a.adjust.bwBlues = 10;
+    a.opacity = 0.3f;
+    out.push_back(a);
+    a = adj("adj-invert", QStringLiteral("Инверсия"), P::Type::Invert);
+    a.visible = false;
+    out.push_back(a);
+    a = adj("adj-bright", QStringLiteral("Яркость / контраст"), P::Type::BrightnessContrast);
+    a.adjust.brightness = 12;
+    a.adjust.contrast = 18;
+    out.push_back(a);
+    return out;
+}
+
 std::vector<Layer> psdStack(QSize page) {
     auto pattern = [](int w, int h, int k, int alpha) {
         QImage img(w, h, QImage::Format_RGBA8888);
@@ -1459,60 +1516,8 @@ private slots:
             stack.push_back(fx);
             stack.push_back(tex);
         }
-        {
-            // корректирующие слои всех видов: в PSD — настоящими корректирующими слоями Photoshop
-            using P = Adjust::Params;
-            auto adj = [&](const QString &id, const QString &name, P::Type type) {
-                Layer l;
-                l.kind = Layer::Kind::Adjustment;
-                l.id = id;
-                l.name = name;
-                l.adjust.type = type;
-                return l;
-            };
-            Layer a = adj("adj-levels", QStringLiteral("Уровни"), P::Type::Levels);
-            a.adjust.levels[0] = {12, 240, 1.25, 4, 250};
-            a.adjust.levels[2] = {0, 200, 0.8, 0, 255};
-            a.opacity = 0.5f;
+        for (const Layer &a : adjustSamples()) // корректирующие слои всех видов: в PSD — настоящими корректирующими слоями Photoshop
             stack.push_back(a);
-            a = adj("adj-curves", QStringLiteral("Кривые"), P::Type::Curves);
-            a.adjust.curves[0] = {QPointF(0, 0), QPointF(70, 60), QPointF(180, 200), QPointF(255, 255)};
-            a.adjust.curves[3] = {QPointF(0, 10), QPointF(255, 240)};
-            a.mask = QImage(200, 100, QImage::Format_Grayscale8);
-            a.mask.fill(255);
-            a.maskPos = QPoint(300, 200);
-            a.maskOutside = 0;
-            stack.push_back(a);
-            a = adj("adj-hue", QStringLiteral("Цветовой тон / насыщенность"), P::Type::HueSaturation);
-            a.adjust.hue = 20;
-            a.adjust.saturation = 15;
-            a.adjust.lightness = -5;
-            a.opacity = 0.4f;
-            stack.push_back(a);
-            a = adj("adj-tint", QStringLiteral("Тонирование"), P::Type::HueSaturation);
-            a.adjust.colorize = true;
-            a.adjust.hue = 215;
-            a.adjust.saturation = 30;
-            a.adjust.lightness = 5;
-            a.visible = false;
-            stack.push_back(a);
-            a = adj("adj-balance", QStringLiteral("Цветовой баланс"), P::Type::ColorBalance);
-            a.adjust.balance = {{{-10, 0, 15}, {5, -8, 12}, {10, 0, -6}}};
-            a.blend = Blend::Mode::SoftLight;
-            stack.push_back(a);
-            a = adj("adj-bw", QStringLiteral("Чёрно-белое"), P::Type::BlackWhite);
-            a.adjust.bwReds = 55;
-            a.adjust.bwBlues = 10;
-            a.opacity = 0.3f;
-            stack.push_back(a);
-            a = adj("adj-invert", QStringLiteral("Инверсия"), P::Type::Invert);
-            a.visible = false;
-            stack.push_back(a);
-            a = adj("adj-bright", QStringLiteral("Яркость / контраст"), P::Type::BrightnessContrast);
-            a.adjust.brightness = 12;
-            a.adjust.contrast = 18;
-            stack.push_back(a);
-        }
         const QImage composite = Compositor::flatten(stack, page);
         Export::Meta meta;
         meta.dotsPerMeterX = meta.dotsPerMeterY = 11811;
@@ -1600,6 +1605,83 @@ private slots:
             walk(Effects::expandAll(stack), list); // в файле — уже разложенные слои
             QVERIFY(Export::writeFile(dump + "/layers.json", QJsonDocument(list).toJson()));
         }
+    }
+
+    // Пробный PSD для сверки корректирующих слоёв в настоящем Photoshop (только у разработчика): картинка «все цвета»,
+    // над ней восемь корректирующих слоёв; рядом — наши ожидаемые картинки: все слои как есть и каждый слой в одиночку.
+    void psdAdjustSample() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_PSD_ADJ");
+        if (!outDir.isEmpty())
+            QDir().mkpath(outDir);
+        const QImage src = QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_adjust/none.png")).convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY(!src.isNull());
+        const QSize page = src.size();
+        Layer bg = raster("bg", src);
+        bg.name = QStringLiteral("Все цвета");
+        std::vector<Layer> adjust = adjustSamples();
+        // маска кривых рассчитана на большую страницу — здесь ставим её на левую половину
+        for (Layer &a : adjust)
+            if (!a.mask.isNull()) {
+                a.mask = QImage(128, 144, QImage::Format_Grayscale8);
+                for (int y = 0; y < 144; ++y)
+                    for (int x = 0; x < 128; ++x)
+                        a.mask.scanLine(y)[x] = uchar(x * 2);
+                a.maskPos = QPoint(0, 0);
+                a.maskOutside = 0;
+            }
+        std::vector<Layer> stack{bg};
+        stack.insert(stack.end(), adjust.begin(), adjust.end());
+        const QImage full = Compositor::flatten(stack, page);
+        QString err;
+        const QByteArray psd = Psd::write(stack, page, full, {}, &err);
+        QVERIFY2(!psd.isEmpty(), qPrintable(err));
+        auto onlyOne = [&](size_t i) {
+            std::vector<Layer> one{bg};
+            for (size_t k = 0; k < adjust.size(); ++k) {
+                Layer a = adjust[k];
+                a.visible = k == i;
+                one.push_back(a);
+            }
+            return one;
+        };
+        if (!outDir.isEmpty()) {
+            // файлы для нового прогона в Photoshop (tools/photoshop_adj_open.jsx)
+            QVERIFY(Export::writeFile(outDir + "/adjust.psd", psd));
+            QVERIFY(full.save(outDir + "/want_full.png"));
+            for (size_t i = 0; i < adjust.size(); ++i)
+                QVERIFY(Compositor::flatten(onlyOne(i), page).save(QString("%1/want_only_%2.png").arg(outDir).arg(i)));
+            // по одному корректирующему слою в файле и файл без них — чтобы найти, какой блок Photoshop не принимает
+            QVERIFY(Export::writeFile(outDir + "/part_none.psd", Psd::write({bg}, page, src, {}, &err)));
+            for (size_t i = 0; i < adjust.size(); ++i) {
+                Layer a = adjust[i];
+                a.visible = true;
+                const std::vector<Layer> two{bg, a};
+                QVERIFY(Export::writeFile(QString("%1/part_%2.psd").arg(outDir).arg(i), Psd::write(two, page, Compositor::flatten(two, page), {}, &err)));
+            }
+        }
+        // Сверка с тем, что показал Photoshop 2020, открыв этот самый PSD (tests/golden/photoshop_adjust_psd):
+        // каждый корректирующий слой в одиночку — со своей маской, непрозрачностью и наложением — и все вместе
+        const QString gold = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_adjust_psd/");
+        auto worst = [](const QImage &ours, const QImage &theirs) {
+            int w = 0;
+            const QImage b = theirs.convertToFormat(QImage::Format_RGBA8888);
+            for (int y = 0; y < ours.height(); ++y)
+                for (int x = 0; x < ours.width() * 4; ++x)
+                    if (x % 4 != 3)
+                        w = std::max(w, std::abs(int(ours.constScanLine(y)[x]) - int(b.constScanLine(y)[x])));
+            return w;
+        };
+        QStringList report;
+        for (size_t i = 0; i < adjust.size(); ++i) {
+            const QImage ps(gold + QString("ps_only_%1.png").arg(i));
+            QVERIFY(ps.size() == page);
+            const int w = worst(Compositor::flatten(onlyOne(i), page), ps);
+            report << QString("%1 — %2").arg(adjust[i].name).arg(w);
+            QVERIFY2(w <= (i == 3 ? 2 : 1), qPrintable(QString("%1: отличие от Photoshop %2").arg(adjust[i].name).arg(w)));
+        }
+        const int all = worst(full, QImage(gold + "ps_full.png"));
+        qInfo().noquote() << "PSD в Photoshop 2020, отличие из 255: " + report.join("; ") + QString("; все слои вместе — %1").arg(all);
+        QVERIFY2(all <= 5, qPrintable(QString::number(all)));
     }
 
     void psdSpeed() {

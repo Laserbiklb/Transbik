@@ -233,13 +233,7 @@ void adjustBlocks(Out &o, const Adjust::Params &p) {
         };
         for (const auto &c : std::as_const(curves))
             points(c.second);
-        b.raw("Crv ", 4);
-        b.u16(4);
-        b.u32(quint32(curves.size()));
-        for (const auto &c : std::as_const(curves)) {
-            b.u16(quint16(c.first));
-            points(c.second);
-        }
+        // (дополнительную запись «Crv », описанную в формате, не пишем: с ней Photoshop 2020 файл не открывает — проверено)
         block(o, "curv", b.d);
         break;
     }

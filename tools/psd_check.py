@@ -41,8 +41,7 @@ def check_adjust(l, a, where):
         if c.count_map != bits: err(f"{where}: каналы кривых {c.count_map}, ждали {bits}")
         got = [[tuple(p) for p in pts] for pts in c.data]
         if got != [pts for _, pts in want_c]: err(f"{where}: точки кривых {got}")
-        extra = [(it.channel_id, [tuple(p) for p in it.points]) for it in c.extra]
-        if extra != want_c: err(f"{where}: вторая запись кривых {extra}")
+        if c.extra is not None: err(f"{where}: лишняя вторая запись кривых (Photoshop с ней файл не открывает)")
     elif kind == "huesaturation":
         h = blocks.get_data(Tag.HUE_SATURATION)
         hue = a["hue"] % 360

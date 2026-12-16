@@ -2458,10 +2458,28 @@ private slots:
             QCOMPARE(page.pixelColor(100, 100), QColor(255, 0, 0));       // буквы перекрашены
             QCOMPARE(page.pixelColor(100 + 43, 100), QColor(0, 0, 0));    // обводка
             QCOMPARE(page.pixelColor(100 + 50, 100), QColor(255, 255, 255));
+            // «Заливка» 0%: самих букв не видно, а всё, что нарисовано эффектами, остаётся — и обводка, и цвет на буквах
             st.fillOpacity = 0;
+            page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
+            QCOMPARE(page.pixelColor(100, 100), QColor(255, 0, 0));
+            QCOMPARE(page.pixelColor(100 + 43, 100), QColor(0, 0, 0));
+            st.effects[1].on = false; // без наложения цвета
             page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
             QCOMPARE(page.pixelColor(100, 100), QColor(255, 255, 255));   // букв не видно
             QCOMPARE(page.pixelColor(100 + 43, 100), QColor(0, 0, 0));    // обводка осталась
+            // «Заливка» 50% и наложение цвета 50%: под цветом буквы видны наполовину
+            st.effects[1].on = true;
+            st.effects[1].opacity = 0.5;
+            st.fillOpacity = 0.5;
+            page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
+            {
+                // в точке закрашено 0,5 + 0,5·0,5 = 0,75: красный наложения и цвет круга (40, 90, 200) в долях 0,5 : 0,25, остальное — белый лист
+                const QColor c = page.pixelColor(100, 100);
+                QVERIFY2(std::abs(c.red() - 201) <= 2 && std::abs(c.green() - 86) <= 2 && std::abs(c.blue() - 114) <= 2, qPrintable(c.name()));
+            }
+            st.effects[1].opacity = 1.0;
+            st.fillOpacity = 0;
+            st.effects[1].on = false;
             l.opacity = 0.5f;
             page = Compositor::flatten({bg, Effects::expand(l, st)}, QSize(200, 200));
             const QColor half = page.pixelColor(100 + 43, 100);
@@ -2645,6 +2663,118 @@ private slots:
             QVERIFY(b.image.pixelColor(QPoint(6, 30) + off).red() > 235 && b.image.pixelColor(QPoint(113, 30) + off).blue() > 235);
             const QColor mid = b.image.pixelColor(QPoint(60, 6) + off);
             QVERIFY(std::abs(mid.red() - 128) <= 6 && std::abs(mid.blue() - 128) <= 6);
+        }
+    }
+
+    // ---- Эффекты слоя, шаг 3: внутренняя тень, свечение внутри, глянец ----
+    void effectsInner() {
+        using E = Effects::Effect;
+        // белый круг радиусом 40 с серединой в (60, 60); чёрный эффект обычным наложением: насколько потемнело — такая сила эффекта
+        QImage img(120, 120, QImage::Format_RGBA8888);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(60, 60), 40, 40);
+        }
+        auto fillOf = [&](E e) {
+            e.color = Qt::black;
+            Effects::Style st;
+            st.effects << e;
+            for (const Effects::Piece &p : Effects::render(img, QPoint(0, 0), st))
+                if (p.what == "fill")
+                    return p.image;
+            return QImage();
+        };
+        auto force = [](const QImage &f, int x, int y) { return 1.0 - f.constScanLine(y)[x * 4] / 255.0; };
+        auto sameShape = [&](const QImage &f) {
+            for (int y = 0; y < f.height(); ++y)
+                for (int x = 0; x < f.width(); ++x)
+                    if (f.constScanLine(y)[x * 4 + 3] != img.constScanLine(y)[x * 4 + 3])
+                        return false;
+            return true;
+        };
+        // внутренняя тень без размытия, сдвиг на 8 вправо: слева у края — тень полосой в 8 точек, справа и в середине — нет
+        {
+            E e;
+            e.type = E::Type::InnerShadow;
+            e.dx = 8;
+            const QImage f = fillOf(e);
+            QVERIFY(sameShape(f)); // форма букв не меняется
+            QVERIFY(force(f, 60 - 40 + 3, 60) > 0.98);
+            QVERIFY(force(f, 60 - 40 + 7, 60) > 0.5);
+            QVERIFY(force(f, 60 - 40 + 10, 60) < 0.02);
+            QVERIFY(force(f, 60, 60) < 0.01);
+            QVERIFY(force(f, 60 + 40 - 3, 60) < 0.01);
+        }
+        // внутренняя тень с размытием 12 без сдвига: у самого края около половины, в 14 точках от края почти ничего;
+        // «стягивание» 100% — ровная плотная полоса шириной в размер
+        {
+            E e;
+            e.type = E::Type::InnerShadow;
+            e.size = 12;
+            QImage f = fillOf(e);
+            const double edge = force(f, 60 + 39, 60), deep = force(f, 60 + 40 - 14, 60);
+            QVERIFY2(edge > 0.33 && edge < 0.6, qPrintable(QString("у края %1").arg(edge)));
+            QVERIFY2(deep < 0.03, qPrintable(QString("в глубине %1").arg(deep)));
+            QVERIFY(std::abs(force(f, 60, 60 - 38) - force(f, 60 + 37, 60)) < 0.02); // во все стороны одинаково (обе точки в 37,5 от середины)
+            e.spread = 1.0;
+            f = fillOf(e);
+            QVERIFY(force(f, 60 + 40 - 6, 60) > 0.98);
+            QVERIFY(force(f, 60 + 40 - 11, 60) > 0.6);
+            QVERIFY(force(f, 60 + 40 - 14, 60) < 0.02);
+        }
+        // свечение внутри: от края — как тень без сдвига; от середины — наоборот (в середине сильно, у края слабо)
+        {
+            E e;
+            e.type = E::Type::InnerGlow;
+            e.size = 12;
+            const QImage edge = fillOf(e);
+            e.fromCenter = true;
+            const QImage centre = fillOf(e);
+            QVERIFY(force(edge, 60 + 38, 60) > 0.3 && force(edge, 60, 60) < 0.01);
+            QVERIFY(force(centre, 60, 60) > 0.99 && force(centre, 60 + 38, 60) < 0.7);
+            QVERIFY(std::abs(force(edge, 60 + 34, 60) + force(centre, 60 + 34, 60) - 1.0) < 0.02); // вместе дают целое
+        }
+        // глянец: в глубине большой формы копии совпадают — без «инвертировать» там ничего, с ним — в полную силу;
+        // у края вдоль сдвига копии расходятся — там наоборот
+        {
+            E e;
+            e.type = E::Type::Satin;
+            e.size = 8;
+            e.dx = 10;
+            e.dy = 0;
+            e.invert = false;
+            const QImage plain = fillOf(e);
+            e.invert = true;
+            const QImage inv = fillOf(e);
+            QVERIFY(sameShape(plain));
+            QVERIFY(force(plain, 60, 60) < 0.01 && force(inv, 60, 60) > 0.99);
+            QVERIFY(force(plain, 60 + 36, 60) > 0.6);
+            QVERIFY(force(plain, 60, 60 + 36) < 0.25); // поперёк сдвига расхождение маленькое
+            QVERIFY(std::abs(force(plain, 60 + 30, 60) + force(inv, 60 + 30, 60) - 1.0) < 0.01);
+        }
+        // порядок на буквах: внутренняя тень поверх свечения, свечение поверх глянца, глянец поверх цвета
+        {
+            Effects::Style st;
+            E shadow, glow, satin, color;
+            shadow.type = E::Type::InnerShadow;
+            shadow.spread = 1;
+            shadow.size = 8;
+            shadow.color = QColor(255, 0, 0);
+            glow.type = E::Type::InnerGlow;
+            glow.spread = 1;
+            glow.size = 16;
+            glow.color = QColor(0, 255, 0);
+            color.type = E::Type::ColorOverlay;
+            color.color = QColor(0, 0, 255);
+            st.effects << color << glow << shadow; // порядок в списке на это не влияет
+            const QImage f = Effects::render(img, QPoint(0, 0), st)[0].image;
+            QCOMPARE(f.pixelColor(60 + 36, 60), QColor(255, 0, 0)); // 4 точки от края: тень
+            QCOMPARE(f.pixelColor(60 + 28, 60), QColor(0, 255, 0)); // 12 точек: свечение
+            QCOMPARE(f.pixelColor(60, 60), QColor(0, 0, 255));      // середина: цвет
         }
     }
 
@@ -3189,6 +3319,63 @@ private slots:
             st.effects = cases[n];
             const QImage page = Compositor::flatten({raster("bg", back), Effects::expand(raster("t", r.layer, QPoint(r.left, r.top)), st)}, back.size());
             page.save(QString("%1/gr_%2.png").arg(outDir).arg(n));
+        }
+    }
+
+    // Картинка «эффекты, шаг 3» для показа (только у разработчика)
+    void innerDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilySFX.ttf";
+        using E = Effects::Effect;
+        auto fx = [](E::Type type, QColor c, double size, double opacity, Blend::Mode blend = Blend::Mode::Normal) {
+            E e;
+            e.type = type;
+            e.color = c;
+            e.size = size;
+            e.opacity = opacity;
+            e.blend = blend;
+            return e;
+        };
+        auto stroke = [&](double size, QColor c) { return fx(E::Type::Stroke, c, size, 1); };
+        E innerShadow = fx(E::Type::InnerShadow, Qt::black, 6, 0.7, Blend::Mode::Multiply);
+        innerShadow.dx = 3;
+        innerShadow.dy = 4;
+        E innerGlow = fx(E::Type::InnerGlow, QColor("#fff7b0"), 9, 0.9, Blend::Mode::Screen);
+        E centreGlow = fx(E::Type::InnerGlow, QColor("#ffffff"), 12, 0.8, Blend::Mode::Screen);
+        centreGlow.fromCenter = true;
+        E satin = fx(E::Type::Satin, QColor("#3a0010"), 10, 0.6, Blend::Mode::Multiply);
+        satin.dx = 7;
+        satin.dy = -7;
+        E hardInner = fx(E::Type::InnerShadow, QColor("#ffffff"), 4, 0.85);
+        hardInner.dx = -2;
+        hardInner.dy = -3;
+        hardInner.spread = 1;
+        E shadow = fx(E::Type::DropShadow, Qt::black, 6, 0.6);
+        shadow.dx = shadow.dy = 4;
+        struct Case { QString fill; double fillOpacity; QList<E> fx; };
+        const QList<Case> cases{{"#ffd21f", 1, {innerShadow, stroke(4, QColor("#2a0a00"))}},
+                                {"#e0442a", 1, {innerGlow, stroke(4, QColor("#2a0a00"))}},
+                                {"#2a62d0", 1, {centreGlow, stroke(4, QColor("#081a4a"))}},
+                                {"#ff5a8a", 1, {satin, stroke(4, QColor("#3a0010"))}},
+                                {"#19c2a0", 1, {hardInner, innerShadow, stroke(4, QColor("#063a30")), shadow}},
+                                {"#000000", 0, {innerShadow, stroke(3, QColor("#ffffff")), shadow}}};
+        for (int n = 0; n < cases.size(); ++n) {
+            QImage back(400, 190, QImage::Format_RGBA8888);
+            for (int y = 0; y < back.height(); ++y)
+                for (int x = 0; x < back.width(); ++x)
+                    back.setPixelColor(x, y, ((x + y) / 16) % 2 ? QColor(96, 142, 190) : QColor(120, 164, 208));
+            const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(330, 120));
+            QVERIFY(lay);
+            Typeset::Style ts;
+            ts.fill = cases[n].fill;
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, ts);
+            Effects::Style st;
+            st.fillOpacity = cases[n].fillOpacity;
+            st.effects = cases[n].fx;
+            Compositor::flatten({raster("bg", back), Effects::expand(raster("t", r.layer, QPoint(r.left, r.top)), st)}, back.size()).save(QString("%1/in_%2.png").arg(outDir).arg(n));
         }
     }
 

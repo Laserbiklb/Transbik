@@ -303,6 +303,9 @@ QString nameOf(const Effect &e) {
     case Effect::Type::ColorOverlay: return QStringLiteral("color");
     case Effect::Type::GradientOverlay: return QStringLiteral("gradient");
     case Effect::Type::PatternOverlay: return QStringLiteral("pattern");
+    case Effect::Type::Satin: return QStringLiteral("satin");
+    case Effect::Type::InnerGlow: return QStringLiteral("innerglow");
+    case Effect::Type::InnerShadow: return QStringLiteral("innershadow");
     case Effect::Type::Stroke: return e.second ? QStringLiteral("stroke2") : QStringLiteral("stroke");
     case Effect::Type::DropShadow: return QStringLiteral("shadow");
     case Effect::Type::OuterGlow: return QStringLiteral("glow");
@@ -327,7 +330,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         return pieces;
     const QImage image = imageIn.format() == QImage::Format_RGBA8888 ? imageIn : imageIn.convertToFormat(QImage::Format_RGBA8888);
     // первая обводка: на сколько она выступает за край букв (от этого края начинается вторая обводка)
-    const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr;
+    const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr, *satin = nullptr, *innerGlow = nullptr, *innerShadow = nullptr;
     for (const Effect &e : style.effects) {
         if (!e.on)
             continue;
@@ -339,6 +342,12 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
             gradient = &e;
         if (e.type == Effect::Type::PatternOverlay && !pattern && !e.pattern.isNull())
             pattern = &e;
+        if (e.type == Effect::Type::Satin && !satin)
+            satin = &e;
+        if (e.type == Effect::Type::InnerGlow && !innerGlow)
+            innerGlow = &e;
+        if (e.type == Effect::Type::InnerShadow && !innerShadow)
+            innerShadow = &e;
     }
     const double out1 = !stroke1 ? 0.0 : stroke1->position == Effect::Position::Outside ? stroke1->size : stroke1->position == Effect::Position::Center ? stroke1->size / 2.0 : 0.0;
     // запас вокруг картинки: на самую далёкую обводку, тень или свечение
@@ -356,6 +365,10 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         } else if (e.type == Effect::Type::OuterGlow) {
             reach = std::max(reach, e.size * 1.6);
             needField = needField || (e.spread > 0 && e.size > 0);
+        } else if (e.type == Effect::Type::InnerShadow || e.type == Effect::Type::InnerGlow || e.type == Effect::Type::Satin) {
+            // внутренним эффектам запас нужен, чтобы «снаружи» за краем картинки считалось пустым местом, а не обрывом
+            reach = std::max(reach, e.size * 1.6 + std::max(std::abs(e.dx), std::abs(e.dy)));
+            needField = needField || (e.spread > 0 && e.size > 0 && e.type != Effect::Type::Satin);
         }
     }
     const int pad = int(std::ceil(reach)) + 2;
@@ -406,30 +419,41 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         QImage fill = image.copy();
         // рамка видимой части букв в точках самой картинки (без запаса вокруг)
         const QRectF box = opaqueBox(a, w, h).translated(-pad, -pad);
-        // положить цвет поверх букв: своим наложением и со своей непрозрачностью; форма букв не меняется
-        auto paint = [&](const Effect &e, const std::function<QColor(int, int)> &colorAt) {
+        const int fw = fill.width(), fh = fill.height();
+        // «Заливка» убирает только сами буквы; всё, что нарисовано на буквах эффектами, остаётся.
+        // present — какая доля точки (внутри формы букв) сейчас чем-то закрашена: сначала это «Заливка», эффекты добавляют своё
+        std::vector<float> present(size_t(fw) * fh, float(std::clamp(style.fillOpacity, 0.0, 1.0)));
+        // положить цвет поверх букв: своим наложением, со своей непрозрачностью и силой в каждой точке; форма букв не меняется
+        auto paint = [&](const Effect &e, const std::function<QColor(int, int)> &colorAt, const std::function<float(int, int)> &strengthAt) {
             const double k0 = std::clamp(e.opacity, 0.0, 1.0);
             if (k0 <= 0)
                 return;
-            for (int y = 0; y < fill.height(); ++y) {
+            for (int y = 0; y < fh; ++y) {
                 uchar *row = fill.scanLine(y);
-                for (int x = 0; x < fill.width(); ++x) {
+                for (int x = 0; x < fw; ++x) {
                     uchar *px = row + x * 4;
                     if (!px[3])
                         continue;
                     const QColor c = colorAt(x, y);
-                    const float k = float(k0 * c.alphaF());
+                    const float k = float(k0 * c.alphaF()) * (strengthAt ? std::clamp(strengthAt(x, y), 0.0f, 1.0f) : 1.0f);
                     if (k <= 0)
                         continue;
+                    float &have = present[size_t(y) * fw + x];
                     const Blend::Rgb cb{px[0] / 255.0f, px[1] / 255.0f, px[2] / 255.0f}, cs{float(c.redF()), float(c.greenF()), float(c.blueF())};
-                    const Blend::Rgb mixed = Blend::color(e.blend, cb, cs);
-                    px[0] = uchar(std::lround(Blend::clamp01(cb.r + (mixed.r - cb.r) * k) * 255.0f));
-                    px[1] = uchar(std::lround(Blend::clamp01(cb.g + (mixed.g - cb.g) * k) * 255.0f));
-                    px[2] = uchar(std::lround(Blend::clamp01(cb.b + (mixed.b - cb.b) * k) * 255.0f));
+                    // наложение действует там, где под эффектом уже что-то есть; где букв нет («Заливка» 0%) — цвет эффекта как есть
+                    const Blend::Rgb mode = Blend::color(e.blend, cb, cs);
+                    const Blend::Rgb top{mode.r * have + cs.r * (1 - have), mode.g * have + cs.g * (1 - have), mode.b * have + cs.b * (1 - have)};
+                    const float outA = k + have * (1 - k);
+                    if (outA > 0) {
+                        px[0] = uchar(std::lround(Blend::clamp01((top.r * k + cb.r * have * (1 - k)) / outA) * 255.0f));
+                        px[1] = uchar(std::lround(Blend::clamp01((top.g * k + cb.g * have * (1 - k)) / outA) * 255.0f));
+                        px[2] = uchar(std::lround(Blend::clamp01((top.b * k + cb.b * have * (1 - k)) / outA) * 255.0f));
+                    }
+                    have = outA;
                 }
             }
         };
-        // порядок как в Photoshop: снизу узор, над ним переход цвета, сверху сплошной цвет
+        // порядок как в Photoshop, снизу вверх: узор, переход цвета, сплошной цвет, глянец, свечение внутри, внутренняя тень
         if (pattern) {
             const QImage tile = pattern->pattern.convertToFormat(QImage::Format_RGBA8888);
             const double sc = std::max(0.01, pattern->patternScale);
@@ -447,16 +471,63 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
                 auto mix = [&](float p00, float p10, float p01, float p11) { return float((p00 * (1 - fx) + p10 * fx) * (1 - fy) + (p01 * (1 - fx) + p11 * fx) * fy); };
                 return QColor::fromRgbF(mix(c00.redF(), c10.redF(), c01.redF(), c11.redF()), mix(c00.greenF(), c10.greenF(), c01.greenF(), c11.greenF()),
                                         mix(c00.blueF(), c10.blueF(), c01.blueF(), c11.blueF()), mix(c00.alphaF(), c10.alphaF(), c01.alphaF(), c11.alphaF()));
-            });
+            }, nullptr);
         }
         if (gradient) {
             const GradientMap map(gradient->gradient, box);
-            paint(*gradient, [&](int x, int y) { return map.at(x + 0.5, y + 0.5); });
+            paint(*gradient, [&](int x, int y) { return map.at(x + 0.5, y + 0.5); }, nullptr);
         }
         if (overlay)
-            paint(*overlay, [&](int, int) { return overlay->color; });
-        if (style.fillOpacity > 0)
-            pieces.append({fill, pos, Blend::Mode::Normal, std::clamp(style.fillOpacity, 0.0, 1.0), QStringLiteral("fill")});
+            paint(*overlay, [&](int, int) { return overlay->color; }, nullptr);
+        // сила эффекта в точке картинки букв — из картинки с запасом вокруг
+        auto padded = [&](const std::vector<float> &m) { return [&m, w, pad](int x, int y) { return m[size_t(y + pad) * w + size_t(x + pad)]; }; };
+        if (satin && satin->opacity > 0) {
+            // глянец: размытая форма букв, взятая дважды со сдвигом в разные стороны; где копии расходятся — блик или тень
+            std::vector<float> blurred = a;
+            gaussian(blurred, w, h, std::max(0.0, satin->size) / 2.0);
+            const std::vector<float> one = shifted(blurred, w, h, satin->dx, satin->dy), two = shifted(blurred, w, h, -satin->dx, -satin->dy);
+            std::vector<float> m(a.size());
+            for (size_t k = 0; k < m.size(); ++k) {
+                const float d = std::abs(one[k] - two[k]);
+                m[k] = satin->invert ? 1.0f - d : d;
+            }
+            paint(*satin, [&](int, int) { return satin->color; }, padded(m));
+        }
+        // «не буквы», стянутые внутрь на долю размера и размытые: у края букв — сильно, в глубине — ничего
+        auto fromEdge = [&](const Effect &e, bool shift) {
+            const double choke = std::clamp(e.spread, 0.0, 1.0), size = std::max(0.0, e.size);
+            const std::vector<float> shrunk = choke > 0 && size > 0 ? grown(-choke * size) : a;
+            // размываем и сдвигаем сами буквы (за краем картинки — пустота, как и должно быть), потом берём «не буквы»
+            std::vector<float> m = shrunk;
+            gaussian(m, w, h, size * (1.0 - choke) / 2.0);
+            if (shift)
+                m = shifted(m, w, h, e.dx, e.dy);
+            for (float &v : m)
+                v = 1.0f - v;
+            return m;
+        };
+        if (innerGlow && innerGlow->opacity > 0) {
+            std::vector<float> m = fromEdge(*innerGlow, false);
+            if (innerGlow->fromCenter)
+                for (float &v : m)
+                    v = 1.0f - v;
+            paint(*innerGlow, [&](int, int) { return innerGlow->color; }, padded(m));
+        }
+        if (innerShadow && innerShadow->opacity > 0) {
+            const std::vector<float> m = fromEdge(*innerShadow, true);
+            paint(*innerShadow, [&](int, int) { return innerShadow->color; }, padded(m));
+        }
+        // непрозрачность куска: форма букв × то, сколько в точке закрашено
+        bool any = false;
+        for (int y = 0; y < fh; ++y) {
+            uchar *row = fill.scanLine(y);
+            for (int x = 0; x < fw; ++x) {
+                row[x * 4 + 3] = uchar(std::lround(row[x * 4 + 3] * std::clamp(present[size_t(y) * fw + x], 0.0f, 1.0f)));
+                any = any || row[x * 4 + 3];
+            }
+        }
+        if (any)
+            pieces.append({fill, pos, Blend::Mode::Normal, 1.0, QStringLiteral("fill")});
     }
 
     // --- первая обводка: поверх букв ---

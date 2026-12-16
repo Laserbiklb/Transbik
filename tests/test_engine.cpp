@@ -52,6 +52,7 @@ QImage onCanvas(const Effects::Piece &p, QSize size) {
     }
     return out;
 }
+const int kFxPsdTolerance = 2;  // насколько PSD с эффектами в Photoshop может отличаться от нашей картинки, из 255
 const int kAdjustTolerance = 1; // насколько корректирующие слои могут отличаться от Photoshop, из 255
 QColor at(const QImage &img, int x, int y) { return img.pixelColor(x, y); }
 bool near(QColor a, int r, int g, int b, int al, int tol = 1) {
@@ -1682,6 +1683,119 @@ private slots:
         const int all = worst(full, QImage(gold + "ps_full.png"));
         qInfo().noquote() << "PSD в Photoshop 2020, отличие из 255: " + report.join("; ") + QString("; все слои вместе — %1").arg(all);
         QVERIFY2(all <= 5, qPrintable(QString::number(all)));
+    }
+
+    // PSD со слоями с эффектами — сверка с тем, что показал Photoshop 2020, открыв этот файл (tests/golden/photoshop_fx_psd).
+    // С переменной TRANSBIK_PSD_FX файл и наша картинка пишутся в папку — для нового прогона в Photoshop.
+    void psdEffectsSample() {
+        using E = Effects::Effect;
+        const QSize page(360, 240);
+        QImage back(page, QImage::Format_RGBA8888);
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                back.setPixelColor(x, y, QColor((x * 2) % 256, (y * 3 + x) % 256, (x + y * 2) % 256));
+        Layer bg = raster("bg", back);
+        bg.name = QStringLiteral("Фон");
+        auto shape = [](QSize size, const QColor &color, bool ring) {
+            QImage img(size, QImage::Format_RGBA8888);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawRoundedRect(QRectF(4, 4, size.width() - 8, size.height() - 8), 18, 18);
+            if (ring) {
+                p.setCompositionMode(QPainter::CompositionMode_Clear);
+                p.drawEllipse(QPointF(size.width() / 2.0, size.height() / 2.0), size.width() / 5.0, size.height() / 5.0);
+            }
+            return img;
+        };
+        auto make = [](E::Type type, double size, const QColor &color) {
+            E e;
+            e.type = type;
+            e.size = size;
+            e.color = color;
+            return e;
+        };
+        // 1: две обводки, тень «умножением», свечение «экраном»; слой чуть прозрачный
+        Layer a = raster("fx-a", shape(QSize(120, 80), QColor(250, 200, 30), true), QPoint(30, 25));
+        a.name = QStringLiteral("Обводки, тень, свечение");
+        a.opacity = 0.9f;
+        E s1 = make(E::Type::Stroke, 4, QColor(40, 10, 0)), s2 = make(E::Type::Stroke, 3, Qt::white), sh = make(E::Type::DropShadow, 6, Qt::black),
+          gl = make(E::Type::OuterGlow, 9, QColor(255, 250, 120));
+        s2.second = true;
+        sh.dx = 6;
+        sh.dy = 7;
+        sh.opacity = 0.6;
+        sh.blend = Mode::Multiply;
+        gl.blend = Mode::Screen;
+        gl.opacity = 0.8;
+        a.effects.effects << s1 << s2 << sh << gl;
+        // 2: эффекты на самих буквах (градиент, внутренняя тень, тиснение) и обводка внутрь; наложение слоя — «Перекрытие»
+        Layer b = raster("fx-b", shape(QSize(130, 90), QColor(60, 140, 230), false), QPoint(200, 20));
+        b.name = QStringLiteral("Градиент, внутренняя тень, тиснение");
+        b.blend = Mode::Overlay;
+        E gr = make(E::Type::GradientOverlay, 0, Qt::black), is = make(E::Type::InnerShadow, 6, Qt::black), bv = make(E::Type::Bevel, 6, Qt::white),
+          in = make(E::Type::Stroke, 5, QColor(20, 30, 90));
+        gr.gradient.stops = {{0.0, QColor(255, 240, 90)}, {1.0, QColor(230, 60, 40)}};
+        gr.opacity = 0.7;
+        is.dx = is.dy = 3;
+        is.opacity = 0.5;
+        is.blend = Mode::Multiply;
+        bv.blend = Mode::Screen;
+        in.position = E::Position::Inside;
+        b.effects.effects << gr << is << bv << in;
+        // 3: обводка и тень; по слою обтравлена картинка
+        Layer c = raster("fx-c", shape(QSize(140, 80), QColor(200, 40, 120), true), QPoint(40, 140));
+        c.name = QStringLiteral("С обтравкой");
+        E cs = make(E::Type::Stroke, 5, QColor(10, 60, 20)), csh = make(E::Type::DropShadow, 4, QColor(0, 0, 60));
+        csh.dx = 8;
+        csh.dy = 5;
+        csh.opacity = 0.7;
+        c.effects.effects << cs << csh;
+        QImage stripes(360, 240, QImage::Format_RGBA8888);
+        for (int y = 0; y < 240; ++y)
+            for (int x = 0; x < 360; ++x)
+                stripes.setPixelColor(x, y, ((x + y) / 10) % 2 ? QColor(255, 255, 255, 230) : QColor(0, 160, 255, 140));
+        Layer tex = raster("fx-tex", stripes);
+        tex.name = QStringLiteral("Полосы по слою");
+        tex.clip = true;
+        // 4: «Заливка» 0 — самих букв нет, видны только обводка и тень
+        Layer d = raster("fx-d", shape(QSize(110, 70), QColor(255, 255, 255), false), QPoint(220, 150));
+        d.name = QStringLiteral("Только тень и обводка");
+        d.effects.fillOpacity = 0.0;
+        E ds = make(E::Type::Stroke, 3, QColor(250, 250, 250)), dsh = make(E::Type::DropShadow, 8, Qt::black);
+        dsh.dx = dsh.dy = 5;
+        dsh.opacity = 0.75;
+        dsh.blend = Mode::Multiply;
+        d.effects.effects << ds << dsh;
+        const std::vector<Layer> stack{bg, a, b, c, tex, d};
+        const QImage full = Compositor::flatten(stack, page);
+        QString err;
+        const QByteArray psd = Psd::write(stack, page, full, {}, &err);
+        QVERIFY2(!psd.isEmpty(), qPrintable(err));
+        const QString outDir = qEnvironmentVariable("TRANSBIK_PSD_FX");
+        if (!outDir.isEmpty()) {
+            QDir().mkpath(outDir);
+            QVERIFY(Export::writeFile(outDir + "/fx.psd", psd));
+            QVERIFY(full.save(outDir + "/want_fx.png"));
+        }
+        const QImage ps = QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_fx_psd/ps_fx.png")).convertToFormat(QImage::Format_RGBA8888);
+        if (ps.isNull())
+            QSKIP("картинки из Photoshop ещё нет");
+        QCOMPARE(ps.size(), page);
+        int worst = 0;
+        qint64 over1 = 0, sum = 0;
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                for (int k = 0; k < 3; ++k) {
+                    const int dlt = std::abs(int(full.constScanLine(y)[x * 4 + k]) - int(ps.constScanLine(y)[x * 4 + k]));
+                    worst = std::max(worst, dlt);
+                    over1 += dlt > 1;
+                    sum += dlt;
+                }
+        qInfo().noquote() << QString("PSD с эффектами в Photoshop 2020: отличие до %1 из 255, в среднем %2, значений с отличием больше 1 — %3").arg(worst).arg(double(sum) / (page.width() * page.height() * 3), 0, 'f', 3).arg(over1);
+        QVERIFY2(worst <= kFxPsdTolerance, qPrintable(QString::number(worst)));
     }
 
     void psdSpeed() {

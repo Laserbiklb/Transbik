@@ -107,6 +107,7 @@ enable_testing()
 qt_add_library(tbengine STATIC
     src/engine/Blend.h src/engine/Blend.cpp
     src/engine/Layer.h
+    src/engine/EffectStyle.h
     src/engine/Compositor.h src/engine/Compositor.cpp
     src/engine/PageDoc.h src/engine/PageDoc.cpp
     src/engine/GpuCompositor.h src/engine/GpuCompositor.cpp

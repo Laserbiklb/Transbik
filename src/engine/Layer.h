@@ -1,5 +1,6 @@
 #pragma once
 #include "Blend.h"
+#include "EffectStyle.h"
 #include <QImage>
 #include <QPoint>
 #include <QString>
@@ -36,6 +37,9 @@ struct Layer {
     // (так по умолчанию в Photoshop); иначе группа сначала складывается сама, как одна картинка.
     std::vector<Layer> children;
     bool passThrough = true;
+
+    // Эффекты слоя (обводка, тень и остальное) и «Заливка». Считаются от формы слоя с учётом маски.
+    Effects::Style effects;
 
     bool hasMask() const { return maskEnabled && !mask.isNull(); }
 };

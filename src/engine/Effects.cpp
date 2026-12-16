@@ -1,5 +1,8 @@
 #include "Effects.h"
 #include <QRectF>
+#include <QDataStream>
+#include <QIODevice>
+#include <QHash>
 #include <QPolygonF>
 #include <QPainterPathStroker>
 #include <QPainterPath>
@@ -916,42 +919,155 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     return pieces;
 }
 
-Layer expand(const Layer &layer, const Style &style) {
-    if (layer.kind != Layer::Kind::Raster || style.isEmpty())
+QByteArray fingerprint(const Style &style) {
+    QByteArray out;
+    QDataStream s(&out, QIODevice::WriteOnly);
+    auto color = [&s](const QColor &c) { s << quint32(c.rgba()); };
+    s << style.fillOpacity << qint32(style.effects.size());
+    for (const Effect &e : style.effects) {
+        s << qint32(e.type) << e.on;
+        color(e.color);
+        s << e.opacity << qint32(e.blend) << e.size << e.spread << e.dx << e.dy << qint32(e.position) << e.second << e.miter << e.knockout;
+        s << qint32(e.gradient.kind) << e.gradient.angle << e.gradient.scale << e.gradient.reverse << qint32(e.gradient.stops.size());
+        for (const Gradient::Stop &st : e.gradient.stops) {
+            s << st.pos;
+            color(st.color);
+        }
+        s << e.useGradient << qint64(e.pattern.isNull() ? 0 : e.pattern.cacheKey()) << e.patternScale << e.fromCenter << e.invert;
+        s << e.angle << e.altitude << e.depth << e.soften;
+        color(e.color2);
+        s << e.opacity2 << qint32(e.blend2) << qint32(e.wearKind) << e.strength << e.seed;
+    }
+    return out;
+}
+
+void Cache::nextRound() {
+    ++m_round;
+    for (auto it = m_items.begin(); it != m_items.end();)
+        it = m_round - it->used > 30 ? m_items.erase(it) : std::next(it);
+}
+
+namespace {
+QString titleOf(const QString &what) {
+    static const QHash<QString, QString> names{
+        {"fill", QStringLiteral("Слой")}, {"stroke", QStringLiteral("Обводка")}, {"stroke2", QStringLiteral("Обводка 2")},
+        {"shadow", QStringLiteral("Тень")}, {"glow", QStringLiteral("Свечение")}, {"volume", QStringLiteral("Объём")}};
+    return names.value(what, what);
+}
+}
+
+Layer expand(const Layer &layer, const Style &style, Cache *cache) {
+    if (layer.kind != Layer::Kind::Raster || style.isEmpty() || layer.image.isNull())
         return layer;
-    // форма для эффектов — картинка слоя с учётом его маски: эффекты идут по видимому краю
-    QImage shape = layer.image.format() == QImage::Format_RGBA8888 ? layer.image.copy() : layer.image.convertToFormat(QImage::Format_RGBA8888);
-    if (layer.hasMask())
-        for (int y = 0; y < shape.height(); ++y) {
-            uchar *row = shape.scanLine(y);
-            for (int x = 0; x < shape.width(); ++x) {
-                const QPoint p = layer.pos + QPoint(x, y) - layer.maskPos;
-                const int mv = p.x() >= 0 && p.y() >= 0 && p.x() < layer.mask.width() && p.y() < layer.mask.height() ? layer.mask.constScanLine(p.y())[p.x()] : layer.maskOutside;
-                row[x * 4 + 3] = uchar((row[x * 4 + 3] * mv + 127) / 255);
+    QList<Piece> pieces;
+    QByteArray key;
+    if (cache) {
+        // куски хранятся от угла картинки слоя: слой можно двигать, не пересчитывая эффекты
+        QDataStream s(&key, QIODevice::WriteOnly);
+        s << qint64(layer.image.cacheKey());
+        if (layer.hasMask())
+            s << qint64(layer.mask.cacheKey()) << (layer.maskPos - layer.pos) << layer.maskOutside;
+        key += fingerprint(style);
+        if (auto it = cache->m_items.find(key); it != cache->m_items.end()) {
+            it->used = cache->m_round;
+            pieces = it->pieces;
+        }
+    }
+    if (pieces.isEmpty()) {
+        // форма для эффектов — картинка слоя с учётом его маски: эффекты идут по видимому краю
+        QImage shape = layer.image.format() == QImage::Format_RGBA8888 ? layer.image : layer.image.convertToFormat(QImage::Format_RGBA8888);
+        if (layer.hasMask()) {
+            shape.detach();
+            for (int y = 0; y < shape.height(); ++y) {
+                uchar *row = shape.scanLine(y);
+                for (int x = 0; x < shape.width(); ++x) {
+                    const QPoint p = layer.pos + QPoint(x, y) - layer.maskPos;
+                    const int mv = p.x() >= 0 && p.y() >= 0 && p.x() < layer.mask.width() && p.y() < layer.mask.height() ? layer.mask.constScanLine(p.y())[p.x()] : layer.maskOutside;
+                    row[x * 4 + 3] = uchar((row[x * 4 + 3] * mv + 127) / 255);
+                }
             }
         }
+        pieces = render(shape, QPoint(0, 0), style);
+        if (cache) {
+            cache->m_items.insert(key, {pieces, cache->m_round});
+            ++cache->m_computed;
+        }
+    }
     Layer group;
     group.kind = Layer::Kind::Group;
     group.id = layer.id;
     group.name = layer.name;
     group.role = layer.role;
     group.visible = layer.visible;
+    group.clip = layer.clip;
     group.opacity = layer.opacity; // прозрачность слоя — на буквы и эффекты вместе
     group.passThrough = true;      // у каждого эффекта своё наложение на то, что под слоем
     int n = 0;
-    for (const Piece &p : render(shape, layer.pos, style)) {
+    for (const Piece &p : pieces) {
         Layer l;
         l.kind = Layer::Kind::Raster;
-        l.id = layer.id + QStringLiteral("/") + p.what + QString::number(n++);
-        l.name = p.what;
-        l.role = QStringLiteral("effect");
+        l.id = layer.id + QStringLiteral(".") + p.what + QString::number(n++);
+        l.name = titleOf(p.what);
+        l.role = p.what == QLatin1String("fill") ? QStringLiteral("effect-fill") : QStringLiteral("effect");
         l.image = p.image;
-        l.pos = p.pos;
+        l.pos = layer.pos + p.pos;
         l.opacity = float(p.opacity);
         l.blend = p.what == QLatin1String("fill") ? layer.blend : p.blend; // наложение слоя — на сами буквы
         group.children.push_back(std::move(l));
     }
     return group;
+}
+
+bool anyEffects(const std::vector<Layer> &layers) {
+    for (const Layer &l : layers) {
+        if (l.kind == Layer::Kind::Group ? anyEffects(l.children) : !l.effects.isEmpty() && !l.image.isNull())
+            return true;
+    }
+    return false;
+}
+
+std::vector<Layer> expandAll(const std::vector<Layer> &layers, Cache *cache) {
+    std::vector<Layer> out;
+    out.reserve(layers.size());
+    auto one = [cache](const Layer &l) {
+        if (l.kind == Layer::Kind::Group) {
+            Layer g = l;
+            g.children = expandAll(l.children, cache);
+            return g;
+        }
+        Layer e = expand(l, l.effects, cache);
+        e.effects = Style();
+        return e;
+    };
+    for (size_t i = 0; i < layers.size(); ++i) {
+        size_t j = i + 1;
+        while (j < layers.size() && layers[j].clip)
+            ++j;
+        Layer base = one(layers[i]);
+        const bool fx = base.kind == Layer::Kind::Group && layers[i].kind == Layer::Kind::Raster;
+        // слои с обтравкой по слою с эффектами: место им — на самих буквах, сразу над ними (под первой обводкой)
+        size_t fillAt = 0;
+        bool hasFill = false;
+        if (fx && j > i + 1)
+            for (size_t k = 0; k < base.children.size(); ++k)
+                if (base.children[k].role == QLatin1String("effect-fill")) {
+                    fillAt = k;
+                    hasFill = true;
+                }
+        if (hasFill) {
+            std::vector<Layer> clipped;
+            for (size_t c = i + 1; c < j; ++c)
+                clipped.push_back(one(layers[c]));
+            base.children.insert(base.children.begin() + qsizetype(fillAt) + 1, clipped.begin(), clipped.end());
+            out.push_back(std::move(base));
+        } else {
+            out.push_back(std::move(base));
+            for (size_t c = i + 1; c < j; ++c)
+                out.push_back(one(layers[c]));
+        }
+        i = j - 1;
+    }
+    return out;
 }
 
 }

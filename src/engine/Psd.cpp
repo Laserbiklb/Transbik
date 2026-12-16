@@ -1,4 +1,5 @@
 #include "Psd.h"
+#include "Effects.h"
 #include <QRect>
 #include <cmath>
 
@@ -165,7 +166,12 @@ Mask maskOf(const Layer &l, QSize page) {
 }
 }
 
-QByteArray write(const std::vector<Layer> &layers, QSize page, const QImage &composite, const Export::Meta &meta, QString *error) {
+QByteArray write(const std::vector<Layer> &source, QSize page, const QImage &composite, const Export::Meta &meta, QString *error) {
+    // Слой с эффектами идёт в PSD группой обычных слоёв (буквы, обводка, тень… — каждый со своим наложением):
+    // так в Photoshop страница выглядит точно как у нас. Стилями слоя Photoshop они не пишутся.
+    const bool fx = Effects::anyEffects(source);
+    const std::vector<Layer> expanded = fx ? Effects::expandAll(source) : std::vector<Layer>();
+    const std::vector<Layer> &layers = fx ? expanded : source;
     auto fail = [error](const QString &why) {
         if (error)
             *error = why;

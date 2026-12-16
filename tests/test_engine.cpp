@@ -1405,7 +1405,44 @@ private slots:
     // ---- PSD ----
     void psdWrite() {
         const QSize page(620, 400);
-        const std::vector<Layer> stack = psdStack(page);
+        std::vector<Layer> stack = psdStack(page);
+        {
+            // слой с эффектами и картинка с обтравкой по нему: в PSD — группа обычных слоёв
+            QImage star(90, 70, QImage::Format_RGBA8888);
+            star.fill(Qt::transparent);
+            QPainter p(&star);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(250, 200, 30));
+            p.drawEllipse(QRectF(8, 6, 70, 55));
+            p.end();
+            Layer fx = raster("fx", star, QPoint(480, 290));
+            fx.name = QStringLiteral("С эффектами");
+            fx.opacity = 0.9f;
+            Effects::Effect stroke, stroke2, shadow, glow;
+            stroke.type = stroke2.type = Effects::Effect::Type::Stroke;
+            stroke.size = 4;
+            stroke.color = QColor(40, 10, 0);
+            stroke2.second = true;
+            stroke2.size = 3;
+            stroke2.color = Qt::white;
+            shadow.type = Effects::Effect::Type::DropShadow;
+            shadow.dx = 5;
+            shadow.dy = 6;
+            shadow.size = 6;
+            shadow.opacity = 0.6;
+            shadow.blend = Blend::Mode::Multiply;
+            glow.type = Effects::Effect::Type::InnerGlow;
+            glow.size = 8;
+            glow.color = QColor(255, 255, 200);
+            glow.blend = Blend::Mode::Screen;
+            fx.effects.effects << glow << stroke << stroke2 << shadow;
+            Layer tex = raster("fx-tex", solid(40, 70, QColor(0, 120, 220, 180)), QPoint(500, 290));
+            tex.name = QStringLiteral("По слою с эффектами");
+            tex.clip = true;
+            stack.push_back(fx);
+            stack.push_back(tex);
+        }
         const QImage composite = Compositor::flatten(stack, page);
         Export::Meta meta;
         meta.dotsPerMeterX = meta.dotsPerMeterY = 11811;
@@ -1429,6 +1466,17 @@ private slots:
         for (int m = 0; m < 27; ++m)
             QVERIFY2(psd.contains(QByteArray("8BIM") + Blend::psdKey(Blend::Mode(m))), Blend::psdKey(Blend::Mode(m)).constData());
         QVERIFY(psd.contains("8BIMpass") && psd.contains("lsct") && psd.contains("luni"));
+        // слой с эффектами записан группой: её имя и имена слоёв внутри есть в файле (имена — в UTF-16)
+        auto utf16 = [](const QString &t) {
+            QByteArray b;
+            for (const QChar c : t) {
+                b.append(char(c.unicode() >> 8));
+                b.append(char(c.unicode() & 255));
+            }
+            return b;
+        };
+        for (const QString &name : {QStringLiteral("С эффектами"), QStringLiteral("Обводка 2"), QStringLiteral("Тень"), QStringLiteral("Слой")})
+            QVERIFY2(psd.contains(utf16(name)), qPrintable(name));
         // ошибки
         QVERIFY(Psd::write(stack, QSize(40000, 10), QImage(40000, 10, QImage::Format_RGB888), {}, &err).isEmpty());
         QVERIFY(err.contains("30000"));
@@ -1457,7 +1505,7 @@ private slots:
                     into.append(o);
                 }
             };
-            walk(stack, list);
+            walk(Effects::expandAll(stack), list); // в файле — уже разложенные слои
             QVERIFY(Export::writeFile(dump + "/layers.json", QJsonDocument(list).toJson()));
         }
     }
@@ -3081,6 +3129,224 @@ private slots:
             const auto small = fontAt(font, 20);
             drawText(page, QPointF(60, 115), QString::fromUtf8("Мелкий текст для проверки, 123!"), *small, Qt::black, "ls", 0, 0, 0, m.second);
             page.save(outDir + "/sm_" + m.first + ".png");
+        }
+    }
+
+    // ---- Эффекты как свойство слоя: сборка страницы, хранение в проекте, обтравка, память готовых эффектов ----
+    void effectsOnLayer() {
+        using E = Effects::Effect;
+        const QSize page(160, 120);
+        QImage back(page, QImage::Format_RGBA8888);
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                back.setPixelColor(x, y, QColor(40 + x, 200 - y, (x * 3 + y * 5) % 256));
+        // форма: кольцо с полупрозрачным краем, не по центру слоя
+        QImage shapeImg(70, 60, QImage::Format_RGBA8888);
+        shapeImg.fill(Qt::transparent);
+        {
+            QPainter p(&shapeImg);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(QColor(230, 60, 40), 11));
+            p.drawEllipse(QPointF(33.5, 30), 20, 18);
+        }
+        QImage tile(5, 3, QImage::Format_RGBA8888);
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 5; ++x)
+                tile.setPixelColor(x, y, QColor(x * 50, y * 100, 255 - x * 40, 200 + x * 10));
+        // все эффекты сразу, у каждого все настройки не такие, как по умолчанию
+        Effects::Style all;
+        all.fillOpacity = 0.85;
+        int k = 0;
+        for (E::Type type : {E::Type::Wear, E::Type::Bevel, E::Type::Satin, E::Type::InnerGlow, E::Type::InnerShadow, E::Type::PatternOverlay,
+                             E::Type::GradientOverlay, E::Type::ColorOverlay, E::Type::Stroke, E::Type::Stroke, E::Type::DropShadow,
+                             E::Type::OuterGlow, E::Type::Volume}) {
+            ++k;
+            E e;
+            e.type = type;
+            e.on = k != 3;
+            e.color = QColor(10 * k, 255 - 12 * k, 5 * k, 255 - k);
+            e.opacity = 0.3 + 0.04 * k;
+            e.blend = Mode(1 + k % 20);
+            e.size = 1.5 + 0.5 * k;
+            e.spread = 0.05 * k;
+            e.dx = k - 4.5;
+            e.dy = 2.25 - k;
+            e.position = E::Position(k % 3);
+            e.second = k == 10;
+            e.miter = k % 2 == 0;
+            e.knockout = k % 2 == 1;
+            e.gradient.kind = Effects::Gradient::Kind(k % 5);
+            e.gradient.stops = {{0.0, QColor(255, 0, 0, 255)}, {0.25 + 0.01 * k, QColor(0, 255, k, 128)}, {1.0, QColor(0, k, 255, 255)}};
+            e.gradient.angle = 17.5 * k;
+            e.gradient.scale = 0.5 + 0.1 * k;
+            e.gradient.reverse = k % 3 == 0;
+            e.useGradient = k == 9;
+            if (type == E::Type::PatternOverlay)
+                e.pattern = tile;
+            e.patternScale = 1.0 + 0.5 * (k % 3);
+            e.fromCenter = k % 2 == 0;
+            e.invert = k % 2 == 1;
+            e.angle = 10.0 * k;
+            e.altitude = 20.0 + k;
+            e.depth = 0.5 + 0.25 * k;
+            e.soften = 0.5 * (k % 4);
+            e.color2 = QColor(k, 2 * k, 3 * k, 200);
+            e.opacity2 = 0.2 + 0.05 * k;
+            e.blend2 = Mode(2 + k % 15);
+            e.wearKind = E::WearKind(k % 3);
+            e.strength = 0.1 + 0.03 * k;
+            e.seed = 4000000000u + quint32(k); // больше, чем входит в число со знаком
+            all.effects << e;
+        }
+        Layer fx = raster("fx", shapeImg, QPoint(45, 30));
+        fx.name = "Картинка с эффектами";
+        fx.opacity = 0.9f;
+        fx.blend = Mode::Multiply;
+        fx.effects = all;
+        const Layer bg = raster("bg", back);
+
+        // 1. Слой с эффектами складывается сборщиком страницы сам — так же, как разложенный вручную
+        Layer plain = fx;
+        plain.effects = Effects::Style();
+        const QImage direct = Compositor::flatten({bg, fx}, page);
+        QCOMPARE(direct, Compositor::flatten({bg, Effects::expand(plain, all)}, page));
+        QVERIFY(direct != Compositor::flatten({bg, plain}, page));
+        QVERIFY(Effects::anyEffects({bg, fx}) && !Effects::anyEffects({bg, plain}));
+        // и внутри группы
+        Layer g;
+        g.kind = Layer::Kind::Group;
+        g.id = "g";
+        g.children = {fx};
+        QCOMPARE(Compositor::flatten({bg, g}, page), direct);
+
+        // 2. Проект: всё сохраняется и читается без потерь
+        QTemporaryDir dir;
+        PageDoc::Doc doc;
+        doc.size = page;
+        doc.layers = {bg, g};
+        QSet<QByteArray> used;
+        {
+            Project p;
+            QVERIFY(p.open(dir.path()));
+            QVERIFY(PageDoc::save(p, "page-1", doc, &used));
+            QCOMPARE(used.size(), 3); // фон, картинка слоя и плитка узора
+            QCOMPARE(PageDoc::usedBlobs(p, "page-1"), used);
+        }
+        {
+            Project p;
+            QVERIFY(p.open(dir.path()));
+            PageDoc::Doc got;
+            QString err;
+            QVERIFY2(PageDoc::load(p, "page-1", got, &err), qPrintable(err));
+            const Effects::Style &st = got.layers[1].children[0].effects;
+            QCOMPARE(st.effects.size(), all.effects.size());
+            QCOMPARE(st.fillOpacity, all.fillOpacity);
+            for (int i = 0; i < all.effects.size(); ++i) {
+                // всё, кроме плитки, сверяется отпечатком настроек; плитка — точка в точку
+                Effects::Style a, b;
+                a.effects << all.effects[i];
+                b.effects << st.effects[i];
+                QCOMPARE(b.effects[0].pattern, a.effects[0].pattern);
+                a.effects[0].pattern = b.effects[0].pattern = QImage();
+                QVERIFY2(Effects::fingerprint(a) == Effects::fingerprint(b), qPrintable(QString("эффект %1 прочитан не так, как записан").arg(i)));
+            }
+            QCOMPARE(st.effects[8].seed, 4000000009u);
+            QCOMPARE(Compositor::flatten(got.layers, page), direct); // и страница после чтения — точка в точку
+            // слой без эффектов остаётся без них
+            QVERIFY(got.layers[0].effects.isEmpty() && got.layers[0].effects.effects.isEmpty());
+            // эффект, которого эта версия программы не знает, пропускается, остальные читаются
+            QByteArray json = p.doc("page-1");
+            QVERIFY(json.contains("\"type\":\"glow\""));
+            json.replace("\"type\":\"glow\"", "\"type\":\"из будущего\"");
+            QVERIFY(p.setDoc("page-1", json));
+            QVERIFY2(PageDoc::load(p, "page-1", got, &err), qPrintable(err));
+            QCOMPARE(got.layers[1].children[0].effects.effects.size(), all.effects.size() - 1);
+            // пропала плитка узора — об этом сказано, а не молча потеряно
+            json.replace("\"pattern\":\"", "\"pattern\":\"00");
+            QVERIFY(p.setDoc("page-1", json));
+            QVERIFY(!PageDoc::load(p, "page-1", got, &err));
+            QVERIFY(err.contains("узор"));
+        }
+
+        // 3. Обтравка: картинка «по слою» ложится на сами буквы — не на обводку и не мимо
+        {
+            QImage sq(40, 40, QImage::Format_RGBA8888);
+            sq.fill(QColor(200, 0, 0));
+            Layer base = raster("sq", sq, QPoint(60, 40));
+            E stroke;
+            stroke.type = E::Type::Stroke;
+            stroke.size = 6;
+            stroke.color = QColor(0, 0, 200);
+            E shadow;
+            shadow.type = E::Type::DropShadow;
+            shadow.dx = 20;
+            shadow.dy = 0;
+            shadow.size = 0;
+            shadow.color = Qt::black;
+            base.effects.effects << stroke << shadow;
+            Layer tex = raster("tex", solid(160, 120, QColor(0, 220, 0)));
+            tex.clip = true;
+            Layer white = raster("w", solid(160, 120, Qt::white));
+            const QImage img = Compositor::flatten({white, base, tex}, page);
+            NEAR(at(img, 80, 60), 0, 220, 0, 255);   // на квадрате — картинка
+            NEAR(at(img, 57, 60), 0, 0, 200, 255);   // обводка осталась синей
+            NEAR(at(img, 115, 60), 0, 0, 0, 255);    // тень осталась чёрной
+            NEAR(at(img, 20, 20), 255, 255, 255, 255); // мимо — ничего
+            // обводка внутри ложится поверх картинки
+            base.effects.effects[0].position = E::Position::Inside;
+            const QImage in = Compositor::flatten({white, base, tex}, page);
+            NEAR(at(in, 62, 60), 0, 0, 200, 255);
+            NEAR(at(in, 80, 60), 0, 220, 0, 255);
+            // сам слой с эффектами под обтравкой: виден только там, где есть нижний слой
+            Layer under = raster("under", solid(30, 120, QColor(250, 250, 0)), QPoint(50, 0));
+            base.clip = true;
+            const QImage cl = Compositor::flatten({white, under, base}, page);
+            NEAR(at(cl, 62, 60), 0, 0, 200, 255);    // обводка (она сейчас внутри) на нижнем слое
+            NEAR(at(cl, 55, 60), 250, 250, 0, 255);  // рядом — сам нижний слой
+            NEAR(at(cl, 70, 60), 200, 0, 0, 255);    // квадрат на нижнем слое
+            NEAR(at(cl, 90, 60), 255, 255, 255, 255); // дальше нижнего слоя нет — нет и квадрата
+        }
+
+        // 4. Память готовых эффектов: пока слой и настройки те же, заново не считается
+        {
+            Effects::Cache cache;
+            cache.nextRound();
+            const std::vector<Layer> a = Effects::expandAll({bg, fx}, &cache);
+            QCOMPARE(cache.computed(), 1);
+            cache.nextRound();
+            Layer moved = fx;
+            moved.pos += QPoint(7, -3);
+            moved.opacity = 0.5f;
+            const std::vector<Layer> b = Effects::expandAll({bg, moved}, &cache);
+            QCOMPARE(cache.computed(), 1); // сдвиг и прозрачность слоя эффектов не меняют
+            QCOMPARE(a[1].children.size(), b[1].children.size());
+            for (size_t i = 0; i < a[1].children.size(); ++i) {
+                QCOMPARE(a[1].children[i].image.cacheKey(), b[1].children[i].image.cacheKey()); // те же картинки
+                QCOMPARE(b[1].children[i].pos, a[1].children[i].pos + QPoint(7, -3));
+            }
+            QCOMPARE(Compositor::flatten(b, page), Compositor::flatten({bg, moved}, page));
+            Layer changed = fx;
+            changed.effects.effects[8].size += 1;
+            Effects::expandAll({bg, changed}, &cache);
+            QCOMPARE(cache.computed(), 2);
+            changed = fx;
+            changed.mask = QImage(20, 20, QImage::Format_Grayscale8);
+            changed.mask.fill(128);
+            changed.maskPos = QPoint(60, 40);
+            const std::vector<Layer> m1 = Effects::expandAll({bg, changed}, &cache);
+            QCOMPARE(cache.computed(), 3);
+            changed.maskPos = QPoint(61, 40); // маску сдвинули относительно слоя — край другой
+            Effects::expandAll({bg, changed}, &cache);
+            QCOMPARE(cache.computed(), 4);
+            changed.pos += QPoint(5, 5);       // слой и маску сдвинули вместе — край тот же
+            changed.maskPos += QPoint(5, 5);
+            Effects::expandAll({bg, changed}, &cache);
+            QCOMPARE(cache.computed(), 4);
+            QCOMPARE(Compositor::flatten(m1, page), Compositor::flatten({bg, [&] { Layer l = fx; l.mask = changed.mask; l.maskPos = QPoint(60, 40); return l; }()}, page));
+            // забывается то, что давно не нужно
+            for (int i = 0; i < 40; ++i)
+                cache.nextRound();
+            QCOMPARE(cache.size(), 0);
         }
     }
 

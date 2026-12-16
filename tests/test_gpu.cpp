@@ -1,5 +1,6 @@
 // Показ на видеокарте должен давать ту же картинку, что эталон (Compositor::flatten).
 #include "engine/Compositor.h"
+#include "engine/Effects.h"
 #include "engine/GpuCompositor.h"
 #include <QOffscreenSurface>
 #include <QtTest>
@@ -212,6 +213,56 @@ private slots:
         cg.opacity = 0.8f;
         same("группа с обтравкой по слою", {bg, raster("b2", pattern(30, 30, 1), QPoint(10, 5)), cg}, page);
         same("пустая группа", {bg, group("empty", {}, true), group("empty2", {}, false)}, page);
+    }
+
+    // Слой с эффектами на экране — тот же, что в готовом файле; пока слой не менялся, эффекты заново не считаются
+    void layerEffects() {
+        const QSize page(90, 70);
+        const Layer bg = raster("bg", pattern(90, 70, 6));
+        Layer fx = raster("fx", pattern(40, 30, 4), QPoint(22, 18));
+        fx.opacity = 0.8f;
+        fx.blend = Mode::Screen;
+        Effects::Effect stroke, stroke2, shadow, glow, over;
+        stroke.type = stroke2.type = Effects::Effect::Type::Stroke;
+        stroke.size = 3;
+        stroke.color = QColor(20, 0, 60);
+        stroke2.second = true;
+        stroke2.size = 2;
+        stroke2.color = Qt::white;
+        stroke2.opacity = 0.7;
+        shadow.type = Effects::Effect::Type::DropShadow;
+        shadow.dx = 4;
+        shadow.dy = 5;
+        shadow.size = 5;
+        shadow.opacity = 0.65;
+        shadow.blend = Mode::Multiply;
+        glow.type = Effects::Effect::Type::OuterGlow;
+        glow.size = 7;
+        glow.color = QColor(255, 240, 120);
+        glow.blend = Mode::Screen;
+        over.type = Effects::Effect::Type::InnerShadow;
+        over.size = 4;
+        over.dx = 2;
+        over.dy = 2;
+        over.blend = Mode::Multiply;
+        fx.effects.effects << over << stroke << stroke2 << shadow << glow;
+        fx.effects.fillOpacity = 0.9;
+        const int before = m_gpu->effectsComputed();
+        same("слой с эффектами", {bg, fx}, page);
+        QCOMPARE(m_gpu->effectsComputed(), before + 1);
+        Layer tex = raster("tex", pattern(90, 70, 3));
+        tex.clip = true;
+        tex.blend = Mode::Overlay;
+        same("обтравка по слою с эффектами", {bg, fx, tex}, page);
+        fx.pos += QPoint(6, 4);
+        same("слой с эффектами сдвинут", {bg, fx, tex}, page);
+        QCOMPARE(m_gpu->effectsComputed(), before + 1); // три показа — один расчёт
+        fx.mask = maskImage(30, 20);
+        fx.maskPos = QPoint(30, 22);
+        fx.maskOutside = 255;
+        same("слой с эффектами и маской", {bg, group("g", {fx}, false)}, page);
+        QCOMPARE(m_gpu->effectsComputed(), before + 2);
+        same("после слоёв с эффектами — обычные", {bg}, page);
     }
 
     void dissolveIsExact() {

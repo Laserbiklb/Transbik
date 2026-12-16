@@ -47,6 +47,122 @@ QByteArray storeImage(Project &project, const QImage &image, bool gray, bool *ok
     return key;
 }
 
+// ---- Эффекты слоя: в описании слоя, текстом. Названия — словами, чтобы порядок значений в программе можно было менять. ----
+using Effects::Effect;
+using Effects::Gradient;
+
+template <typename T> struct Named { T value; const char *key; };
+const Named<Effect::Type> kTypes[] = {
+    {Effect::Type::Wear, "wear"}, {Effect::Type::Bevel, "bevel"}, {Effect::Type::Satin, "satin"}, {Effect::Type::InnerGlow, "innerGlow"},
+    {Effect::Type::InnerShadow, "innerShadow"}, {Effect::Type::PatternOverlay, "pattern"}, {Effect::Type::GradientOverlay, "gradient"},
+    {Effect::Type::ColorOverlay, "color"}, {Effect::Type::Stroke, "stroke"}, {Effect::Type::DropShadow, "shadow"},
+    {Effect::Type::OuterGlow, "glow"}, {Effect::Type::Volume, "volume"}};
+const Named<Effect::Position> kPositions[] = {{Effect::Position::Outside, "outside"}, {Effect::Position::Inside, "inside"}, {Effect::Position::Center, "center"}};
+const Named<Effect::WearKind> kWear[] = {{Effect::WearKind::Spots, "spots"}, {Effect::WearKind::Grain, "grain"}, {Effect::WearKind::Scratches, "scratches"}};
+const Named<Gradient::Kind> kGradients[] = {{Gradient::Kind::Linear, "linear"}, {Gradient::Kind::Radial, "radial"}, {Gradient::Kind::Reflected, "reflected"},
+                                            {Gradient::Kind::Diamond, "diamond"}, {Gradient::Kind::Angle, "angle"}};
+template <typename T, size_t N> QString keyOf(const Named<T> (&table)[N], T v) {
+    for (const auto &n : table)
+        if (n.value == v)
+            return QLatin1String(n.key);
+    return {};
+}
+template <typename T, size_t N> bool valueOf(const Named<T> (&table)[N], const QString &key, T &out) {
+    for (const auto &n : table)
+        if (key == QLatin1String(n.key)) {
+            out = n.value;
+            return true;
+        }
+    return false;
+}
+QString colorKey(const QColor &c) { return c.name(QColor::HexArgb); }
+QColor colorOf(const QJsonValue &v, const QColor &fallback) {
+    const QColor c = QColor::fromString(v.toString());
+    return c.isValid() ? c : fallback;
+}
+
+QJsonObject styleToJson(Project &project, const Effects::Style &style, QSet<QByteArray> *used, bool *ok) {
+    QJsonArray list;
+    for (const Effect &e : style.effects) {
+        QJsonArray stops;
+        for (const Gradient::Stop &st : e.gradient.stops)
+            stops << QJsonObject{{"pos", st.pos}, {"color", colorKey(st.color)}};
+        QJsonObject o{{"type", keyOf(kTypes, e.type)}, {"on", e.on}, {"color", colorKey(e.color)}, {"opacity", e.opacity},
+                      {"blend", Blend::key(e.blend)}, {"size", e.size}, {"spread", e.spread}, {"dx", e.dx}, {"dy", e.dy},
+                      {"position", keyOf(kPositions, e.position)}, {"second", e.second}, {"miter", e.miter}, {"knockout", e.knockout},
+                      {"gradient", QJsonObject{{"kind", keyOf(kGradients, e.gradient.kind)}, {"stops", stops}, {"angle", e.gradient.angle},
+                                               {"scale", e.gradient.scale}, {"reverse", e.gradient.reverse}}},
+                      {"useGradient", e.useGradient}, {"patternScale", e.patternScale}, {"fromCenter", e.fromCenter}, {"invert", e.invert},
+                      {"angle", e.angle}, {"altitude", e.altitude}, {"depth", e.depth}, {"soften", e.soften},
+                      {"color2", colorKey(e.color2)}, {"opacity2", e.opacity2}, {"blend2", Blend::key(e.blend2)},
+                      {"wearKind", keyOf(kWear, e.wearKind)}, {"strength", e.strength}, {"seed", qint64(e.seed)}};
+        if (!e.pattern.isNull()) {
+            const QByteArray key = storeImage(project, e.pattern, false, ok);
+            o["pattern"] = QString::fromLatin1(key.toHex());
+            if (used)
+                used->insert(key);
+        }
+        list << o;
+    }
+    return QJsonObject{{"fill", style.fillOpacity}, {"list", list}};
+}
+
+bool styleFromJson(const Project &project, const QJsonObject &o, Effects::Style &style, const QString &layerName, QString *error) {
+    style.fillOpacity = qBound(0.0, o["fill"].toDouble(1.0), 1.0);
+    const QJsonArray list = o["list"].toArray();
+    for (const QJsonValue &v : list) {
+        const QJsonObject j = v.toObject();
+        Effect e;
+        const Effect def;
+        if (!valueOf(kTypes, j["type"].toString(), e.type))
+            continue; // эффект из более новой версии программы: пропускаем, остальное читаем
+        e.on = j["on"].toBool(def.on);
+        e.color = colorOf(j["color"], def.color);
+        e.opacity = qBound(0.0, j["opacity"].toDouble(def.opacity), 1.0);
+        e.blend = Blend::fromKey(j["blend"].toString(), def.blend);
+        e.size = j["size"].toDouble(def.size);
+        e.spread = qBound(0.0, j["spread"].toDouble(def.spread), 1.0);
+        e.dx = j["dx"].toDouble(def.dx);
+        e.dy = j["dy"].toDouble(def.dy);
+        valueOf(kPositions, j["position"].toString(), e.position);
+        e.second = j["second"].toBool(def.second);
+        e.miter = j["miter"].toBool(def.miter);
+        e.knockout = j["knockout"].toBool(def.knockout);
+        const QJsonObject g = j["gradient"].toObject();
+        valueOf(kGradients, g["kind"].toString(), e.gradient.kind);
+        e.gradient.angle = g["angle"].toDouble(def.gradient.angle);
+        e.gradient.scale = g["scale"].toDouble(def.gradient.scale);
+        e.gradient.reverse = g["reverse"].toBool(def.gradient.reverse);
+        const QJsonArray stops = g["stops"].toArray();
+        for (const QJsonValue &sv : stops)
+            e.gradient.stops.append({sv.toObject()["pos"].toDouble(), colorOf(sv.toObject()["color"], Qt::black)});
+        e.useGradient = j["useGradient"].toBool(def.useGradient);
+        if (j.contains("pattern")) {
+            e.pattern = unpackImage(project.blob(QByteArray::fromHex(j["pattern"].toString().toLatin1())));
+            if (e.pattern.isNull()) {
+                if (error)
+                    *error = QStringLiteral("не читается узор эффекта у слоя «%1»").arg(layerName);
+                return false;
+            }
+        }
+        e.patternScale = j["patternScale"].toDouble(def.patternScale);
+        e.fromCenter = j["fromCenter"].toBool(def.fromCenter);
+        e.invert = j["invert"].toBool(def.invert);
+        e.angle = j["angle"].toDouble(def.angle);
+        e.altitude = j["altitude"].toDouble(def.altitude);
+        e.depth = j["depth"].toDouble(def.depth);
+        e.soften = j["soften"].toDouble(def.soften);
+        e.color2 = colorOf(j["color2"], def.color2);
+        e.opacity2 = qBound(0.0, j["opacity2"].toDouble(def.opacity2), 1.0);
+        e.blend2 = Blend::fromKey(j["blend2"].toString(), def.blend2);
+        valueOf(kWear, j["wearKind"].toString(), e.wearKind);
+        e.strength = qBound(0.0, j["strength"].toDouble(def.strength), 1.0);
+        e.seed = quint32(j["seed"].toInteger(def.seed));
+        style.effects.append(e);
+    }
+    return true;
+}
+
 QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, bool *ok) {
     QJsonObject o{{"id", l.id}, {"name", l.name}, {"role", l.role},
                   {"kind", l.kind == Layer::Kind::Group ? "group" : "raster"},
@@ -65,6 +181,8 @@ QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, boo
         if (used)
             used->insert(key);
     }
+    if (!l.effects.effects.isEmpty() || l.effects.fillOpacity < 1.0)
+        o["effects"] = styleToJson(project, l.effects, used, ok);
     if (!l.mask.isNull()) {
         const QByteArray key = storeImage(project, l.mask, true, ok);
         o["mask"] = QJsonObject{{"image", QString::fromLatin1(key.toHex())}, {"x", l.maskPos.x()}, {"y", l.maskPos.y()},
@@ -107,6 +225,8 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
             return false;
         l.pos = QPoint(o["x"].toInt(), o["y"].toInt());
     }
+    if (o.contains("effects") && !styleFromJson(project, o["effects"].toObject(), l.effects, l.name, error))
+        return false;
     if (o.contains("mask")) {
         const QJsonObject m = o["mask"].toObject();
         if (!readImage(m["image"].toString(), l.mask))
@@ -123,6 +243,10 @@ void collect(const QJsonObject &o, QSet<QByteArray> &used) {
         used.insert(QByteArray::fromHex(o["image"].toString().toLatin1()));
     if (o.contains("mask"))
         used.insert(QByteArray::fromHex(o["mask"].toObject()["image"].toString().toLatin1()));
+    const QJsonArray fx = o["effects"].toObject()["list"].toArray();
+    for (const QJsonValue &v : fx)
+        if (v.toObject().contains("pattern"))
+            used.insert(QByteArray::fromHex(v.toObject()["pattern"].toString().toLatin1()));
     const QJsonArray kids = o["children"].toArray();
     for (const QJsonValue &v : kids)
         collect(v.toObject(), used);

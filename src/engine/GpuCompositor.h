@@ -9,6 +9,8 @@
 
 // Складывает слои страницы на видеокарте — для показа. Результат тот же, что у эталона (Compositor::flatten):
 // это проверяет автотест. Работает внутри кадра QRhi (окно программы или кадр «за экраном» в тестах).
+namespace Effects { class Cache; }
+
 class GpuCompositor {
 public:
     explicit GpuCompositor(QRhi *rhi);
@@ -23,7 +25,8 @@ public:
     // Прочитать результат обратно в память (для тестов и сверки). Вызывать в том же кадре после compose;
     // картинка готова после конца кадра.
     void readBack(QRhiCommandBuffer *cb, QRhiReadbackResult *result);
-    int passCount() const { return m_passes; }   // сколько проходов занял последний compose
+    int passCount() const { return m_passes; }
+    int effectsComputed() const;                 // сколько раз эффекты слоёв считались заново (для проверок)   // сколько проходов занял последний compose
 
 private:
     struct Target {
@@ -79,4 +82,6 @@ private:
     std::unique_ptr<QRhiTextureRenderTarget> m_outRt;
     std::unique_ptr<QRhiRenderPassDescriptor> m_outRp;
     QShader m_vs, m_fs;
+    std::unique_ptr<Effects::Cache> m_fx;
+    std::vector<Layer> m_expanded;
 };

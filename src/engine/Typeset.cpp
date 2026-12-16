@@ -1,3 +1,5 @@
+#include <unordered_map>
+#include <climits>
 #include "Typeset.h"
 #include <QHash>
 #include <QPainter>
@@ -1040,56 +1042,10 @@ inline double cubic(double v1, double v2, double v3, double v4, double d) {
 }
 }
 
-QImage rotateLikePillow(const QImage &src, double angleIn) {
+QImage affineLikePillow(const QImage &src, QSize outSize, const double m[6]) {
     Q_ASSERT(src.format() == QImage::Format_RGBA8888);
-    double angle = std::fmod(angleIn, 360.0);
-    if (angle < 0)
-        angle += 360.0;
-    if (angle == 0)
-        return src.copy();
-    int w = src.width(), h = src.height();
-    if (angle == 180 || angle == 90 || angle == 270) {
-        // Pillow здесь просто переставляет точки
-        const bool quarter = angle != 180;
-        QImage out(quarter ? h : w, quarter ? w : h, QImage::Format_RGBA8888);
-        for (int y = 0; y < out.height(); ++y)
-            for (int x = 0; x < out.width(); ++x) {
-                int sx, sy;
-                if (angle == 180) {
-                    sx = w - 1 - x;
-                    sy = h - 1 - y;
-                } else if (angle == 90) { // против часовой
-                    sx = w - 1 - y;
-                    sy = x;
-                } else {
-                    sx = y;
-                    sy = h - 1 - x;
-                }
-                memcpy(out.scanLine(y) + x * 4, src.constScanLine(sy) + sx * 4, 4);
-            }
-        return out;
-    }
-    const double cx = w / 2.0, cy = h / 2.0;
-    const double rad = -(angle * M_PI / 180.0);
-    double m[6] = {round15(std::cos(rad)), round15(std::sin(rad)), 0.0, round15(-std::sin(rad)), round15(std::cos(rad)), 0.0};
-    auto tr = [&](double x, double y, double &ox, double &oy) {
-        ox = m[0] * x + m[1] * y + m[2];
-        oy = m[3] * x + m[4] * y + m[5];
-    };
-    tr(-cx, -cy, m[2], m[5]);
-    m[2] += cx;
-    m[5] += cy;
-    double xs[4], ys[4];
-    const double corners[4][2] = {{0, 0}, {double(w), 0}, {double(w), double(h)}, {0, double(h)}};
-    for (int i = 0; i < 4; ++i)
-        tr(corners[i][0], corners[i][1], xs[i], ys[i]);
-    const int nw = int(std::ceil(*std::max_element(xs, xs + 4)) - std::floor(*std::min_element(xs, xs + 4)));
-    const int nh = int(std::ceil(*std::max_element(ys, ys + 4)) - std::floor(*std::min_element(ys, ys + 4)));
-    double c2, c5;
-    tr(-(nw - w) / 2.0, -(nh - h) / 2.0, c2, c5);
-    m[2] = c2;
-    m[5] = c5;
-    // Pillow поворачивает картинку с умноженной прозрачностью и потом делит обратно
+    const int w = src.width(), h = src.height(), nw = outSize.width(), nh = outSize.height();
+    // Pillow переносит картинку с умноженной прозрачностью и потом делит обратно
     std::vector<uchar> pre(size_t(w) * h * 4);
     for (int y = 0; y < h; ++y) {
         const uchar *in = src.constScanLine(y);
@@ -1158,9 +1114,92 @@ QImage rotateLikePillow(const QImage &src, double angleIn) {
     return out;
 }
 
+void alphaCompositeLikePillow(QImage &dstImg, const QImage &srcImg, QPoint at) {
+    Q_ASSERT(dstImg.format() == QImage::Format_RGBA8888 && srcImg.format() == QImage::Format_RGBA8888);
+    const int PB = 7;
+    for (int y = 0; y < srcImg.height(); ++y) {
+        const int ty = y + at.y();
+        if (ty < 0 || ty >= dstImg.height())
+            continue;
+        const uchar *s = srcImg.constScanLine(y);
+        uchar *d = dstImg.scanLine(ty);
+        for (int x = 0; x < srcImg.width(); ++x) {
+            const int tx = x + at.x();
+            if (tx < 0 || tx >= dstImg.width())
+                continue;
+            const uchar *sp = s + x * 4;
+            uchar *dp = d + tx * 4;
+            if (sp[3] == 0)
+                continue;
+            const quint32 blend = quint32(dp[3]) * (255 - sp[3]);
+            const quint32 outa255 = quint32(sp[3]) * 255 + blend;
+            const quint32 coef1 = quint32(sp[3]) * 255 * 255 * (1u << PB) / outa255;
+            const quint32 coef2 = 255 * (1u << PB) - coef1;
+            for (int b = 0; b < 3; ++b) {
+                const quint32 t = sp[b] * coef1 + dp[b] * coef2 + (0x80u << PB);
+                dp[b] = uchar((((t >> 8) + t) >> 8) >> PB);
+            }
+            const quint32 ta = outa255 + 0x80;
+            dp[3] = uchar(((ta >> 8) + ta) >> 8);
+        }
+    }
+}
+
+QImage rotateLikePillow(const QImage &src, double angleIn) {
+    Q_ASSERT(src.format() == QImage::Format_RGBA8888);
+    double angle = std::fmod(angleIn, 360.0);
+    if (angle < 0)
+        angle += 360.0;
+    if (angle == 0)
+        return src.copy();
+    int w = src.width(), h = src.height();
+    if (angle == 180 || angle == 90 || angle == 270) {
+        // Pillow здесь просто переставляет точки
+        const bool quarter = angle != 180;
+        QImage out(quarter ? h : w, quarter ? w : h, QImage::Format_RGBA8888);
+        for (int y = 0; y < out.height(); ++y)
+            for (int x = 0; x < out.width(); ++x) {
+                int sx, sy;
+                if (angle == 180) {
+                    sx = w - 1 - x;
+                    sy = h - 1 - y;
+                } else if (angle == 90) { // против часовой
+                    sx = w - 1 - y;
+                    sy = x;
+                } else {
+                    sx = y;
+                    sy = h - 1 - x;
+                }
+                memcpy(out.scanLine(y) + x * 4, src.constScanLine(sy) + sx * 4, 4);
+            }
+        return out;
+    }
+    const double cx = w / 2.0, cy = h / 2.0;
+    const double rad = -(angle * M_PI / 180.0);
+    double m[6] = {round15(std::cos(rad)), round15(std::sin(rad)), 0.0, round15(-std::sin(rad)), round15(std::cos(rad)), 0.0};
+    auto tr = [&](double x, double y, double &ox, double &oy) {
+        ox = m[0] * x + m[1] * y + m[2];
+        oy = m[3] * x + m[4] * y + m[5];
+    };
+    tr(-cx, -cy, m[2], m[5]);
+    m[2] += cx;
+    m[5] += cy;
+    double xs[4], ys[4];
+    const double corners[4][2] = {{0, 0}, {double(w), 0}, {double(w), double(h)}, {0, double(h)}};
+    for (int i = 0; i < 4; ++i)
+        tr(corners[i][0], corners[i][1], xs[i], ys[i]);
+    const int nw = int(std::ceil(*std::max_element(xs, xs + 4)) - std::floor(*std::min_element(xs, xs + 4)));
+    const int nh = int(std::ceil(*std::max_element(ys, ys + 4)) - std::floor(*std::min_element(ys, ys + 4)));
+    double c2, c5;
+    tr(-(nw - w) / 2.0, -(nh - h) / 2.0, c2, c5);
+    m[2] = c2;
+    m[5] = c5;
+    return affineLikePillow(src, QSize(nw, nh), m);
+}
+
 // ------------------------------------------------------------------ готовый слой фразы
 Rendered render(const QString &textIn, const QString &path, const Geom &geomIn, const Style &st, QPoint origin, const Mask *free, bool bubble,
-                bool shared, const QList<QPointF> &centers, bool boldAll) {
+                bool shared, const QList<QPointF> &centers, bool boldAll, const Layout *preset) {
     Rendered out;
     Geom geom = geomIn;
     QString text = textIn;
@@ -1230,11 +1269,13 @@ Rendered render(const QString &textIn, const QString &path, const Geom &geomIn, 
     // небольшой наклон — до 6 градусов — вписыванию в пузырь не мешает
     const bool useFree = free && !free->empty() && std::abs(geom.angle) < 6 && !geom.vertical;
     std::optional<Layout> layOpt;
-    if (useFree)
+    if (preset)
+        layOpt = *preset;
+    else if (useFree)
         layOpt = layoutShape(text, path, geom, *free, bubble, shared, sw0, man, centers);
     if (!layOpt)
         layOpt = layoutBox(text, path, geom, 1.0, sw0, man);
-    if (!ownLines.isEmpty())
+    if (!ownLines.isEmpty() && !preset)
         layOpt = layoutFixed(ownLines, path, geom, layOpt->center, useFree ? free : nullptr, sw0, man);
     const Layout lay = *layOpt;
     const auto font = lay.font;
@@ -1415,6 +1456,532 @@ Rendered render(const QString &textIn, const QString &path, const Geom &geomIn, 
     out.shrink = lay.shrink;
     out.lines = lines;
     out.strokeW = sw;
+    return out;
+}
+// ------------------------------------------------------------------ новая раскладка в пузыре
+std::vector<float> edgeDistance(const Mask &free) {
+    // Точное евклидово расстояние (Фельценсвальб — Хуттенлохер): сначала по столбцам, потом по строкам
+    const int W = free.w, H = free.h;
+    const float INF = 1e20f;
+    std::vector<float> g(size_t(W) * H);
+    for (int x = 0; x < W; ++x) {
+        // по столбцу: расстояние до ближайшей занятой точки сверху и снизу; край картинки — занято
+        int d = 0;
+        for (int y = 0; y < H; ++y) {
+            d = free.at(x, y) ? d + 1 : 0;
+            g[size_t(y) * W + x] = float(d);
+        }
+        d = 0;
+        for (int y = H - 1; y >= 0; --y) {
+            d = free.at(x, y) ? d + 1 : 0;
+            g[size_t(y) * W + x] = qMin(g[size_t(y) * W + x], float(d));
+        }
+    }
+    std::vector<float> out(size_t(W) * H);
+    std::vector<float> f(size_t(W) + 2), z(size_t(W) + 3);
+    std::vector<int> v(size_t(W) + 2);
+    for (int y = 0; y < H; ++y) {
+        // столбцы −1 и W — занятые (край картинки)
+        const int n = W + 2;
+        for (int i = 0; i < n; ++i) {
+            const float gv = (i == 0 || i == n - 1) ? 0.0f : g[size_t(y) * W + (i - 1)];
+            f[size_t(i)] = gv >= INF ? INF : gv * gv;
+        }
+        int k = 0;
+        v[0] = 0;
+        z[0] = -INF;
+        z[1] = INF;
+        for (int q = 1; q < n; ++q) {
+            float sInt;
+            while (true) {
+                const int p = v[size_t(k)];
+                sInt = ((f[size_t(q)] + float(q) * q) - (f[size_t(p)] + float(p) * p)) / (2.0f * q - 2.0f * p);
+                if (sInt <= z[size_t(k)] && k > 0)
+                    --k;
+                else
+                    break;
+            }
+            ++k;
+            v[size_t(k)] = q;
+            z[size_t(k)] = sInt;
+            z[size_t(k) + 1] = INF;
+        }
+        k = 0;
+        for (int q = 1; q < n - 1; ++q) {
+            while (z[size_t(k) + 1] < float(q))
+                ++k;
+            const int p = v[size_t(k)];
+            out[size_t(y) * W + (q - 1)] = std::sqrt(float(q - p) * (q - p) + f[size_t(p)]);
+        }
+    }
+    return out;
+}
+
+namespace {
+// Короткие служебные слова: в конце строки смотрятся оторванными от своего слова
+bool isFunctionWord(const QString &w) {
+    static const QSet<QString> set{"в", "во", "на", "и", "а", "но", "не", "ни", "с", "со", "к", "ко", "у", "о", "об", "за", "из", "от", "по", "до", "для",
+                                   "что", "как", "же", "бы", "ли", "да", "то", "без", "при", "над", "под", "про", "я", "ты", "мы", "он", "вы",
+                                   "a", "an", "the", "of", "to", "in", "on", "at", "and", "or", "but", "is", "i"};
+    QString t = w.toLower();
+    while (!t.isEmpty() && !t.back().isLetter())
+        t.chop(1);
+    return set.contains(t);
+}
+int letterCount(const QString &s) {
+    int n = 0;
+    for (QChar c : s)
+        n += c.isLetter();
+    return n;
+}
+struct Broken { QStringList lines; double slack = 0, penalty = 0; int soft = 0; bool ok = false; };
+
+// Лучшее разбиение кусков ровно на widths.size() строк: перебор всех разбиений (динамическое программирование)
+// lengths — запомненные ширины строк из кусков [a, b) для этого размера (одни и те же строки меряются сотни раз)
+Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vector<double> &widths, std::vector<double> &lengths) {
+    const int n = int(widths.size()), m = int(ps.size());
+    Broken res;
+    if (m < n || n == 0)
+        return res;
+    const double BAD = 1e18;
+    struct Cell { double cost = 1e18, slack = 0, pen = 0; int from = -1; };
+    std::vector<std::vector<Cell>> dp(size_t(n) + 1, std::vector<Cell>(size_t(m) + 1));
+    dp[0][0].cost = 0;
+    auto lineText = [&](int a, int b) { // куски [a, b)
+        QString t;
+        for (int k = a; k < b; ++k)
+            t += ((ps[k].space && k > a) ? QStringLiteral(" ") : QString()) + ps[k].text;
+        if (ps[b - 1].soft)
+            t += QLatin1Char('-');
+        return t;
+    };
+    for (int i = 1; i <= n; ++i) {
+        for (int b = i; b <= m - (n - i); ++b) {
+            for (int a = b - 1; a >= i - 1; --a) {
+                if (dp[size_t(i) - 1][size_t(a)].cost >= BAD)
+                    continue;
+                double &memo = lengths[size_t(a) * (size_t(m) + 1) + size_t(b)];
+                if (memo < 0)
+                    memo = font.length(lineText(a, b));
+                const double len = memo;
+                if (len > widths[size_t(i) - 1])
+                    break; // длиннее уже не влезет
+                const double fill = len / widths[size_t(i) - 1];
+                double slack = (1 - fill) * (1 - fill);
+                double pen = 0;
+                const bool last = i == n;
+                bool oneWord = true;
+                for (int k = a + 1; k < b && oneWord; ++k)
+                    oneWord = !ps[k].space;
+                if (n > 1 && oneWord && !ps[b - 1].soft && b - a == 1 && (letterCount(ps[a].text) <= 3 || isFunctionWord(ps[a].text)))
+                    pen += 0.20;                                  // одинокое короткое или служебное слово на строке
+                if (!last) {
+                    const Piece &endPiece = ps[b - 1];
+                    if (endPiece.soft)
+                        pen += 0.34;                              // слово разорвано по слогам: только ради заметно более крупных букв
+                    else if (!ps[b].space)                         // разрыв по собственному дефису слова;
+                        pen += (letterCount(endPiece.text) <= 2 || letterCount(ps[b].text) <= 2) ? 0.45 : 0.30; // «ВА-А-АУ» рвать хуже, чем «КАК-НИБУДЬ»
+                    else {
+                        const QChar e = endPiece.text.isEmpty() ? QChar() : endPiece.text.back();
+                        if (QStringLiteral(".!?…").contains(e))
+                            pen -= 0.08;                          // конец предложения — лучшее место для разрыва
+                        else if (QStringLiteral(",:;—").contains(e))
+                            pen -= 0.05;                          // после запятой тоже хорошо
+                        else if (isFunctionWord(endPiece.text) && !oneWord)
+                            pen += 0.11;                          // предлог или союз в конце строки
+                    }
+                } else if (n > 1 && fill < 0.3) {
+                    pen += 0.05;                                  // последняя строка-огрызок
+                }
+                // разрыв по смыслу: начало нового предложения не оставляем хвостом в конце строки,
+                // а конец предложения — одиноким словом в начале следующей
+                auto endsSentence = [&](int k) {
+                    const QString &w = ps[k].text;
+                    return !ps[k].soft && !w.isEmpty() && QStringLiteral(".!?…").contains(w.back()) && (k + 1 >= m || ps[k + 1].space);
+                };
+                if (!last && b - a >= 2 && endsSentence(b - 2) && !endsSentence(b - 1))
+                    pen += 0.14;
+                if (i > 1 && b - a >= 2 && endsSentence(a) && !endsSentence(a - 1))
+                    pen += 0.10;
+                const Cell &prev = dp[size_t(i) - 1][size_t(a)];
+                const double cost = prev.cost + slack + pen * 6.0;
+                Cell &cur = dp[size_t(i)][size_t(b)];
+                if (cost < cur.cost - 1e-12) {
+                    cur.cost = cost;
+                    cur.slack = prev.slack + slack;
+                    cur.pen = prev.pen + pen;
+                    cur.from = a;
+                }
+            }
+        }
+    }
+    if (dp[size_t(n)][size_t(m)].cost >= BAD)
+        return res;
+    QStringList lines;
+    int b = m;
+    for (int i = n; i >= 1; --i) {
+        const int a = dp[size_t(i)][size_t(b)].from;
+        lines.prepend(lineText(a, b));
+        res.soft += ps[b - 1].soft && i < n;
+        b = a;
+    }
+    res.lines = lines;
+    res.slack = dp[size_t(n)][size_t(m)].slack;
+    res.penalty = dp[size_t(n)][size_t(m)].pen;
+    res.ok = true;
+    return res;
+}
+}
+
+static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QString &path, const Mask &bubble, const BubbleOptions &opt);
+
+std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+    if (splitWs(text).isEmpty() || whole.empty())
+        return std::nullopt;
+    // работаем только с прямоугольником вокруг пузыря: страница большая, пузырь маленький
+    int x0 = whole.w, y0 = whole.h, x1 = -1, y1 = -1;
+    for (int y = 0; y < whole.h; ++y)
+        for (int x = 0; x < whole.w; ++x)
+            if (whole.at(x, y)) {
+                x0 = qMin(x0, x);
+                x1 = qMax(x1, x);
+                y0 = qMin(y0, y);
+                y1 = qMax(y1, y);
+            }
+    if (x1 < 0)
+        return std::nullopt;
+    Mask m;
+    m.w = x1 - x0 + 1;
+    m.h = y1 - y0 + 1;
+    m.bits.resize(size_t(m.w) * m.h);
+    for (int y = 0; y < m.h; ++y)
+        for (int x = 0; x < m.w; ++x)
+            m.bits[size_t(y) * m.w + x] = whole.at(x + x0, y + y0);
+    auto out = layoutBubbleIn(text, path, m, opt);
+    for (int grow = 0; !out && grow < 5; ++grow) {
+        // совсем не помещается (фраза длинная, пузырь крошечный): кладём по прямоугольнику пузыря, с каждым кругом шире,
+        // и помечаем, что текст не поместился, — программа покажет это человеку
+        const int padX = m.w * grow / 2, padY = m.h * grow / 2;
+        Mask box;
+        box.w = m.w + 2 * padX;
+        box.h = m.h + 2 * padY;
+        box.bits.assign(size_t(box.w) * box.h, 1);
+        BubbleOptions loose = opt;
+        loose.minAir = 0.0;
+        out = layoutBubbleIn(text, path, box, loose);
+        if (out) {
+            out->layout.center = *out->layout.center - QPointF(padX, padY);
+            out->fits = false;
+        }
+    }
+    if (out)
+        out->layout.center = *out->layout.center + QPointF(x0, y0);
+    return out;
+}
+
+static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QString &path, const Mask &bubble, const BubbleOptions &opt) {
+    const int W = bubble.w, H = bubble.h;
+    const std::vector<float> dt = edgeDistance(bubble);
+    float dmax = 0;
+    for (float v : dt)
+        dmax = qMax(dmax, v);
+    if (dmax < 3)
+        return std::nullopt;
+    // Тело пузыря без хвостика: «ядро» — точки далеко от края; тело — всё, что рядом с ядром
+    const float core = 0.45f * dmax;
+    Mask coreMask;
+    coreMask.w = W;
+    coreMask.h = H;
+    coreMask.bits.resize(size_t(W) * H);
+    for (size_t k = 0; k < dt.size(); ++k)
+        coreMask.bits[k] = dt[k] < core; // «свободно» там, где НЕ ядро: расстояние до ядра
+    const std::vector<float> toCore = edgeDistance(coreMask);
+    std::vector<quint8> body(size_t(W) * H);
+    double sx = 0, sy = 0;
+    qint64 cnt = 0;
+    int bodyTop = H, bodyBot = -1;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const size_t k = size_t(y) * W + x;
+            // точка ядра: toCore = 0; рядом с ядром: ближе, чем радиус ядра
+            body[k] = bubble.at(x, y) && (dt[k] >= core || toCore[k] <= core + 1.0f);
+            if (body[k]) {
+                sx += x;
+                sy += y;
+                ++cnt;
+                bodyTop = qMin(bodyTop, y);
+                bodyBot = qMax(bodyBot, y);
+            }
+        }
+    if (cnt < 50)
+        return std::nullopt;
+    const double bodyCx = sx / double(cnt), bodyCy = sy / double(cnt);
+    // самое просторное место тела (для сдвоенных и кривых пузырей середина тела может попасть в перемычку)
+    double roomX = bodyCx, roomY = bodyCy;
+    {
+        float best = -1;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                if (dt[size_t(y) * W + x] > best) {
+                    best = dt[size_t(y) * W + x];
+                    roomX = x;
+                    roomY = y;
+                }
+    }
+    double cx = bodyCx, cy0 = bodyCy;
+    int icx = int(std::lround(cx));
+    const double ratio = capRatio(path);
+    QString letters;
+    for (QChar c : text)
+        if (!c.isSpace())
+            letters += c;
+
+    const QList<Piece> piecesPlain = makePieces(text, false), piecesHyph = makePieces(text, true);
+    std::unordered_map<int, std::vector<double>> lengthMemo;
+    std::unordered_map<int, std::pair<double, double>> extents;
+    QString uniqueLetters;
+    for (QChar c : letters)
+        if (!uniqueLetters.contains(c))
+            uniqueLetters += c;
+    double airK = opt.minAir;
+    std::vector<float> reachR(size_t(W) * H), reachL(size_t(W) * H);
+    struct Cand { int size = 0; Broken br; double cx = 0, cy = 0, pitch = 0, cap = 0, letter = 0, air = 0, score = -1e18; };
+    auto tryAt = [&](int size, int n, double cy, bool hyph, double pitchK) -> std::optional<Cand> {
+        const auto font = fontAt(path, size);
+        if (!font)
+            return std::nullopt;
+        const double cap = font->size() * ratio;
+        // хвосты (Щ, Д, у) и значки над буквами (Й, Ё) этой фразы: место под них сверху и снизу блока
+        auto ext = extents.find(size);
+        if (ext == extents.end()) {
+            const QRect box = font->bbox(uniqueLetters);
+            ext = extents.emplace(size, std::pair<double, double>(qMax(0.0, -box.top() - cap), qMax(0.0, double(box.bottom())))).first;
+        }
+        const double over = ext->second.first, under = ext->second.second;
+        const double pitch = qMax(cap * pitchK, cap * 1.1 + 2 * opt.stroke);
+        const double letter = font->length(letters) / qMax(1, int(letters.size())); // средняя ширина буквы этой фразы
+        const double air = airK * letter + opt.stroke;
+        const double bh = pitch * (n - 1) + cap;
+        const double top = cy - bh / 2.0;
+        std::vector<double> widths;
+        for (int i = 0; i < n; ++i) {
+            // полоса строки с запасом на хвосты букв (у, р, щ) и на значки над буквами (й, ё)
+            const int y0 = int(std::floor(top + i * pitch - over)), y1 = int(std::ceil(top + i * pitch + cap + under));
+            if (y0 < 0 || y1 >= H)
+                return std::nullopt;
+            double half = 1e9;
+            for (int y = y0; y <= y1; ++y) {
+                // свободный участок строки точек вокруг оси блока, на расстоянии воздуха от края тела:
+                // по заранее посчитанным «наименьшим расстояниям до края при движении от оси» — поиск делением пополам
+                const float need = float(air);
+                const float *right = &reachR[size_t(y) * size_t(W)], *left = &reachL[size_t(y) * size_t(W)];
+                const int nr = W - icx, nl = icx + 1;
+                if (right[0] < need)
+                    return std::nullopt;
+                const int kr = int(std::partition_point(right, right + nr, [need](float v) { return v >= need; }) - right) - 1;
+                const int kl = int(std::partition_point(left, left + nl, [need](float v) { return v >= need; }) - left) - 1;
+                half = qMin(half, qMin(cx - (icx - kl), double(icx + kr) - cx));
+            }
+            if (half * 2 <= cap)
+                return std::nullopt;
+            widths.push_back(half * 2);
+        }
+        const QList<Piece> &ps = hyph ? piecesHyph : piecesPlain;
+        // весь текст одной строкой заведомо не короче суммы строк: если не лезет в сумму ширин — дальше не считаем
+        std::vector<double> &lengths = lengthMemo[size * 2 + int(hyph)];
+        if (lengths.empty())
+            lengths.assign((size_t(ps.size()) + 1) * (size_t(ps.size()) + 1), -1.0);
+        double room = 0;
+        for (double w : widths)
+            room += w;
+        if (font->length(letters) > room)
+            return std::nullopt;
+        Broken br = breakLines(ps, *font, widths, lengths);
+        if (!br.ok)
+            return std::nullopt;
+        Cand c;
+        c.size = size;
+        c.br = br;
+        c.cx = cx;
+        c.cy = cy;
+        c.pitch = pitch;
+        c.cap = cap;
+        c.letter = letter;
+        c.air = air;
+        return c;
+    };
+    const double bodyH = bodyBot - bodyTop + 1;
+    QList<double> cys;
+    struct Prof { int x0 = 0; std::vector<int> top, bot; };
+    QHash<QString, Prof> profMemo; // ссылки на значения QHash живут, пока в него не добавляют: берём указатели только в пределах одного вызова
+    // Какой шаг строк нужен, чтобы буквы соседних строк не сталкивались: смотрим настоящие очертания строк
+    // (нижний край верхней строки и верхний край нижней — по каждому столбцу точек)
+    auto needPitch = [&](const Cand &c) -> double {
+        const auto font = fontAt(path, c.size);
+        const double gap = qMax(1.5, c.cap * 0.09) + 2 * opt.stroke;
+        std::vector<const Prof *> profs;
+        for (const QString &line : c.br.lines) {
+            const QString key = QString::number(c.size) + QLatin1Char('|') + line;
+            auto known = profMemo.find(key);
+            if (known != profMemo.end()) {
+                profs.push_back(&known.value());
+                continue;
+            }
+            const FontFace::TextMask tm = font->mask(line, 0, QStringLiteral("ms"));
+            Prof pr;
+            pr.x0 = tm.offsetX;
+            const int w = tm.image.width(), h = tm.image.height();
+            pr.top.assign(size_t(w), INT_MAX);
+            pr.bot.assign(size_t(w), INT_MIN);
+            for (int y = 0; y < h; ++y) {
+                const uchar *row = tm.image.constScanLine(y);
+                for (int x = 0; x < w; ++x)
+                    if (row[x] > 48) {
+                        pr.top[size_t(x)] = qMin(pr.top[size_t(x)], y + tm.offsetY);
+                        pr.bot[size_t(x)] = qMax(pr.bot[size_t(x)], y + tm.offsetY);
+                    }
+            }
+            profs.push_back(&profMemo.insert(key, std::move(pr)).value());
+        }
+        double need = 0;
+        const int reach = qMax(1, int(std::ceil(gap))); // буквы не должны сближаться и наискосок
+        for (size_t i = 0; i + 1 < profs.size(); ++i) {
+            const Prof &a = *profs[i], &b = *profs[i + 1];
+            for (int k = 0; k < int(a.bot.size()); ++k) {
+                if (a.bot[size_t(k)] == INT_MIN)
+                    continue;
+                for (int dx = -reach; dx <= reach; ++dx) {
+                    const int j = k + a.x0 - b.x0 + dx;
+                    if (j < 0 || j >= int(b.top.size()) || b.top[size_t(j)] == INT_MAX)
+                        continue;
+                    need = qMax(need, double(a.bot[size_t(k)] - b.top[size_t(j)]) + 1 + gap);
+                }
+            }
+        }
+        return need;
+    };
+    // Самый крупный размер, при котором фраза ложится в n строк (деление пополам по размеру), пока без проверки столкновений строк
+    auto largest = [&](int n, bool hyph) -> std::optional<Cand> {
+        const int top = qMin(opt.maxSize, int(bodyH / qMax(0.05, ratio)) + 2);
+        std::optional<Cand> best;
+        for (double cy : cys) {
+            int lo = 5, hi = top;
+            if (best) { // сдвинутый блок интересен, только если он крупнее уже найденного
+                lo = best->size + 1;
+                if (!tryAt(lo, n, cy, hyph, opt.spacing))
+                    continue;
+            }
+            std::optional<Cand> got;
+            while (lo <= hi) {
+                const int mid = (lo + hi) / 2;
+                auto c = tryAt(mid, n, cy, hyph, opt.spacing);
+                if (c) {
+                    got = c;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if (got && (!best || got->size > best->size))
+                best = got;
+        }
+        return best;
+    };
+    // Раздвигаем строки, если буквы сталкиваются; если из-за этого блок не влез — уменьшаем буквы
+    auto settle = [&](std::optional<Cand> best, int n, bool hyph) -> std::optional<Cand> {
+        for (int round = 0; best && round < 8; ++round) {
+            const double need = needPitch(*best);
+            if (need <= best->pitch + 1e-6)
+                break;
+            const double k = need / best->cap + 1e-4;
+            std::optional<Cand> got;
+            for (int size = best->size; size >= 5 && !got; --size)
+                got = tryAt(size, n, best->cy, hyph, k);
+            best = got;
+        }
+        return best;
+    };
+    // Оценка: размер важнее всего; изъяны разбиения «стоят» как уменьшение букв; при равенстве — ровнее заполнение.
+    // Переносы по слогам: решиться на первый — дорого (нужны буквы крупнее примерно на треть), каждый следующий — дешевле.
+    auto scoreOf = [&](const Cand &c, int n, int spot) {
+        const int soft = c.br.soft;
+        const double softCost = soft > 0 ? 0.28 + 0.07 * (soft - 1) : 0.0;
+        return std::log(double(c.size)) - (c.br.penalty - 0.34 * soft + softCost) - 0.02 * c.br.slack / n
+               - (spot ? 0.10 : 0.0); // уходить с середины тела — только ради заметно более крупных букв
+    };
+    std::optional<Cand> pick;
+    const bool sameSpot = std::hypot(roomX - bodyCx, roomY - bodyCy) < 0.06 * std::sqrt(double(cnt));
+    auto search = [&]() {
+        pick.reset();
+        for (int spot = 0; spot < (sameSpot ? 1 : 2); ++spot) {
+            cx = spot ? roomX : bodyCx;
+            cy0 = spot ? roomY : bodyCy;
+            icx = qBound(0, int(std::lround(cx)), W - 1);
+            lengthMemo.clear();
+            for (int y = 0; y < H; ++y) {
+                // reachR[y][k] — наименьшее расстояние до края на отрезке от оси до точки ось+k (вне тела — 0); reachL — влево
+                float run = 1e9f;
+                for (int k = 0; icx + k < W; ++k) {
+                    const size_t at = size_t(y) * W + size_t(icx + k);
+                    run = qMin(run, body[at] ? dt[at] : 0.0f);
+                    reachR[size_t(y) * W + size_t(k)] = run;
+                }
+                run = 1e9f;
+                for (int k = 0; icx - k >= 0; ++k) {
+                    const size_t at = size_t(y) * W + size_t(icx - k);
+                    run = qMin(run, body[at] ? dt[at] : 0.0f);
+                    reachL[size_t(y) * W + size_t(k)] = run;
+                }
+            }
+            cys = QList<double>{cy0, cy0 - 0.04 * bodyH, cy0 + 0.04 * bodyH};
+            // сначала все варианты (число строк × с переносами и без) без проверки столкновений — это верхняя оценка;
+            // потом проверяем по убыванию оценки и останавливаемся, когда оставшиеся уже не могут выиграть
+            struct Draft { Cand c; int n; bool hyph; double bound; };
+            std::vector<Draft> drafts;
+            for (bool hyph : {false, true}) {
+                const int maxLines = qMin(14, int((hyph ? piecesHyph : piecesPlain).size()));
+                for (int n = 1; n <= maxLines; ++n)
+                    if (auto c = largest(n, hyph))
+                        drafts.push_back({*c, n, hyph, scoreOf(*c, n, spot)});
+            }
+            std::stable_sort(drafts.begin(), drafts.end(), [](const Draft &a, const Draft &b) { return a.bound > b.bound; });
+            for (const Draft &d : drafts) {
+                if (pick && d.bound <= pick->score + 1e-12)
+                    break;
+                std::optional<Cand> c = settle(d.c, d.n, d.hyph);
+                if (!c)
+                    continue;
+                c->score = scoreOf(*c, d.n, spot);
+                if (!pick || c->score > pick->score + 1e-12)
+                    pick = c;
+            }
+        }
+    };
+    // Воздух до края: как задано; если фраза совсем не помещается — уступаем воздух, но за край не выходим
+    bool fits = true;
+    for (double k : {opt.minAir, opt.minAir * 0.5, 0.12}) {
+        airK = k;
+        search();
+        if (pick)
+            break;
+        fits = false;
+        extents.clear();
+    }
+    if (!pick)
+        return std::nullopt;
+    BubbleLayout out;
+    out.layout.font = fontAt(path, pick->size);
+    out.layout.lines = pick->br.lines;
+    out.layout.pitch = pick->pitch;
+    out.layout.cap = pick->cap;
+    out.layout.shrink = 1.0;
+    out.layout.center = QPointF(pick->cx, pick->cy);
+    for (int k = 0; k + 1 < out.layout.lines.size(); ++k)
+        out.layout.hyph += out.layout.lines[k].endsWith(QLatin1Char('-'));
+    out.air = pick->air;
+    out.letter = pick->letter;
+    out.penalty = pick->br.penalty;
+    out.fits = fits;
     return out;
 }
 }

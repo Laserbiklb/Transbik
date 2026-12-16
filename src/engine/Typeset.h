@@ -63,6 +63,8 @@ struct Style {
     QString stroke;             // пусто — обводки нет
     double strokeW = 0;
     bool strokeManual = false;  // толщина обводки задана вручную, в точках
+    QStringList wordColors;     // свои цвета слов (из markStyles)
+    QList<LetterFix> letterAdj; // правки отдельных букв (из markStyles)
 };
 struct Rendered {
     QImage layer;               // RGBA без умножения на прозрачность
@@ -74,12 +76,40 @@ struct Rendered {
     bool approx = false;        // было то, что рисуется не точка в точку со старой программой (волнистая черта линией)
     bool unsupported = false;   // в тексте есть оформление, которое рисуется на следующих шагах (курсив, цвет слов, правка букв)
 };
+// ---- Новая раскладка в пузыре (своя, не из старого Transbik) ----
+// Правила, от важного к менее важному: текст внутри пузыря с воздухом до края не меньше ширины буквы; буквы как можно
+// крупнее; блок по центру тела пузыря (хвостик не в счёт); строки повторяют форму пузыря; слова не рвутся без нужды;
+// нет одиноких коротких слов на строке и предлогов в конце строки; знаки препинания остаются в конце строки;
+// одна и та же фраза всегда ложится одинаково.
+struct BubbleOptions {
+    double spacing = 1.25;      // шаг строк в высотах прописной буквы
+    double stroke = 0;          // толщина обводки букв, точки (занимает место)
+    double minAir = 1.0;        // воздух до края пузыря, в ширинах буквы (от 1 до 1,5)
+    int maxSize = 400;
+};
+struct BubbleLayout {
+    Layout layout;              // шрифт, строки, шаг, высота букв, центр
+    double air = 0;             // получившийся наименьший воздух до края, в точках
+    double letter = 0;          // ширина буквы этого размера, в точках
+    double penalty = 0;         // сумма штрафов разбиения (0 — идеально)
+    bool fits = true;           // false — фраза не помещается в пузырь по правилам (воздух уменьшен или текст выходит за край)
+};
+std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});
+// Точное расстояние от каждой свободной точки до края свободного места (за границей маски — занято)
+std::vector<float> edgeDistance(const Mask &free);
+
 // Нарисовать перевод — как render() старого Transbik без ручных правок и эффектов.
 // text — после prepareText и markStyles; origin — левый верхний угол куска страницы, в чьих координатах geom и free.
 Rendered render(const QString &text, const QString &fontPath, const Geom &geom, const Style &style, QPoint origin,
-                const Mask *free = nullptr, bool bubble = false, bool shared = false, const QList<QPointF> &centers = {}, bool boldAll = false);
+                const Mask *free = nullptr, bool bubble = false, bool shared = false, const QList<QPointF> &centers = {}, bool boldAll = false,
+                const Layout *preset = nullptr /* готовая раскладка (новая) вместо расчёта по-старому */);
 // Поворот картинки RGBA на угол (градусы против часовой) с расширением холста — как Image.rotate(BICUBIC, expand=True) в Pillow
 QImage rotateLikePillow(const QImage &rgba, double angle);
+// Кирпичики рисования, повторяющие Pillow (открыты для автотестов):
+// картинка RGBA через матрицу (x_исх = a·x + b·y + c, y_исх = d·x + e·y + f) с бикубическим сглаживанием
+QImage affineLikePillow(const QImage &rgba, QSize outSize, const double m[6]);
+// положить src поверх dst (как Image.alpha_composite), src целиком внутри dst по месту at
+void alphaCompositeLikePillow(QImage &dst, const QImage &src, QPoint at);
 
 // Кирпичики (открыты для автотестов)
 QList<int> hyphenPoints(const QString &word);

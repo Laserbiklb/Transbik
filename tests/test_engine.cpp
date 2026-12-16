@@ -533,6 +533,33 @@ RenderGolden runRenderGolden(const QString &dir, const QString &fontDir, const Q
     }
     return res;
 }
+std::vector<Typeset::Mask> readMasks(const QString &file) {
+    std::vector<Typeset::Mask> masks;
+    QFile mf(file);
+    if (!mf.open(QIODevice::ReadOnly))
+        return masks;
+    const QByteArray mb = mf.readAll();
+    auto u32 = [&](qsizetype at) { return quint32(uchar(mb[at])) | (quint32(uchar(mb[at + 1])) << 8) | (quint32(uchar(mb[at + 2])) << 16) | (quint32(uchar(mb[at + 3])) << 24); };
+    qsizetype at = 4;
+    for (quint32 i = 0, n = u32(0); i < n; ++i) {
+        Typeset::Mask m;
+        m.h = int(u32(at));
+        m.w = int(u32(at + 4));
+        at += 8;
+        const int rowBytes = (m.w + 7) / 8;
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = (uchar(mb[at + qsizetype(y) * rowBytes + x / 8]) >> (7 - x % 8)) & 1;
+        at += qsizetype(rowBytes) * m.h;
+        masks.push_back(std::move(m));
+    }
+    return masks;
+}
+const QStringList kBubbleTexts{"ПРИВЕТ!", "ЧТО?", "Я НЕ ЗНАЮ, ЧТО ТЕБЕ СКАЗАТЬ.", "ЭТО БЫЛО НЕВЕРОЯТНО! ДАВАЙ ПОВТОРИМ КАК-НИБУДЬ ЕЩЁ РАЗ.",
+                               "А Я ВОТ ДУМАЮ, ЧТО МЫ ЗРЯ СЮДА ПРИШЛИ", "ВА-А-АУ! ЭТО МОРЕ!", "ОНО ТАКОЕ СИНЕЕ!", "КАКАЯ КРАСОТА",
+                               "И ЧТО МЫ БУДЕМ ДЕЛАТЬ ДАЛЬШЕ, ЕСЛИ НИКТО НЕ ПРИДЁТ ДО САМОГО ВЕЧЕРА?", "ТЫ ЭТО ВИДЕЛ? ВОТ ЭТО ДА!", "НЕТ",
+                               "ПОДОЖДИ МИНУТКУ, Я СЕЙЧАС ВЕРНУСЬ И ВСЁ ОБЪЯСНЮ", "ДОСТОПРИМЕЧАТЕЛЬНОСТИ ЗДЕСЬ ПРОСТО ВОСХИТИТЕЛЬНЫЕ"};
 QImage decoded(const QByteArray &d) {
     QImage img;
     img.loadFromData(d);
@@ -1628,6 +1655,170 @@ private slots:
             qInfo().noquote() << QString("Слой фразы (%1): сверено %2, точка в точку %3, с волнистой чертой (место то же) %4, не совпало %5").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.exact).arg(l.approx).arg(l.bad);
             QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
         }
+    }
+    // ---- Новая раскладка в пузыре: проверка правил ----
+    void bubbleLayoutRules() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        const std::vector<Typeset::Mask> masks = readMasks(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/layout/masks.bin"));
+        QVERIFY(masks.size() > 50);
+        int done = 0, none = 0, unfit = 0, outside = 0, tight = 0, lonely = 0, prepEnd = 0, multi = 0, hyph = 0;
+        double worstAir = 1e9;
+        qint64 layoutNs = 0, slowest = 0;
+        QElapsedTimer timer;
+        timer.start();
+        for (size_t mi = 0; mi < masks.size(); mi += 2) {
+            const Typeset::Mask &m = masks[mi];
+            const QString text = kBubbleTexts[int(mi / 2) % kBubbleTexts.size()];
+            QElapsedTimer one;
+            one.start();
+            const auto lay = Typeset::layoutBubble(text, font, m);
+            layoutNs += one.nsecsElapsed();
+            slowest = qMax(slowest, one.nsecsElapsed());
+            if (!lay) {
+                ++none;
+                continue;
+            }
+            ++done;
+            // одна и та же фраза всегда ложится одинаково
+            const auto again = Typeset::layoutBubble(text, font, m);
+            QVERIFY(again && again->layout.lines == lay->layout.lines && again->layout.font->size() == lay->layout.font->size());
+            // строки собираются обратно в ту же фразу (ничего не потеряно и не добавлено, кроме дефисов переноса)
+            QString joined = lay->layout.lines.join(' ');
+            if (lay->layout.hyph == 0)
+                QCOMPARE(QString(joined).remove(' '), QString(text).remove(' '));
+            hyph += lay->layout.hyph;
+            // рисуем и смотрим: все закрашенные точки внутри пузыря и не ближе к краю, чем положено
+            Typeset::Geom g;
+            g.cx = lay->layout.center->x();
+            g.cy = lay->layout.center->y();
+            g.w = 10;
+            g.h = 10;
+            g.cap = lay->layout.cap;
+            const Typeset::Rendered r = Typeset::render(text, font, g, Typeset::Style(), QPoint(0, 0), nullptr, true, false, {}, false, &lay->layout);
+            const std::vector<float> dt = Typeset::edgeDistance(m);
+            double minAir = 1e9;
+            bool out = false;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    if (r.layer.constScanLine(y)[x * 4 + 3] < 128)
+                        continue;
+                    const int px = x + r.left, py = y + r.top;
+                    if (px < 0 || py < 0 || px >= m.w || py >= m.h || !m.at(px, py)) {
+                        out = true;
+                        continue;
+                    }
+                    minAir = qMin(minAir, double(dt[size_t(py) * m.w + px]));
+                }
+            if (!lay->fits) { // фраза не помещается по правилам: программа это помечает, правила воздуха тут не проверяются
+                ++unfit;
+                continue;
+            }
+            outside += out;
+            if (!out) {
+                worstAir = qMin(worstAir, minAir / lay->letter);
+                tight += minAir < 0.85 * lay->letter; // допуск на округление до точек
+            }
+            if (lay->layout.lines.size() > 1) {
+                ++multi;
+                for (int k = 0; k < lay->layout.lines.size(); ++k) {
+                    const QString l = lay->layout.lines[k];
+                    int letters = 0;
+                    for (QChar c : l)
+                        letters += c.isLetter();
+                    lonely += !l.contains(' ') && letters <= 2;
+                    const QString lastWord = l.section(' ', -1);
+                    if (k + 1 < lay->layout.lines.size() && l.contains(' ') && QStringList{"И", "А", "В", "НА", "НЕ", "ЧТО", "С", "К", "У", "ДО", "Я"}.contains(lastWord))
+                        ++prepEnd;
+                }
+            }
+        }
+        qInfo().noquote() << QString("Новая раскладка: пузырей %1 (нет раскладки %2, помечено «не помещается» %11), за краем %3, воздуха меньше ширины буквы %4, наименьший воздух %5 ширины буквы, "
+                                     "одиноких коротких слов %6, предлогов в конце строки %7 (многострочных %8), переносов по слогам %9, %10 мс на пузырь")
+                                 .arg(done).arg(none).arg(outside).arg(tight).arg(worstAir, 0, 'f', 2).arg(lonely).arg(prepEnd).arg(multi).arg(hyph).arg(layoutNs / 1e6 / qMax(1, done + none), 0, 'f', 1).arg(unfit) << "самый долгий, мс:" << slowest / 1e6 << "весь тест, мс:" << timer.elapsed();
+        QVERIFY(done > 40);
+        QCOMPARE(none, 0);
+        QVERIFY(unfit <= 6);
+        QCOMPARE(outside, 0);
+        QCOMPARE(tight, 0);
+    }
+    // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)
+    void bubbleDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        const QString dir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO_CASES");
+        if (outDir.isEmpty() || fonts.isEmpty() || dir.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const std::vector<Typeset::Mask> masks = readMasks(dir + "/masks.bin");
+        QFile jf(dir + "/cases.json");
+        QVERIFY(jf.open(QIODevice::ReadOnly));
+        const QJsonArray cases = QJsonDocument::fromJson(jf.readAll()).object()["cases"].toArray();
+        const QString font = fonts + "/" + qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO_FONT", "TwilyComic.ttf");
+        int n = 0;
+        QJsonArray info;
+        for (int i = 0; i < cases.size(); ++i) {
+            const QJsonObject c = cases[i].toObject();
+            if (c["kind"].toString() != "shape" || !c["bubble"].toBool() || c["geom"].toObject()["align"].toString() != "center")
+                continue;
+            const Typeset::Mask &m = masks[size_t(c["mask"].toInt())];
+            const QJsonObject g = c["geom"].toObject();
+            Typeset::Geom geom;
+            geom.cx = g["cx"].toDouble();
+            geom.cy = g["cy"].toDouble();
+            geom.w = g["w"].toDouble();
+            geom.h = g["h"].toDouble();
+            geom.cap = g["cap"].toDouble();
+            geom.hasSpacing = true;
+            geom.spacing = g["spacing"].toDouble(1.25);
+            geom.nLines = g["n_lines"].toInt();
+            const QString text = kBubbleTexts[n % kBubbleTexts.size()];
+            Typeset::Style st;
+            st.fill = "#2f0002";
+            const Typeset::Rendered oldR = Typeset::render(text, font, geom, st, QPoint(0, 0), &m, true);
+            const auto lay = Typeset::layoutBubble(text, font, m);
+            Typeset::Rendered newR;
+            if (lay) {
+                Typeset::Geom g2 = geom;
+                g2.cx = lay->layout.center->x();
+                g2.cy = lay->layout.center->y();
+                newR = Typeset::render(text, font, g2, st, QPoint(0, 0), nullptr, true, false, {}, false, &lay->layout);
+            }
+            // обрезаем по пузырю с полями
+            int x0 = m.w, y0 = m.h, x1 = 0, y1 = 0;
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    if (m.at(x, y)) {
+                        x0 = qMin(x0, x);
+                        x1 = qMax(x1, x);
+                        y0 = qMin(y0, y);
+                        y1 = qMax(y1, y);
+                    }
+            const QRect box = QRect(QPoint(x0, y0), QPoint(x1, y1)).adjusted(-12, -12, 12, 12);
+            auto shot = [&](const Typeset::Rendered &r) {
+                QImage img(box.size(), QImage::Format_RGB32);
+                img.fill(QColor(150, 160, 180));
+                for (int y = 0; y < img.height(); ++y)
+                    for (int x = 0; x < img.width(); ++x) {
+                        const int mx = x + box.left(), my = y + box.top();
+                        if (mx >= 0 && my >= 0 && mx < m.w && my < m.h && m.at(mx, my))
+                            img.setPixel(x, y, qRgb(255, 255, 255));
+                    }
+                if (!r.layer.isNull()) {
+                    QPainter p(&img);
+                    p.drawImage(r.left - box.left(), r.top - box.top(), r.layer);
+                }
+                return img;
+            };
+            shot(oldR).save(QString("%1/%2_old.png").arg(outDir).arg(n));
+            shot(newR).save(QString("%1/%2_new.png").arg(outDir).arg(n));
+            info.append(QJsonObject{{"n", n}, {"old", oldR.size}, {"new", lay ? lay->layout.font->size() : 0}, {"oldLines", int(oldR.lines.size())},
+                                    {"newLines", lay ? int(lay->layout.lines.size()) : 0}});
+            if (++n >= 24)
+                break;
+        }
+        QFile jo(outDir + "/info.json");
+        QVERIFY(jo.open(QIODevice::WriteOnly));
+        jo.write(QJsonDocument(info).toJson());
+        qInfo() << "картинок для показа:" << n;
     }
 };
 

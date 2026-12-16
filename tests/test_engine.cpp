@@ -9,6 +9,7 @@
 #include "engine/Effects.h"
 #include "engine/Adjust.h"
 #include "engine/Filters.h"
+#include "engine/Transform.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -644,6 +645,10 @@ QImage decoded(const QByteArray &d) {
 
 }
 
+// Трансформация: мелкая клетка при уменьшении — ровный серый с отклонением не больше kTransformMoire; полоски в одну
+// точку при небольшом уменьшении — волна не выше kTransformWave; сетка против той же матрицы — до kTransformMeshVsMatrix
+// у края при уменьшении (край сглаживается по-разному) и до kTransformMeshExact без уменьшения
+constexpr int kTransformMoire = 4, kTransformWave = 14, kTransformMeshVsMatrix = 36, kTransformMeshExact = 2; // временно: сначала смотрю числа
 // Размытие против Photoshop, отличие из 255
 constexpr int kBlurTolerance = 3, kBlurLayerTolerance = 3, kBlurBigLineTolerance = 3; // радиусы от 3 и слой с прозрачностью
 constexpr int kBlurSmallTolerance = 1;   // радиусы до 2: наборы весов Photoshop — совпадает
@@ -1060,7 +1065,7 @@ private slots:
         for (int y = 0; y < 257; ++y)
             for (int x = 0; x < 301; ++x)
                 grad.setPixelColor(x, y, QColor(x % 256, y % 256, (x * y) % 256, (x + y) % 256));
-        Layer top = raster("top", grad.mirrored(true, true));
+        Layer top = raster("top", grad.flipped(Qt::Horizontal | Qt::Vertical));
         top.blend = Mode::SoftLight;
         top.opacity = 0.7f;
         Layer dis = raster("dis", solid(100, 100, Qt::yellow), QPoint(50, 60));
@@ -4112,6 +4117,482 @@ private slots:
             times << QString("резкость — %1 мс").arg(timer.elapsed());
             qInfo().noquote() << "фильтры на странице 1200×1800: " + times.join(", ");
         }
+    }
+
+    // ---- Трансформация: масштаб, поворот, наклон, четыре угла, сетка ----
+    void transforms() {
+        using Transform::Params;
+        auto alphaSum = [](const QImage &i) {
+            double s = 0;
+            for (int y = 0; y < i.height(); ++y)
+                for (int x = 0; x < i.width(); ++x)
+                    s += i.constScanLine(y)[x * 4 + 3];
+            return s / 255.0;
+        };
+        // наибольшее отличие двух картинок одного размера (цвет умножен на прозрачность) и среднее
+        auto differ = [](const QImage &a, const QImage &b, double *mean = nullptr) {
+            int worst = 0;
+            double sum = 0;
+            for (int y = 0; y < a.height(); ++y) {
+                const uchar *p = a.constScanLine(y), *q = b.constScanLine(y);
+                for (int x = 0; x < a.width(); ++x, p += 4, q += 4) {
+                    worst = std::max(worst, std::abs(int(p[3]) - int(q[3])));
+                    for (int c = 0; c < 3; ++c) {
+                        const int d = std::abs(int(std::lround(p[c] * p[3] / 255.0)) - int(std::lround(q[c] * q[3] / 255.0)));
+                        worst = std::max(worst, d);
+                        sum += d;
+                    }
+                }
+            }
+            if (mean)
+                *mean = sum / (3.0 * a.width() * a.height());
+            return worst;
+        };
+        // пёстрая картинка с прозрачными местами
+        QImage pic(120, 80, QImage::Format_RGBA8888);
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 120; ++x)
+                pic.setPixelColor(x, y, QColor((x * 7 + y * 3) % 256, (x * 2 + y * 9) % 256, (x * 5 + y) % 256, (x / 10 + y / 10) % 5 == 0 ? 90 : 255));
+        const QPointF mid(60, 40);
+        QStringList quality;
+
+        // --- ничего не менять ---
+        {
+            Params p;
+            QVERIFY(p.isIdentity());
+            const Transform::Result r = Transform::apply(pic, p);
+            QCOMPARE(r.image, pic);
+            QCOMPARE(r.offset, QPoint(0, 0));
+            // матрица «как было», но не пустая (сдвиг на целое число точек): картинка та же, меняется только место
+            p.matrix = Transform::affine(1, 1, 0, 0, 0, mid, QPointF(17, -5));
+            const Transform::Result moved = Transform::apply(pic, p);
+            QCOMPARE(moved.offset, QPoint(17, -5));
+            QCOMPARE(moved.image, pic);
+        }
+        // --- повороты на четверть оборота и отражения — точка в точку ---
+        {
+            Params p;
+            p.matrix = Transform::affine(1, 1, 90, 0, 0, mid);
+            const Transform::Result r = Transform::apply(pic, p);
+            QCOMPARE(r.image.size(), QSize(80, 120));
+            QCOMPARE(r.offset, QPoint(20, -20));
+            // против часовой стрелки: правый верхний угол картинки становится левым верхним
+            QCOMPARE(differ(r.image, pic.transformed(QTransform().rotate(-90))), 0);
+            p.matrix = Transform::affine(1, 1, 180, 0, 0, mid);
+            QCOMPARE(differ(Transform::apply(pic, p).image, pic.flipped(Qt::Horizontal | Qt::Vertical)), 0);
+            p.matrix = Transform::affine(-1, 1, 0, 0, 0, mid);
+            const Transform::Result flip = Transform::apply(pic, p);
+            QCOMPARE(flip.offset, QPoint(0, 0));
+            QCOMPARE(differ(flip.image, pic.flipped(Qt::Horizontal)), 0);
+            p.matrix = Transform::affine(1, -1, 0, 0, 0, mid);
+            QCOMPARE(differ(Transform::apply(pic, p).image, pic.flipped(Qt::Vertical)), 0);
+        }
+        // --- масштаб ---
+        {
+            const QImage red = solid(40, 30, QColor(200, 30, 60));
+            Params p;
+            p.matrix = Transform::affine(2, 3, 0, 0, 0, QPointF(0, 0));
+            const Transform::Result big = Transform::apply(red, p);
+            QCOMPARE(big.image.size(), QSize(80, 90));
+            QCOMPARE(big.image, solid(80, 90, QColor(200, 30, 60))); // ровное остаётся ровным, край резкий
+            // увеличение в целое число раз вокруг середины: размер и место
+            p.matrix = Transform::affine(2, 2, 0, 0, 0, QPointF(20, 15));
+            const Transform::Result centered = Transform::apply(red, p);
+            QCOMPARE(centered.offset, QPoint(-20, -15));
+            QCOMPARE(centered.image.size(), QSize(80, 60));
+            // дробный масштаб: края сглажены, площадь сохраняется
+            p.matrix = Transform::affine(1.5, 1.5, 0, 0, 0, QPointF(0.3, 0.7));
+            const Transform::Result frac = Transform::apply(red, p);
+            QVERIFY(std::abs(alphaSum(frac.image) - 40 * 30 * 2.25) < 40 * 30 * 2.25 * 0.002);
+            QCOMPARE(frac.image.pixelColor(30, 20), QColor(200, 30, 60));
+            // уменьшение мелкой шахматной клетки в 4 раза: ровный серый, без ряби
+            QImage check(256, 256, QImage::Format_RGBA8888);
+            for (int y = 0; y < 256; ++y)
+                for (int x = 0; x < 256; ++x)
+                    check.setPixelColor(x, y, (x + y) % 2 ? QColor(255, 255, 255) : QColor(0, 0, 0));
+            for (double k : {0.25, 0.2, 0.37, 0.5}) {
+                p.matrix = Transform::affine(k, k, 0, 0, 0, QPointF(0, 0));
+                const QImage smallImg = Transform::apply(check, p).image;
+                int lo = 255, hi = 0;
+                for (int y = 2; y < smallImg.height() - 2; ++y)
+                    for (int x = 2; x < smallImg.width() - 2; ++x) {
+                        lo = std::min(lo, smallImg.pixelColor(x, y).red());
+                        hi = std::max(hi, smallImg.pixelColor(x, y).red());
+                    }
+                quality << QString("уменьшение клетки в %1: от %2 до %3").arg(k).arg(lo).arg(hi);
+                QVERIFY2(lo >= 127 - kTransformMoire && hi <= 128 + kTransformMoire, qPrintable(quality.last()));
+            }
+            // небольшое уменьшение полосок в одну точку: полоски уже не различить, должно выйти серое без крупных волн
+            QImage stripes(256, 64, QImage::Format_RGBA8888);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 256; ++x)
+                    stripes.setPixelColor(x, y, x % 2 ? QColor(255, 255, 255) : QColor(0, 0, 0));
+            for (double k : {0.55, 0.7, 0.85, 0.95}) {
+                p.matrix = Transform::affine(k, 1, 0, 0, 0, QPointF(0, 0));
+                const QImage img = Transform::apply(stripes, p).image;
+                // крупная волна (муар): среднее по окну в 6 точек не должно гулять
+                double lo = 255, hi = 0;
+                for (int x = 4; x + 6 < img.width() - 4; ++x) {
+                    double sum = 0;
+                    for (int i = 0; i < 6; ++i)
+                        sum += img.pixelColor(x + i, 30).red();
+                    lo = std::min(lo, sum / 6);
+                    hi = std::max(hi, sum / 6);
+                }
+                quality << QString("полоски × %1: волна от %2 до %3").arg(k).arg(lo, 0, 'f', 0).arg(hi, 0, 'f', 0);
+                QVERIFY2(hi - lo <= kTransformWave, qPrintable(quality.last()));
+            }
+            // и с поворотом
+            p.matrix = Transform::affine(0.3, 0.3, 23, 0, 0, QPointF(128, 128));
+            const QImage turned = Transform::apply(check, p).image;
+            const QColor c = turned.pixelColor(turned.width() / 2, turned.height() / 2);
+            quality << QString("с поворотом: %1").arg(c.red());
+            QVERIFY2(std::abs(c.red() - 127) <= kTransformMoire + 2, qPrintable(QString::number(c.red())));
+        }
+        // --- поворот на произвольный угол ---
+        {
+            QImage square(100, 100, QImage::Format_RGBA8888);
+            square.fill(QColor(30, 200, 90));
+            Params p;
+            p.matrix = Transform::affine(1, 1, 30, 0, 0, QPointF(50, 50));
+            const Transform::Result r = Transform::apply(square, p);
+            QVERIFY(std::abs(alphaSum(r.image) - 10000) < 10000 * 0.002); // площадь не меняется
+            // цвет нигде не темнеет к краю: у любой видимой точки он тот же
+            int partial = 0;
+            for (int y = 0; y < r.image.height(); ++y)
+                for (int x = 0; x < r.image.width(); ++x) {
+                    const QColor c = r.image.pixelColor(x, y);
+                    if (c.alpha() == 0)
+                        continue;
+                    partial += c.alpha() < 255;
+                    if (c.alpha() > 8)
+                        QVERIFY2(std::abs(c.red() - 30) <= 3 && std::abs(c.green() - 200) <= 3 && std::abs(c.blue() - 90) <= 3, qPrintable(QString("%1,%2").arg(x).arg(y)));
+                }
+            QVERIFY(partial > 150 && partial < 1200); // край сглажен, но не размыт
+            // туда и обратно: середина почти не меняется (мера потери качества)
+            Params back;
+            back.matrix = Transform::affine(1, 1, -30, 0, 0, QPointF(60, 40) - QPointF(Transform::apply(pic, p).offset));
+            p.matrix = Transform::affine(1, 1, 30, 0, 0, QPointF(60, 40));
+            const Transform::Result there = Transform::apply(pic, p);
+            const Transform::Result again = Transform::apply(there.image, back);
+            const QPoint shift = -(there.offset + again.offset);
+            QImage smooth(120, 80, QImage::Format_RGBA8888); // гладкая картинка: на ней потери должны быть малы
+            for (int y = 0; y < 80; ++y)
+                for (int x = 0; x < 120; ++x)
+                    smooth.setPixelColor(x, y, QColor(60 + x, 40 + y * 2, 200 - x));
+            const Transform::Result s1 = Transform::apply(smooth, p);
+            back.matrix = Transform::affine(1, 1, -30, 0, 0, QPointF(60, 40) - QPointF(s1.offset));
+            const Transform::Result s2 = Transform::apply(s1.image, back);
+            const QPoint sh = -(s1.offset + s2.offset);
+            int worst = 0;
+            for (int y = 10; y < 70; ++y)
+                for (int x = 10; x < 110; ++x)
+                    worst = std::max(worst, std::abs(s2.image.pixelColor(x + sh.x(), y + sh.y()).red() - smooth.pixelColor(x, y).red()));
+            quality << QString("поворот на 30° туда и обратно: %1").arg(worst);
+            QVERIFY2(worst <= 2, qPrintable(QString("туда и обратно: %1").arg(worst)));
+            Q_UNUSED(again);
+            Q_UNUSED(shift);
+        }
+        // --- наклон ---
+        {
+            const QImage blue = solid(60, 40, QColor(20, 60, 220));
+            Params p;
+            p.matrix = Transform::affine(1, 1, 0, 45, 0, QPointF(0, 40)); // низ на месте, верх уходит вправо на высоту
+            const Transform::Result r = Transform::apply(blue, p);
+            // наклон сжимает картинку вдоль одной диагонали, поэтому край сглаживается чуть шире и может выйти на точку наружу
+            QVERIFY(r.image.width() >= 100 && r.image.width() <= 102 && r.image.height() >= 40 && r.image.height() <= 42);
+            QVERIFY(r.offset.x() >= -1 && r.offset.x() <= 0 && r.offset.y() >= -1 && r.offset.y() <= 0);
+            auto at = [](const Transform::Result &t, int x, int y) { return t.image.pixelColor(x - t.offset.x(), y - t.offset.y()); };
+            QVERIFY2(std::abs(alphaSum(r.image) - 2400) < 2400 * 0.003, qPrintable(QString::number(alphaSum(r.image)))); // площадь при наклоне не меняется
+            QCOMPARE(at(r, 2, 1).alpha(), 0);        // слева вверху пусто
+            QCOMPARE(at(r, 97, 38).alpha(), 0);      // справа внизу пусто
+            QCOMPARE(at(r, 70, 5), QColor(20, 60, 220));
+            QCOMPARE(at(r, 20, 35), QColor(20, 60, 220));
+            p.matrix = Transform::affine(1, 1, 0, 0, 45, QPointF(0, 0)); // левый край на месте, правый уходит вниз на ширину
+            const Transform::Result v = Transform::apply(blue, p);
+            QVERIFY(v.image.width() >= 60 && v.image.width() <= 62 && v.image.height() >= 100 && v.image.height() <= 102);
+            QCOMPARE(at(v, 55, 3).alpha(), 0);
+            QCOMPARE(at(v, 55, 70), QColor(20, 60, 220));
+            // небольшой наклон (как бывает на деле) картинку не размывает: середина остаётся точка в точку при сдвиге на целое
+            p.matrix = Transform::affine(1, 1, 0, 0, 0, QPointF(0, 0), QPointF(3, 2));
+            QCOMPARE(Transform::apply(pic, p).image, pic);
+        }
+        // --- четыре угла: искажение и перспектива ---
+        {
+            const QSize size(100, 60);
+            QTransform m;
+            std::array<QPointF, 4> to = {QPointF(10, 5), QPointF(90, 15), QPointF(110, 70), QPointF(-5, 55)};
+            QVERIFY(Transform::fromCorners(size, to, m));
+            const std::array<QPointF, 4> got = Transform::corners(size, m);
+            for (size_t i = 0; i < 4; ++i)
+                QVERIFY(std::hypot(got[i].x() - to[i].x(), got[i].y() - to[i].y()) < 1e-6);
+            // прямые остаются прямыми: середина стороны лежит на стороне
+            const QPointF midTop = m.map(QPointF(50, 0));
+            const double cross = (to[1].x() - to[0].x()) * (midTop.y() - to[0].y()) - (to[1].y() - to[0].y()) * (midTop.x() - to[0].x());
+            QVERIFY(std::abs(cross) < 1e-6);
+            Params p;
+            p.matrix = m;
+            const QImage img = solid(100, 60, QColor(250, 180, 20));
+            const Transform::Result r = Transform::apply(img, p);
+            // там, где картинка сжимается, край может выйти на точку наружу
+            QVERIFY(r.offset.x() >= -6 && r.offset.x() <= -5 && r.offset.y() >= 4 && r.offset.y() <= 5);
+            QVERIFY(r.image.width() >= 115 && r.image.width() <= 117 && r.image.height() >= 65 && r.image.height() <= 67);
+            // площадь четырёхугольника
+            double area = 0;
+            for (size_t i = 0; i < 4; ++i)
+                area += to[i].x() * to[(i + 1) % 4].y() - to[(i + 1) % 4].x() * to[i].y();
+            area = std::abs(area) / 2;
+            QVERIFY2(std::abs(alphaSum(r.image) - area) < area * 0.003, qPrintable(QString("%1 / %2").arg(alphaSum(r.image)).arg(area)));
+            QCOMPARE(r.image.pixelColor(50 - r.offset.x(), 35 - r.offset.y()), QColor(250, 180, 20));
+            QCOMPARE(r.image.pixelColor(-3 - r.offset.x(), 7 - r.offset.y()).alpha(), 0);
+            // нельзя: вогнутый, вывернутый («бабочка»), в линию
+            QVERIFY(!Transform::fromCorners(size, {QPointF(0, 0), QPointF(100, 0), QPointF(40, 20), QPointF(0, 60)}, m));
+            QVERIFY(!Transform::fromCorners(size, {QPointF(0, 0), QPointF(100, 60), QPointF(100, 0), QPointF(0, 60)}, m));
+            QVERIFY(!Transform::fromCorners(size, {QPointF(0, 0), QPointF(50, 0), QPointF(100, 0), QPointF(150, 0)}, m));
+            // зеркальный (углы в обратном порядке) — можно
+            QVERIFY(Transform::fromCorners(size, {QPointF(100, 0), QPointF(0, 0), QPointF(0, 60), QPointF(100, 60)}, m));
+            p.matrix = m;
+            QCOMPARE(differ(Transform::apply(pic.copy(0, 0, 100, 60), p).image, pic.copy(0, 0, 100, 60).flipped(Qt::Horizontal)), 0);
+            // негодная матрица — пустой результат, а не мусор
+            p.matrix = QTransform(1, 0, 0, 0, 0, 0);
+            QVERIFY(Transform::apply(img, p).image.isNull());
+            QVERIFY(!Transform::isValid(size, QTransform(1, 0, -0.02, 0, 1, 0, 0, 0, 1))); // правый край уходит «за горизонт»
+            // сильная перспектива: дальний край сжат в 6 раз — мелкая клетка там не рябит
+            QImage check(240, 240, QImage::Format_RGBA8888);
+            for (int y = 0; y < 240; ++y)
+                for (int x = 0; x < 240; ++x)
+                    check.setPixelColor(x, y, (x + y) % 2 ? QColor(255, 255, 255) : QColor(0, 0, 0));
+            QVERIFY(Transform::fromCorners(check.size(), {QPointF(100, 0), QPointF(140, 0), QPointF(240, 240), QPointF(0, 240)}, m));
+            p.matrix = m;
+            const QImage wall = Transform::apply(check, p).image;
+            int wallLo = 255, wallHi = 0;
+            for (int x = 110; x < 130; ++x) {
+                const int v = wall.pixelColor(x, 6).red();
+                wallLo = std::min(wallLo, v);
+                wallHi = std::max(wallHi, v);
+                QVERIFY2(std::abs(v - 127) <= kTransformMoire + 6, qPrintable(QString("перспектива, x=%1: %2").arg(x).arg(v)));
+            }
+            quality << QString("клетка в перспективе: от %1 до %2").arg(wallLo).arg(wallHi);
+        }
+        // --- сетка ---
+        {
+            const QSize size = pic.size();
+            Params p;
+            p.mesh = Transform::identityMesh(size, 3, 3);
+            QVERIFY(!p.isIdentity());
+            for (double u : {0.0, 0.13, 0.5, 0.77, 1.0})
+                for (double v : {0.0, 0.4, 1.0}) {
+                    const QPointF q = Transform::meshPoint(p.mesh, u, v);
+                    QVERIFY(std::abs(q.x() - u * 120) < 1e-9 && std::abs(q.y() - v * 80) < 1e-9);
+                }
+            // нетронутая сетка — картинка без изменений
+            const Transform::Result same = Transform::apply(pic, p);
+            QCOMPARE(same.offset, QPoint(0, 0));
+            QCOMPARE(same.image.size(), size);
+            QVERIFY2(differ(same.image, pic) <= 1, qPrintable(QString::number(differ(same.image, pic))));
+            // все узлы сдвинуты на целое число точек — тот же сдвиг
+            for (QPointF &n : p.mesh.nodes)
+                n += QPointF(9, 4);
+            const Transform::Result moved = Transform::apply(pic, p);
+            QCOMPARE(moved.offset, QPoint(9, 4));
+            QVERIFY(differ(moved.image, pic) <= 1);
+            // узлы повёрнуты и растянуты матрицей — то же, что сама матрица (сетка тут ровная)
+            const QTransform m = Transform::affine(1.3, 0.8, 20, 10, 0, mid);
+            Params viaMesh, viaMatrix;
+            viaMesh.mesh = Transform::identityMesh(size, 4, 2);
+            for (QPointF &n : viaMesh.mesh.nodes)
+                n = m.map(n);
+            viaMatrix.matrix = m;
+            QImage smooth(120, 80, QImage::Format_RGBA8888);
+            for (int y = 0; y < 80; ++y)
+                for (int x = 0; x < 120; ++x)
+                    smooth.setPixelColor(x, y, QColor(60 + x, 40 + y * 2, 200 - x));
+            const Transform::Result a = Transform::apply(smooth, viaMesh), b = Transform::apply(smooth, viaMatrix);
+            // обе — на общий лист по своим местам (кайма в одну точку у края может появиться у одной и не появиться у другой)
+            auto onSheet = [](const Transform::Result &t) {
+                QImage sheet(320, 280, QImage::Format_RGBA8888);
+                sheet.fill(Qt::transparent);
+                QPainter g(&sheet);
+                g.setCompositionMode(QPainter::CompositionMode_Source);
+                g.drawImage(t.offset + QPoint(100, 100), t.image);
+                return sheet;
+            };
+            QVERIFY(std::abs(a.offset.x() - b.offset.x()) <= 1 && std::abs(a.offset.y() - b.offset.y()) <= 1);
+            double mean = 0;
+            const int worst = differ(onSheet(a), onSheet(b), &mean);
+            quality << QString("сетка против матрицы: %1, в среднем %2").arg(worst).arg(mean, 0, 'f', 3);
+            QVERIFY2(worst <= kTransformMeshVsMatrix && mean < 0.3, qPrintable(quality.last()));
+            // то же без уменьшения (поворот и увеличение): совпадает почти точка в точку
+            {
+                const QTransform up = Transform::affine(1.4, 1.2, 33, 0, 0, mid);
+                Params meshUp, matrixUp;
+                meshUp.mesh = Transform::identityMesh(size, 3, 3);
+                for (QPointF &n : meshUp.mesh.nodes)
+                    n = up.map(n);
+                matrixUp.matrix = up;
+                double meanUp = 0;
+                const int worstUp = differ(onSheet(Transform::apply(smooth, meshUp)), onSheet(Transform::apply(smooth, matrixUp)), &meanUp);
+                quality << QString("сетка против матрицы без уменьшения: %1, в среднем %2").arg(worstUp).arg(meanUp, 0, 'f', 3);
+                QVERIFY2(worstUp <= kTransformMeshExact, qPrintable(quality.last()));
+            }
+            // сетка, потом матрица: порядок именно такой
+            Params both;
+            both.mesh = Transform::identityMesh(size, 2, 2);
+            both.matrix = m;
+            const Transform::Result c = Transform::apply(smooth, both);
+            QVERIFY(differ(onSheet(c), onSheet(b), &mean) <= kTransformMeshVsMatrix);
+            // один узел в середине утянут: поверхность проходит через него, далёкие места на месте
+            Params pull;
+            pull.mesh = Transform::identityMesh(size, 4, 4);
+            pull.mesh.at(2, 2) += QPointF(12, -9);
+            const QPointF through = Transform::meshPoint(pull.mesh, 0.5, 0.5);
+            QVERIFY(std::abs(through.x() - 72) < 1e-9 && std::abs(through.y() - 31) < 1e-9);
+            const QPointF far = Transform::meshPoint(pull.mesh, 0.05, 0.05);
+            QVERIFY(std::hypot(far.x() - 6, far.y() - 4) < 0.2);
+            QImage dot(120, 80, QImage::Format_RGBA8888);
+            dot.fill(QColor(255, 255, 255));
+            {
+                QPainter g(&dot);
+                g.fillRect(56, 36, 8, 8, QColor(0, 0, 0)); // чёрный квадрат на середине
+            }
+            const Transform::Result pulled = Transform::apply(dot, pull);
+            QCOMPARE(pulled.image.pixelColor(72 - pulled.offset.x(), 31 - pulled.offset.y()), QColor(0, 0, 0)); // квадрат уехал за узлом
+            QCOMPARE(pulled.image.pixelColor(60 - pulled.offset.x(), 46 - pulled.offset.y()), QColor(255, 255, 255));
+            QCOMPARE(pulled.image.pixelColor(5 - pulled.offset.x(), 5 - pulled.offset.y()), QColor(255, 255, 255));
+            // край выгнут наружу: картинка стала больше, площадь выросла
+            Params bulge;
+            bulge.mesh = Transform::identityMesh(size, 2, 2);
+            bulge.mesh.at(1, 0) += QPointF(0, -20);
+            const Transform::Result grown = Transform::apply(solid(120, 80, QColor(10, 20, 30)), bulge);
+            QVERIFY(grown.offset.y() <= -19 && grown.offset.y() >= -21);
+            QVERIFY(alphaSum(grown.image) > 120 * 80 + 600);
+            QCOMPARE(grown.image.pixelColor(60, 5), QColor(10, 20, 30));
+            QCOMPARE(grown.image.pixelColor(3, 3).alpha(), 0);
+            // другая сетка той же формы
+            const Transform::Mesh finer = Transform::resampled(pull.mesh, 8, 8);
+            QCOMPARE(finer.cols, 8);
+            const QPointF q = Transform::meshPoint(finer, 0.5, 0.5);
+            QVERIFY(std::hypot(q.x() - 72, q.y() - 31) < 1e-6);
+            const QPointF q2 = Transform::meshPoint(finer, 0.3, 0.6), q1 = Transform::meshPoint(pull.mesh, 0.3, 0.6);
+            QVERIFY2(std::hypot(q2.x() - q1.x(), q2.y() - q1.y()) < 0.5, qPrintable(QString::number(std::hypot(q2.x() - q1.x(), q2.y() - q1.y()))));
+        }
+        // --- скорость на странице ---
+        {
+            const QImage page = comicPage();
+            QStringList times;
+            QElapsedTimer timer;
+            Params p;
+            auto run = [&](const QString &name) {
+                timer.start();
+                const Transform::Result r = Transform::apply(page, p);
+                QVERIFY(!r.image.isNull());
+                times << QString("%1 — %2 мс").arg(name).arg(timer.elapsed());
+            };
+            p.matrix = Transform::affine(1, 1, 10, 0, 0, QPointF(600, 900));
+            run("поворот 10°");
+            p.matrix = Transform::affine(0.5, 0.5, 0, 0, 0, QPointF(0, 0));
+            run("уменьшение вдвое");
+            p.matrix = Transform::affine(1.5, 1.5, 0, 0, 0, QPointF(0, 0));
+            run("увеличение в 1,5");
+            QTransform m;
+            QVERIFY(Transform::fromCorners(page.size(), {QPointF(150, 100), QPointF(1050, 0), QPointF(1200, 1800), QPointF(0, 1700)}, m));
+            p.matrix = m;
+            run("перспектива");
+            p.matrix = QTransform();
+            p.mesh = Transform::identityMesh(page.size(), 4, 4);
+            p.mesh.at(2, 2) += QPointF(80, -60);
+            p.mesh.at(1, 3) += QPointF(-40, 30);
+            run("сетка 4 × 4");
+            qInfo().noquote() << "трансформация страницы 1200×1800:" << times.join(", ");
+            qInfo().noquote() << "трансформация, качество:" << quality.join("; ");
+        }
+    }
+
+    // Картинки «трансформация» для показа (только у разработчика)
+    void transformsDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO");
+        if (outDir.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        QImage pic(200, 130, QImage::Format_RGBA8888);
+        {
+            QPainter p(&pic);
+            QLinearGradient sky(0, 0, 0, 130);
+            sky.setColorAt(0, QColor(70, 130, 220));
+            sky.setColorAt(0.65, QColor(250, 200, 150));
+            sky.setColorAt(1, QColor(60, 110, 60));
+            p.fillRect(pic.rect(), sky);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 235, 120));
+            p.drawEllipse(QPointF(160, 30), 16, 16);
+            const QColor houses[] = {QColor(200, 60, 50), QColor(240, 240, 235), QColor(60, 60, 70), QColor(230, 150, 40)};
+            for (int i = 0; i < 4; ++i) {
+                p.setBrush(houses[i]);
+                p.drawRect(12 + i * 46, 70 - (i % 3) * 12, 36, 45 + (i % 3) * 12);
+                p.setBrush(QColor(255, 250, 200));
+                for (int k = 0; k < 3; ++k)
+                    p.drawRect(17 + i * 46 + k * 10, 78, 6, 8);
+            }
+            p.setPen(QPen(QColor(20, 20, 20), 3));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(1.5, 1.5, 197, 127));
+        }
+        const QSize page(300, 230);
+        const QPoint at(50, 50);
+        const QPointF mid(100, 65);
+        int n = 0;
+        auto show = [&](const Transform::Params &p) {
+            const Transform::Result r = Transform::apply(pic, p);
+            QImage sheet(page, QImage::Format_RGBA8888);
+            sheet.fill(QColor(236, 236, 240));
+            QPainter g(&sheet);
+            g.drawImage(at + r.offset, r.image);
+            g.end();
+            sheet.save(QString("%1/tr_%2.png").arg(outDir).arg(n++));
+        };
+        Transform::Params p;
+        show(p);
+        p.matrix = Transform::affine(1.3, 0.8, 0, 0, 0, mid);
+        show(p);
+        p.matrix = Transform::affine(1, 1, 17, 0, 0, mid);
+        show(p);
+        p.matrix = Transform::affine(1, 1, 0, 20, 0, mid);
+        show(p);
+        QTransform m;
+        Transform::fromCorners(pic.size(), {QPointF(-20, 10), QPointF(215, -25), QPointF(190, 150), QPointF(5, 120)}, m);
+        p.matrix = m;
+        show(p);
+        Transform::fromCorners(pic.size(), {QPointF(40, 5), QPointF(160, 5), QPointF(225, 140), QPointF(-25, 140)}, m);
+        p.matrix = m;
+        show(p);
+        p.matrix = QTransform();
+        p.mesh = Transform::identityMesh(pic.size(), 3, 3);
+        p.mesh.at(1, 0) += QPointF(0, -22);
+        p.mesh.at(2, 0) += QPointF(0, 18);
+        p.mesh.at(1, 3) += QPointF(0, -22);
+        p.mesh.at(2, 3) += QPointF(0, 18);
+        p.mesh.at(1, 1) += QPointF(0, -22);
+        p.mesh.at(2, 1) += QPointF(0, 18);
+        p.mesh.at(1, 2) += QPointF(0, -22);
+        p.mesh.at(2, 2) += QPointF(0, 18);
+        show(p);
+        Transform::fromCorners(pic.size(), {QPointF(10, 0), QPointF(180, 20), QPointF(200, 130), QPointF(-10, 150)}, m);
+        p.matrix = m; // сетка и поверх неё четыре угла
+        show(p);
+        // растр из точек (как тени в манге) при небольшом уменьшении: простой способ против нашего
+        QImage tone(240, 160, QImage::Format_RGBA8888);
+        tone.fill(Qt::white);
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 240; ++x)
+                if ((x % 3 == 0 && y % 3 == 0) || (x % 3 == 1 && y % 3 == 1 && x > 120))
+                    tone.setPixelColor(x, y, Qt::black);
+        const QTransform shrink = Transform::affine(0.83, 0.83, 4, 0, 0, QPointF(0, 0));
+        tone.transformed(QTransform().rotate(-4).scale(0.83, 0.83), Qt::SmoothTransformation).save(outDir + "/tone_simple.png");
+        Transform::Params t;
+        t.matrix = shrink;
+        Transform::apply(tone, t).image.save(outDir + "/tone_ours.png");
+        tone.save(outDir + "/tone_src.png");
     }
 
     // Фильтры против Photoshop 2020: образцы сняты сценарием tools/photoshop_filt_check.jsx (16 декабря 2026)

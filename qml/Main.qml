@@ -128,7 +128,8 @@ Window {
 
     // Окно настроек — самостоятельное окно со своей кнопкой на панели задач: сворачивается, как обычное.
     // (Окно, «привязанное» к главному, Windows сворачивает в обрезанную полоску в углу экрана.)
-    SettingsWindow { id: settingsWindow; mainWindow: win }
+    // transientParent: null обязательно: окно, описанное внутри другого окна, Qt сам привязывает к нему.
+    SettingsWindow { id: settingsWindow; mainWindow: win; transientParent: null }
     onClosing: settingsWindow.close()   // закрыли программу — закрываются и настройки
 
     RelinkDialog {
@@ -183,6 +184,7 @@ Window {
         ["из полного экрана (Esc)", () => win.toggleFullScreen(), () => win.visibility === Window.Windowed],
         ["открыть настройки", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
         ["раздел «Вид и окно»", () => settingsWindow.openSection("view"), () => settingsWindow.visible],
+        ["настройки — самостоятельное окно", () => {}, () => !App.devHasOwner(settingsWindow)],
         ["свернуть настройки", () => settingsWindow.showMinimized(), () => settingsWindow.visibility === Window.Minimized],
         ["вернуть настройки", () => settingsWindow.showNormal(), () => settingsWindow.visibility === Window.Windowed],
         ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],

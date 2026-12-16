@@ -48,6 +48,7 @@ public:
     // Для проверок: записать строку в журнал; щёлкнуть по своей кнопке «Развернуть» так, как это делает Windows
     Q_INVOKABLE void devLog(const QString &text);
     Q_INVOKABLE void devClickMax(QQuickWindow *window);
+    Q_INVOKABLE bool devHasOwner(QQuickWindow *window) const;   // окно привязано к другому (Windows свернёт его в полоску, а не на панель задач)
 #endif
 
 signals:

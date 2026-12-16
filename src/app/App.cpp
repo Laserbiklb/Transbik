@@ -123,6 +123,16 @@ void App::placeWindow(QQuickWindow *w, const QString &key, int defaultWidth, int
 #endif
 void App::devLog(const QString &text) { qInfo().noquote() << text; }
 
+bool App::devHasOwner(QQuickWindow *window) const {
+    if (!window || !window->handle())
+        return false;
+#ifdef Q_OS_WIN
+    return GetWindow(reinterpret_cast<HWND>(window->winId()), GW_OWNER) != nullptr;
+#else
+    return window->transientParent() != nullptr;
+#endif
+}
+
 void App::devClickMax(QQuickWindow *window) {
 #ifdef Q_OS_WIN
     if (!window || !window->handle())

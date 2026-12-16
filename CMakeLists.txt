@@ -102,6 +102,22 @@ endif()
 
 # ---- Автотесты ----
 enable_testing()
+# Движок страницы: слои, наложения, сборка готовой картинки
+qt_add_library(tbengine STATIC
+    src/engine/Blend.h src/engine/Blend.cpp
+    src/engine/Layer.h
+    src/engine/Compositor.h src/engine/Compositor.cpp
+)
+target_include_directories(tbengine PUBLIC src)
+target_link_libraries(tbengine PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent)
+if(MSVC)
+    target_compile_options(tbengine PRIVATE /utf-8)
+endif()
+
+qt_add_executable(test_engine tests/test_engine.cpp)
+target_link_libraries(test_engine PRIVATE tbengine Qt6::Test)
+add_test(NAME engine COMMAND test_engine)
+
 qt_add_executable(test_core tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE tbcore Qt6::Test)
 add_test(NAME core COMMAND test_core)

@@ -1,4 +1,5 @@
 #include "PageView.h"
+#include "App.h"
 #include <QImageReader>
 #include <QQuickWindow>
 #include <QSGImageNode>
@@ -135,6 +136,22 @@ void PageView::setZoomPercent(double percent) {
         zoomTo(percent / 100.0, QPointF(width() / 2, height() / 2), true);
 }
 
+// Кадр с новой страницей показан на экране — записать время от щелчка по главе (один раз на открытие)
+void PageView::itemChange(ItemChange change, const ItemChangeData &data) {
+    QQuickItem::itemChange(change, data);
+    if (change != ItemSceneChange)
+        return;
+    disconnect(m_swapConn);
+    if (data.window)
+        m_swapConn = connect(data.window, &QQuickWindow::frameSwapped, this, [this] {
+            if (!m_freshFrame.exchange(false))
+                return;
+            const qint64 ms = App::instance()->takeOpenMs();
+            if (ms >= 0 && ms < 60000)
+                qInfo().noquote() << QStringLiteral("Глава открыта, первая страница показана: %1 мс от щелчка").arg(ms);
+        }, Qt::QueuedConnection);
+}
+
 void PageView::geometryChange(const QRectF &g, const QRectF &old) {
     QQuickItem::geometryChange(g, old);
     if (m_image.isNull() || g.size() == old.size())
@@ -204,6 +221,8 @@ QSGNode *PageView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         root = new PageNode;
     if (m_newTexture) {
         m_newTexture = false;
+        if (!m_image.isNull())
+            m_freshFrame = true;
         for (QSGImageNode *t : std::as_const(root->tiles)) {
             root->removeChildNode(t);
             delete t;

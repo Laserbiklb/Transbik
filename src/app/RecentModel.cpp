@@ -1,4 +1,5 @@
 #include "RecentModel.h"
+#include "App.h"
 #include "ThumbProvider.h"
 #include "core/ChapterFolder.h"
 #include "core/Fingerprint.h"
@@ -117,6 +118,7 @@ QString RecentModel::openName() const {
 }
 
 QString RecentModel::openFolder(const QString &pathOrUrl) {
+    App::instance()->markOpenStart();
     QString path = pathOrUrl;
     if (path.startsWith(QLatin1String("file:")))
         path = QUrl(path).toLocalFile();
@@ -218,6 +220,7 @@ QString RecentModel::finishOpen(const QString &folder, const QStringList &pages,
 }
 
 QString RecentModel::openAt(int row) {
+    App::instance()->markOpenStart();
     if (row < 0 || row >= rowCount())
         return {};
     if (m_missing.value(row))

@@ -1,4 +1,5 @@
 #pragma once
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QQmlEngine>
@@ -44,6 +45,9 @@ public:
     // Первый раз — по центру окна over (или экрана). Если заголовок не попадает ни на один экран — тоже по центру.
     Q_INVOKABLE void placeWindow(QQuickWindow *window, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over = nullptr);
     Q_INVOKABLE void windowReady();
+    // Замер «от щелчка по главе до показанной первой страницы» (такой же, как добавлен в старый Transbik)
+    void markOpenStart() { m_openTimer.start(); }
+    qint64 takeOpenMs() { const qint64 ms = m_openTimer.isValid() ? m_openTimer.elapsed() : -1; m_openTimer.invalidate(); return ms; }
 #ifdef TRANSBIK_DEV
     // Для проверок: записать строку в журнал; щёлкнуть по своей кнопке «Развернуть» так, как это делает Windows
     Q_INVOKABLE void devLog(const QString &text);
@@ -62,6 +66,7 @@ private:
     QHash<QQuickWindow *, WindowChrome *> m_chromes;
     QObject *m_maxWindow = nullptr;
     bool m_ownFrame = true;
+    QElapsedTimer m_openTimer;
     bool m_maxHovered = false, m_maxPressed = false;
     QString m_devAction;
 };

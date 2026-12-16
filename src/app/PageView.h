@@ -1,6 +1,7 @@
 #pragma once
 #include "core/ViewMath.h"
 #include <QElapsedTimer>
+#include <atomic>
 #include <QFutureWatcher>
 #include <QImage>
 #include <QQuickItem>
@@ -44,6 +45,7 @@ signals:
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
     void geometryChange(const QRectF &g, const QRectF &old) override;
+    void itemChange(ItemChange change, const ItemChangeData &data) override;
     void wheelEvent(QWheelEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
     void mouseMoveEvent(QMouseEvent *e) override;
@@ -71,4 +73,6 @@ private:
     ViewMath::View m_animFrom, m_animTo;
     QFutureWatcher<Loaded> m_loader;
     QElapsedTimer m_readTimer;
+    std::atomic_bool m_freshFrame{false};   // новая страница отдана видеокарте — следующий кадр её покажет
+    QMetaObject::Connection m_swapConn;
 };

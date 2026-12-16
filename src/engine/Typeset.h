@@ -90,6 +90,7 @@ struct BubbleOptions {
     std::optional<QPointF> anchor;
     bool boldAll = false;       // вся фраза жирная
     double angle = 0;           // наклон текста, градусы против часовой стрелки: строки идут вдоль наклона
+    bool waveAlways = false;    // рисовать «~» линией-волной, даже если знак есть в шрифте (для проверок)
 };
 struct BubbleLayout {
     Layout layout;              // шрифт, строки, шаг, высота букв, центр
@@ -98,17 +99,19 @@ struct BubbleLayout {
     double penalty = 0;         // сумма штрафов разбиения (0 — идеально)
     bool fits = true;           // false — фраза не помещается в пузырь по правилам (воздух уменьшен или текст выходит за край)
     // строки по кускам одного оформления (жирный и т. д.); у строки без оформления — один кусок
-    struct Run { QString text; quint8 style = 0; };
+    struct Run { QString text; quint8 style = 0; qint16 color = -1; /* номер своего цвета слов (Style::wordColors), −1 — обычный */ };
     QList<QList<Run>> runs;
     QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
     double angle = 0;           // наклон текста (как в BubbleOptions)
 };
 // Оформление куска текста (биты)
 constexpr quint8 kStyleBold = 1, kStyleItalic = 2, kStyleUnder = 4, kStyleStrike = 8;
+// кусок из знаков «~», которых нет в шрифте: рисуется линией-волной
+constexpr quint8 kStyleWave = 16;
 // Текст с пометками → чистый текст и оформление каждого знака; и обратно
-struct StyledText { QString text; QList<quint8> style; };
+struct StyledText { QString text; QList<quint8> style; QList<qint16> color; /* номер своего цвета у каждого знака, −1 — нет */ };
 StyledText decodeStyled(const QString &marked, bool boldAll = false);
-QString encodeStyled(const QString &text, const QList<quint8> &style);
+QString encodeStyled(const QString &text, const QList<quint8> &style, const QList<qint16> &color = {});
 // Нарисовать фразу по новой раскладке: жирные куски — жирным файлом шрифта (если он есть), иначе утолщением
 Rendered renderBubble(const BubbleLayout &layout, const QString &fontPath, const Style &style, QPoint origin = QPoint(0, 0));
 std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});

@@ -26,7 +26,8 @@ public:
     TextMask mask(const QString &text, double stroke = 0, const QString &anchor = QStringLiteral("ls"), double startX = 0, double startY = 0) const;
     // Маска строки, нарисованной сразу под углом (градусы, против часовой стрелки): каждая буква строится из своего
     // контура уже повёрнутой, поэтому края чёткие (поворот готовой картинки их размывает). Привязка — начало базовой линии.
-    TextMask maskRotated(const QString &text, double angle, double stroke = 0, double startX = 0, double startY = 0) const;
+    // shear — наклон букв вправо (доля высоты), для курсива, когда наклонного файла шрифта нет
+    TextMask maskRotated(const QString &text, double angle, double stroke = 0, double startX = 0, double startY = 0, double shear = 0) const;
     bool hasGlyph(char32_t ch) const;
     // Нарисуется ли знак этим шрифтом — как has_glyph у старого кода (пробел считается нарисованным)
     bool draws(char32_t ch) const;
@@ -43,7 +44,7 @@ private:
 // Нарисовать текст на картинке RGBA (без умножения на прозрачность) — как ImageDraw.text в Pillow:
 // stroke > 0 — буквы вместе с обводкой одним цветом (проход обводки)
 // angle ≠ 0 — строка идёт под углом (градусы, против часовой стрелки) от точки at — начала базовой линии; anchor тогда не используется
-void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &font, QColor ink, const QString &anchor, int stroke = 0, double angle = 0);
+void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &font, QColor ink, const QString &anchor, int stroke = 0, double angle = 0, double shear = 0);
 
 // Шрифты по пути и размеру (как lru_cache у старого кода)
 std::shared_ptr<FontFace> fontAt(const QString &path, int size);

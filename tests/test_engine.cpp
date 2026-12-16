@@ -1924,6 +1924,198 @@ private slots:
         QVERIFY(!a0.layer.isNull());
     }
 
+    // ---- Волнистая черта («Ах~»): линия-волна со сглаженными краями, входит в ширину строки ----
+    void bubbleWave() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        QImage img(360, 260, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(180, 130), 165, 115);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const std::vector<float> dt = Typeset::edgeDistance(m);
+        for (double angle : {0.0, 20.0}) {
+            Typeset::BubbleOptions o;
+            o.waveAlways = true; // в Inter знак «~» есть; проверяем рисование волной
+            o.angle = angle;
+            const auto lay = Typeset::layoutBubble("НУ ЛАДНО~~", font, m, o);
+            QVERIFY(lay && lay->fits);
+            // последний кусок последней строки — волна из двух знаков
+            QVERIFY(!lay->runs.isEmpty() && !lay->runs.last().isEmpty());
+            const Typeset::BubbleLayout::Run tail = lay->runs.last().last();
+            QVERIFY(tail.style & Typeset::kStyleWave);
+            QCOMPARE(tail.text, QString("~~"));
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+            // то же без волны: краски меньше, и волна — справа от букв
+            Typeset::BubbleLayout bare = *lay;
+            bare.runs.last().last().text = "  ";
+            bare.runs.last().last().style = 0;
+            const Typeset::Rendered r0 = Typeset::renderBubble(bare, font, Typeset::Style());
+            qint64 ink = 0, ink0 = 0, soft = 0;
+            double air = 1e9;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    const int a = r.layer.constScanLine(y)[x * 4 + 3];
+                    if (a >= 128) {
+                        ++ink;
+                        const int px = x + r.left, py = y + r.top;
+                        QVERIFY(px >= 0 && py >= 0 && px < m.w && py < m.h && m.at(px, py));
+                        air = qMin(air, double(dt[size_t(py) * m.w + px]));
+                    }
+                }
+            for (int y = 0; y < r0.layer.height(); ++y)
+                for (int x = 0; x < r0.layer.width(); ++x)
+                    ink0 += r0.layer.constScanLine(y)[x * 4 + 3] >= 128;
+            // сглаженность: с волной полутонов по краям больше, чем без неё (у «лесенки» их не было бы вовсе)
+            qint64 softAll = 0, softBare = 0;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    const int a = r.layer.constScanLine(y)[x * 4 + 3];
+                    softAll += a > 0 && a < 255;
+                }
+            for (int y = 0; y < r0.layer.height(); ++y)
+                for (int x = 0; x < r0.layer.width(); ++x) {
+                    const int a = r0.layer.constScanLine(y)[x * 4 + 3];
+                    softBare += a > 0 && a < 255;
+                }
+            soft = softAll - softBare;
+            qInfo().noquote() << QString("волна, угол %1: размер %2, краски с волной %3, без %4, полутонов у волны %5, воздух %6 при букве %7")
+                                     .arg(angle).arg(lay->layout.font->size()).arg(ink).arg(ink0).arg(soft).arg(air, 0, 'f', 1).arg(lay->letter, 0, 'f', 1);
+            QVERIFY(ink > ink0 + 30);
+            QVERIFY(soft > 10);
+            QVERIFY(air >= 0.8 * lay->letter);
+        }
+        // если знак есть в шрифте и волну не просили — обычный знак, кусков-волн нет
+        const auto plain = Typeset::layoutBubble("НУ ЛАДНО~~", font, m);
+        QVERIFY(plain);
+        for (const auto &row : plain->runs)
+            for (const auto &r : row)
+                QVERIFY(!(r.style & Typeset::kStyleWave));
+    }
+
+    // ---- Курсив, подчёркивание, зачёркивание и свой цвет слов в новой раскладке ----
+    void bubbleStyles() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Regular.ttf");
+        QImage img(420, 280, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(210, 140), 200, 130);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const std::vector<float> dt = Typeset::edgeDistance(m);
+        const Typeset::Marked mk = Typeset::markStyles("ЭТО //ОЧЕНЬ// __ВАЖНО__ И {s}НЕ{/s} {#ff3300}ОПАСНО{/} **СОВСЕМ**");
+        QCOMPARE(mk.colors, QStringList{"#ff3300"});
+        const Typeset::StyledText st = Typeset::decodeStyled(mk.text);
+        QCOMPARE(st.text, QString("ЭТО ОЧЕНЬ ВАЖНО И НЕ ОПАСНО СОВСЕМ"));
+        QCOMPARE(Typeset::encodeStyled(st.text, st.style, st.color), mk.text); // пометки туда и обратно
+        Typeset::Style style;
+        style.wordColors = mk.colors;
+        for (double angle : {0.0, 15.0}) {
+            Typeset::BubbleOptions o;
+            o.angle = angle;
+            const auto lay = Typeset::layoutBubble(mk.text, font, m, o);
+            QVERIFY(lay && lay->fits);
+            // каждый кусок оформлен как в тексте
+            QHash<QString, quint8> seen;
+            QString red;
+            for (const auto &row : lay->runs)
+                for (const auto &r : row) {
+                    for (const QString &w : r.text.split(' ', Qt::SkipEmptyParts))
+                        seen[w] |= r.style;
+                    if (r.color == 0)
+                        red += r.text;
+                }
+            QVERIFY(seen.value("ОЧЕНЬ") & Typeset::kStyleItalic);
+            QVERIFY(seen.value("ВАЖНО") & Typeset::kStyleUnder);
+            QVERIFY(seen.value("НЕ") & Typeset::kStyleStrike);
+            QVERIFY(seen.value("СОВСЕМ") & Typeset::kStyleBold);
+            QCOMPARE(int(seen.value("ЭТО")), 0);
+            QCOMPARE(red.trimmed(), QString("ОПАСНО"));
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, style);
+            auto count = [&](const Typeset::Rendered &rr, qint64 *redInk) {
+                qint64 ink = 0;
+                for (int y = 0; y < rr.layer.height(); ++y)
+                    for (int x = 0; x < rr.layer.width(); ++x) {
+                        const uchar *px = rr.layer.constScanLine(y) + x * 4;
+                        if (px[3] < 128)
+                            continue;
+                        ++ink;
+                        if (redInk && px[0] > 200 && px[1] < 110 && px[2] < 60)
+                            ++*redInk;
+                    }
+                return ink;
+            };
+            qint64 redInk = 0;
+            const qint64 ink = count(r, &redInk);
+            QVERIFY(redInk > 40);
+            double air = 1e9;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x)
+                    if (r.layer.constScanLine(y)[x * 4 + 3] >= 128) {
+                        const int px = x + r.left, py = y + r.top;
+                        QVERIFY(px >= 0 && py >= 0 && px < m.w && py < m.h && m.at(px, py));
+                        air = qMin(air, double(dt[size_t(py) * m.w + px]));
+                    }
+            QVERIFY2(air >= 0.8 * lay->letter, qPrintable(QString("угол %1: воздух %2 при букве %3").arg(angle).arg(air).arg(lay->letter)));
+            // без подчёркивания и зачёркивания краски меньше; без курсива картинка другая
+            auto without = [&](quint8 bit) {
+                Typeset::BubbleLayout b = *lay;
+                for (auto &row : b.runs)
+                    for (auto &run : row)
+                        run.style &= ~bit;
+                return Typeset::renderBubble(b, font, style);
+            };
+            const qint64 noUnder = count(without(Typeset::kStyleUnder), nullptr), noStrike = count(without(Typeset::kStyleStrike), nullptr);
+            QVERIFY(ink > noUnder + 15);
+            QVERIFY(ink > noStrike + 5);
+            QVERIFY(without(Typeset::kStyleItalic).layer != r.layer);
+            qInfo().noquote() << QString("оформление, угол %1: размер %2, краски %3 (без подчёркивания %4, без зачёркивания %5), красных точек %6")
+                                     .arg(angle).arg(lay->layout.font->size()).arg(ink).arg(noUnder).arg(noStrike).arg(redInk);
+        }
+        // в сдвоенном пузыре оформление и цвет не теряются при делении фразы
+        QImage two(420, 300, QImage::Format_Grayscale8);
+        two.fill(0);
+        {
+            QPainter p(&two);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(120, 110), 95, 90);
+            p.drawEllipse(QPointF(280, 190), 100, 95);
+        }
+        Typeset::Mask m2;
+        m2.w = two.width();
+        m2.h = two.height();
+        m2.bits.resize(size_t(m2.w) * m2.h);
+        for (int y = 0; y < m2.h; ++y)
+            for (int x = 0; x < m2.w; ++x)
+                m2.bits[size_t(y) * m2.w + x] = two.constScanLine(y)[x] > 127;
+        const Typeset::Marked mk2 = Typeset::markStyles("ТЫ ЭТО ВИДЕЛ? ВОТ {#ff3300}ЭТО{/} //ДА!//");
+        const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(mk2.text, font, m2);
+        QCOMPARE(int(parts.size()), 2);
+        const Typeset::StyledText second = Typeset::decodeStyled(parts[1].text);
+        QCOMPARE(second.text, QString("ВОТ ЭТО ДА!"));
+        QCOMPARE(int(second.color[4]), 0);
+        QVERIFY(second.style[8] & Typeset::kStyleItalic);
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -2136,6 +2328,109 @@ private slots:
         shot(turned, int(std::lround(lay->layout.center->x() - turned.width() / 2.0)), int(std::lround(lay->layout.center->y() - turned.height() / 2.0)), "tilt_old.png");
         shot(now.layer, now.left, now.top, "tilt_new.png");
         qInfo() << "размер" << lay->layout.font->size();
+    }
+
+    // Картинка «волнистая черта: было / стало» для показа (только у разработчика)
+    void waveDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilyComic.ttf";
+        QImage img(380, 250, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawEllipse(QPointF(190, 125), 178, 112);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        const QString text = "АХ, КАК ЖЕ ТУТ ХОРОШО~";
+        Typeset::Style st;
+        st.fill = "#2f0002";
+        auto shot = [&](const Typeset::Rendered &r, const QString &name) {
+            QImage s(m.w, m.h, QImage::Format_RGB32);
+            s.fill(QColor(150, 160, 180));
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    if (m.at(x, y))
+                        s.setPixel(x, y, qRgb(255, 255, 255));
+            QPainter p(&s);
+            p.drawImage(r.left, r.top, r.layer);
+            p.end();
+            s.save(outDir + "/" + name);
+        };
+        const auto lay = Typeset::layoutBubble(text, font, m);
+        QVERIFY(lay);
+        const Typeset::Rendered now = Typeset::renderBubble(*lay, font, st);
+        // старый способ — тем же размером букв, что вышел у нового
+        Typeset::Geom g;
+        g.cx = 190;
+        g.cy = 125;
+        g.w = 250;
+        g.h = 150;
+        g.cap = lay->layout.cap;
+        shot(Typeset::render(text, font, g, st, QPoint(0, 0), &m, true), "wave_old.png");
+        shot(now, "wave_new.png");
+        qInfo() << "размер" << lay->layout.font->size() << "строки" << lay->layout.lines;
+    }
+
+    // Картинка «оформление текста» для показа (только у разработчика)
+    void stylesDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        int n = 0;
+        for (const QString &name : {QString("comic.ttf"), QString("TwilyComic.ttf")})
+            for (double angle : {0.0, 10.0}) {
+                QImage img(460, 300, QImage::Format_Grayscale8);
+                img.fill(0);
+                {
+                    QPainter p(&img);
+                    p.setRenderHint(QPainter::Antialiasing);
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(Qt::white);
+                    p.translate(230, 150);
+                    p.rotate(-angle);
+                    p.drawEllipse(QPointF(0, 0), 215, 128);
+                }
+                Typeset::Mask m;
+                m.w = img.width();
+                m.h = img.height();
+                m.bits.resize(size_t(m.w) * m.h);
+                for (int y = 0; y < m.h; ++y)
+                    for (int x = 0; x < m.w; ++x)
+                        m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+                const Typeset::Marked mk = Typeset::markStyles("ЭТО //ОЧЕНЬ// __ВАЖНО__, {s}НЕ{/s} {#d0102a}ОПАСНО{/} И **СОВСЕМ** //**ПРОСТО**//~");
+                Typeset::BubbleOptions o;
+                o.angle = angle;
+                const QString font = fonts + "/" + name;
+                const auto lay = Typeset::layoutBubble(mk.text, font, m, o);
+                QVERIFY(lay);
+                Typeset::Style st;
+                st.fill = "#2f0002";
+                st.wordColors = mk.colors;
+                const Typeset::Rendered r = Typeset::renderBubble(*lay, font, st);
+                QImage s2(m.w, m.h, QImage::Format_RGB32);
+                s2.fill(QColor(150, 160, 180));
+                for (int y = 0; y < m.h; ++y)
+                    for (int x = 0; x < m.w; ++x)
+                        if (m.at(x, y))
+                            s2.setPixel(x, y, qRgb(255, 255, 255));
+                QPainter p(&s2);
+                p.drawImage(r.left, r.top, r.layer);
+                p.end();
+                s2.save(QString("%1/style_%2.png").arg(outDir).arg(n++));
+                qInfo().noquote() << name << angle << "размер" << lay->layout.font->size();
+            }
     }
 
     // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)

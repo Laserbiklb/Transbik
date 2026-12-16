@@ -275,11 +275,11 @@ FontFace::TextMask FontFace::mask(const QString &text, double stroke, const QStr
     return out;
 }
 
-FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, double stroke, double startX, double startY) const {
+FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, double stroke, double startX, double startY, double shear) const {
     // Ровно четверть оборота (90°, 180°, 270°): обычная прямая строка, повёрнутая перестановкой точек, — это без потерь
     // и буквы остаются подогнанными под точки экрана, как в прямом тексте
     const double quarters = angle / 90.0;
-    if (std::abs(quarters - std::round(quarters)) < 1e-4) {
+    if (shear == 0 && std::abs(quarters - std::round(quarters)) < 1e-4) {
         TextMask m = mask(text, stroke, QStringLiteral("ls"), 0, 0);
         const int turns = ((int(std::lround(quarters)) % 4) + 4) % 4;
         for (int t = 0; t < turns && !m.image.isNull(); ++t) {
@@ -307,9 +307,10 @@ FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, doub
     const double rad = angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
     FT_Matrix matrix;
     matrix.xx = FT_Fixed(std::lround(co * 65536.0));
-    matrix.xy = FT_Fixed(std::lround(-si * 65536.0));
+    // поворот, а перед ним наклон букв вправо (x += shear · y)
+    matrix.xy = FT_Fixed(std::lround((co * shear - si) * 65536.0));
     matrix.yx = FT_Fixed(std::lround(si * 65536.0));
-    matrix.yy = FT_Fixed(std::lround(co * 65536.0));
+    matrix.yy = FT_Fixed(std::lround((si * shear + co) * 65536.0));
     FT_Stroker stroker = nullptr;
     if (stroke != 0) {
         if (FT_Stroker_New(library(), &stroker))
@@ -377,11 +378,11 @@ FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, doub
     return out;
 }
 
-void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke, double angle) {
+void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke, double angle, double shear) {
     Q_ASSERT(img.format() == QImage::Format_RGBA8888);
     double ix, iy;
     const double fx = std::modf(at.x(), &ix), fy = std::modf(at.y(), &iy);
-    const FontFace::TextMask m = angle != 0 ? font.maskRotated(text, angle, stroke, fx, fy) : font.mask(text, stroke, anchor, fx, fy);
+    const FontFace::TextMask m = (angle != 0 || shear != 0) ? font.maskRotated(text, angle, stroke, fx, fy, shear) : font.mask(text, stroke, anchor, fx, fy);
     if (m.image.isNull() || m.image.width() == 0 || m.image.height() == 0)
         return;
     const int dx = int(ix) + m.offsetX, dy = int(iy) + m.offsetY;

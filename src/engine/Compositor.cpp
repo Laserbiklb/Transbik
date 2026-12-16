@@ -3,6 +3,8 @@
 #include <QtConcurrent>
 #include <cstring>
 
+namespace Compositor { quint32 seedOf(const Layer &layer); }
+
 namespace {
 
 struct Px { float r = 0, g = 0, b = 0, a = 0; };
@@ -73,7 +75,7 @@ inline float maskAt(const Layer &l, int x, int y) {
     return l.mask.constScanLine(my)[mx] / 255.0f;
 }
 
-quint32 seedOf(const Layer &l) { return qHash(l.id) * 2654435761u + 1; }
+using Compositor::seedOf;
 
 void renderList(const std::vector<Layer> &layers, Band &dst);
 
@@ -179,6 +181,14 @@ void renderList(const std::vector<Layer> &layers, Band &dst) {
 }
 
 namespace Compositor {
+
+quint32 seedOf(const Layer &layer) {
+    quint32 h = 2166136261u; // FNV-1a по буквам имени слоя: результат не зависит от компьютера и версии Qt
+    for (const QChar c : layer.id) {
+        h = (h ^ c.unicode()) * 16777619u;
+    }
+    return h * 2654435761u + 1;
+}
 
 QImage flatten(const std::vector<Layer> &layers, QSize page, QColor background, int threads) {
     QImage out(page, QImage::Format_RGBA8888);

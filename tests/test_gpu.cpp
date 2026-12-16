@@ -1,0 +1,252 @@
+// Показ на видеокарте должен давать ту же картинку, что эталон (Compositor::flatten).
+#include "engine/Compositor.h"
+#include "engine/GpuCompositor.h"
+#include <QOffscreenSurface>
+#include <QtTest>
+#include <rhi/qrhi.h>
+
+using Blend::Mode;
+
+namespace {
+QImage solid(int w, int h, QColor c) {
+    QImage img(w, h, QImage::Format_RGBA8888);
+    img.fill(c);
+    return img;
+}
+// Картинка без симметрии: любая перевёрнутость или сдвиг сразу видны
+QImage pattern(int w, int h, int k) {
+    QImage img(w, h, QImage::Format_RGBA8888);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            img.setPixelColor(x, y, QColor((x * 7 + k * 40) % 256, (y * 5 + x * k) % 256, (x * y + k * 90) % 256,
+                                           k % 3 == 0 ? 255 : (40 + (x * 3 + y * 2 + k * 30) % 216)));
+    return img;
+}
+Layer raster(const QString &id, QImage img, QPoint pos = {}) {
+    Layer l;
+    l.id = id;
+    l.image = std::move(img);
+    l.pos = pos;
+    return l;
+}
+Layer group(const QString &id, std::vector<Layer> kids, bool passThrough) {
+    Layer g;
+    g.kind = Layer::Kind::Group;
+    g.id = id;
+    g.children = std::move(kids);
+    g.passThrough = passThrough;
+    return g;
+}
+QImage maskImage(int w, int h) {
+    QImage m(w, h, QImage::Format_Grayscale8);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            m.scanLine(y)[x] = uchar((x * 9 + y * 13) % 256);
+    return m;
+}
+struct Diff { int max = 0; qint64 over1 = 0; QPoint at; };
+Diff compare(const QImage &a, const QImage &b) {
+    Diff d;
+    for (int y = 0; y < a.height(); ++y) {
+        const uchar *pa = a.constScanLine(y), *pb = b.constScanLine(y);
+        for (int x = 0; x < a.width() * 4; ++x) {
+            const int v = qAbs(int(pa[x]) - int(pb[x]));
+            if (v > d.max) { d.max = v; d.at = QPoint(x / 4, y); }
+            d.over1 += v > 1;
+        }
+    }
+    return d;
+}
+}
+
+class TestGpu : public QObject {
+    Q_OBJECT
+    std::unique_ptr<QOffscreenSurface> m_surface;
+    std::unique_ptr<QRhi> m_rhi;
+    std::unique_ptr<GpuCompositor> m_gpu;
+
+    QImage gpuFlatten(const std::vector<Layer> &layers, QSize page, QColor bg = Qt::transparent) {
+        QRhiCommandBuffer *cb = nullptr;
+        if (m_rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
+            return {};
+        QRhiReadbackResult rb;
+        QImage out;
+        if (m_gpu->compose(cb, layers, page, bg))
+            m_gpu->readBack(cb, &rb);
+        m_rhi->endOffscreenFrame();
+        if (rb.data.isEmpty())
+            return {};
+        out = QImage(reinterpret_cast<const uchar *>(rb.data.constData()), rb.pixelSize.width(), rb.pixelSize.height(),
+                     QImage::Format_RGBA8888).copy();
+        // у полностью прозрачных точек цвет не важен — приводим к нулю, как эталон
+        for (int y = 0; y < out.height(); ++y) {
+            uchar *p = out.scanLine(y);
+            for (int x = 0; x < out.width(); ++x, p += 4)
+                if (p[3] == 0)
+                    p[0] = p[1] = p[2] = 0;
+        }
+        return out;
+    }
+    void same(const char *what, const std::vector<Layer> &layers, QSize page, QColor bg = Qt::transparent, int tolerance = 1) {
+        const QImage cpu = Compositor::flatten(layers, page, bg);
+        const QImage gpu = gpuFlatten(layers, page, bg);
+        QVERIFY2(!gpu.isNull(), what);
+        QCOMPARE(gpu.size(), cpu.size());
+        const Diff d = compare(cpu, gpu);
+        QVERIFY2(d.max <= tolerance, qPrintable(QStringLiteral("%1: отличие до %2 в точке (%3, %4); эталон %5, видеокарта %6")
+                 .arg(QString::fromUtf8(what)).arg(d.max).arg(d.at.x()).arg(d.at.y())
+                 .arg(QString::number(cpu.pixel(d.at), 16), QString::number(gpu.pixel(d.at), 16))));
+    }
+
+private slots:
+    void initTestCase() {
+        QRhi::Implementation impl = QRhi::Null;
+#if defined(Q_OS_WIN)
+        QRhiD3D11InitParams params;
+        impl = QRhi::D3D11;
+        m_rhi.reset(QRhi::create(impl, &params));
+#else
+        m_surface.reset(QRhiGles2InitParams::newFallbackSurface());
+        QRhiGles2InitParams params;
+        params.fallbackSurface = m_surface.get();
+        impl = QRhi::OpenGLES2;
+        if (m_surface && m_surface->isValid())
+            m_rhi.reset(QRhi::create(impl, &params));
+#endif
+        if (!m_rhi)
+            QSKIP("Видеокарта (или её замена) здесь недоступна — сверка показа с эталоном не выполнена");
+        qInfo().noquote() << "Видеокарта:" << m_rhi->driverInfo().deviceName << "·" << m_rhi->backendName();
+        m_gpu = std::make_unique<GpuCompositor>(m_rhi.get());
+        QVERIFY(m_gpu->isValid());
+    }
+    void cleanupTestCase() {
+        m_gpu.reset();
+        m_rhi.reset();
+    }
+
+    void basics() {
+        const QSize page(37, 23);
+        same("пустая страница", {}, page);
+        same("пустая страница на белом", {}, page, Qt::white);
+        same("одна картинка", {raster("a", pattern(37, 23, 0))}, page);
+        same("полупрозрачная на прозрачном", {raster("a", pattern(37, 23, 1))}, page);
+        same("полупрозрачная на белом", {raster("a", pattern(37, 23, 1))}, page, Qt::white);
+        same("со сдвигом и за краем", {raster("bg", pattern(37, 23, 0)), raster("a", pattern(20, 30, 2), QPoint(25, -9)),
+                                       raster("b", pattern(9, 9, 4), QPoint(-4, 18))}, page);
+        Layer half = raster("h", pattern(37, 23, 1));
+        half.opacity = 0.37f;
+        Layer hidden = raster("x", solid(37, 23, Qt::red));
+        hidden.visible = false;
+        same("непрозрачность и спрятанный слой", {raster("bg", pattern(37, 23, 3)), half, hidden}, page);
+    }
+
+    void allBlendModes() {
+        const QSize page(64, 48);
+        for (int m = 0; m < int(Mode::Count); ++m) {
+            for (int variant = 0; variant < 3; ++variant) {
+                Layer top = raster("top", pattern(64, 48, variant == 0 ? 3 : 1));
+                top.blend = Mode(m);
+                top.opacity = variant == 2 ? 0.6f : 1.0f;
+                const Layer bg = raster("bg", pattern(64, 48, variant == 1 ? 2 : 6).mirrored(true, false));
+                // «Жёсткое смешение» и «Темнее/Светлее» решают «или — или» на границе: там последний знак может лечь иначе
+                const bool edge = Mode(m) == Mode::HardMix || Mode(m) == Mode::DarkerColor || Mode(m) == Mode::LighterColor;
+                const QImage cpu = Compositor::flatten({bg, top}, page), gpu = gpuFlatten({bg, top}, page);
+                QVERIFY(!gpu.isNull());
+                const Diff d = compare(cpu, gpu);
+                const QString what = QStringLiteral("%1, вариант %2: отличие до %3, точек с отличием больше 1 — %4")
+                                         .arg(Blend::name(Mode(m))).arg(variant).arg(d.max).arg(d.over1);
+                if (edge)
+                    QVERIFY2(d.over1 <= 64 * 48 * 4 / 200, qPrintable(what)); // не больше полупроцента точек
+                else
+                    QVERIFY2(d.max <= 1, qPrintable(what));
+            }
+        }
+    }
+
+    void masksClipGroups() {
+        const QSize page(50, 40);
+        const Layer bg = raster("bg", pattern(50, 40, 6));
+        Layer masked = raster("m", pattern(50, 40, 3));
+        masked.mask = maskImage(30, 20);
+        masked.maskPos = QPoint(8, 5);
+        masked.maskOutside = 60;
+        same("маска", {bg, masked}, page);
+        masked.maskEnabled = false;
+        same("выключенная маска", {bg, masked}, page);
+        masked.maskEnabled = true;
+
+        Layer base = raster("base", pattern(30, 25, 1), QPoint(5, 7));
+        Layer c1 = raster("c1", pattern(50, 40, 3));
+        c1.clip = true;
+        Layer c2 = raster("c2", pattern(50, 40, 4));
+        c2.clip = true;
+        c2.blend = Mode::Multiply;
+        c2.opacity = 0.7f;
+        same("обтравка, два слоя", {bg, base, c1, c2}, page);
+        same("обтравка на прозрачном", {base, c1, c2}, page);
+        base.opacity = 0.5f;
+        base.blend = Mode::Screen;
+        same("обтравка, нижний с наложением", {bg, base, c1}, page);
+
+        Layer mul = raster("mul", pattern(50, 40, 2));
+        mul.blend = Mode::Multiply;
+        Layer scr = raster("scr", pattern(25, 25, 4), QPoint(10, 10));
+        scr.blend = Mode::Overlay;
+        same("сквозная группа", {bg, group("g", {mul, scr}, true)}, page);
+        same("обычная группа", {bg, group("g", {mul, scr}, false)}, page);
+        Layer g = group("g", {mul, scr}, true);
+        g.opacity = 0.45f;
+        same("сквозная группа с непрозрачностью", {bg, g}, page);
+        g.mask = maskImage(50, 40);
+        same("сквозная группа с маской", {bg, g}, page);
+        same("сквозная группа с маской на прозрачном", {g}, page);
+        g.passThrough = false;
+        g.blend = Mode::Difference;
+        same("обычная группа с маской и наложением", {bg, g}, page);
+        same("группа в группе", {bg, group("outer", {group("inner", {mul}, true), scr}, false)}, page);
+        Layer tint = raster("tint", solid(50, 40, QColor(0, 200, 90, 150)));
+        tint.clip = true;
+        same("обтравка по группе", {bg, group("g2", {raster("r", pattern(20, 20, 3), QPoint(15, 10))}, true), tint}, page);
+        Layer cg = group("cg", {raster("r2", pattern(50, 40, 4))}, true);
+        cg.clip = true;
+        cg.opacity = 0.8f;
+        same("группа с обтравкой по слою", {bg, raster("b2", pattern(30, 30, 1), QPoint(10, 5)), cg}, page);
+        same("пустая группа", {bg, group("empty", {}, true), group("empty2", {}, false)}, page);
+    }
+
+    void dissolveIsExact() {
+        const QSize page(120, 90);
+        Layer d = raster("dis", pattern(120, 90, 1));
+        d.blend = Mode::Dissolve;
+        d.opacity = 0.5f;
+        same("растворение", {raster("bg", solid(120, 90, Qt::white)), d}, page, Qt::transparent, 0); // точка в точку
+        Layer c = raster("cd", solid(120, 90, QColor(255, 0, 0, 120)));
+        c.clip = true;
+        c.blend = Mode::Dissolve;
+        same("растворение с обтравкой", {raster("b", solid(60, 90, Qt::blue)), c}, page, Qt::transparent, 0);
+    }
+
+    void fullPageAndSpeed() {
+        const QSize page(1200, 1800);
+        std::vector<Layer> stack{raster("bg", pattern(1200, 1800, 0))};
+        const Mode modes[] = {Mode::Normal, Mode::Multiply, Mode::Screen, Mode::Overlay, Mode::SoftLight,
+                              Mode::Color, Mode::Luminosity, Mode::Difference, Mode::LinearLight};
+        for (int i = 0; i < 9; ++i) {
+            Layer l = raster(QString::number(i), pattern(1200, 1800, i + 1));
+            l.blend = modes[i];
+            l.opacity = 0.8f;
+            stack.push_back(l);
+        }
+        same("страница 1200 × 1800, 10 слоёв", stack, page);
+        // Повторная сборка тех же слоёв: картинки уже на видеокарте
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!gpuFlatten(stack, page).isNull());
+        qInfo() << "Сборка 1200×1800 из 10 слоёв на видеокарте с чтением обратно:" << t.elapsed() << "мс ·" << m_gpu->passCount() << "проходов";
+        // Смена размера страницы
+        same("другая страница после большой", {raster("a", pattern(33, 21, 2))}, QSize(33, 21));
+    }
+};
+
+QTEST_MAIN(TestGpu)
+#include "test_gpu.moc"

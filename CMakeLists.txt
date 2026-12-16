@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(TRANSBIK_DEV "Ключи для проверок (снимок окна, действие при запуске)" OFF)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui Sql Concurrent Quick QuickControls2 QuickShapes Test)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Sql Concurrent ShaderTools Quick QuickControls2 QuickShapes Test)
 qt_standard_project_setup(REQUIRES 6.11)
 
 # ---- Ядро без окна: его проверяют автотесты ----
@@ -108,9 +108,17 @@ qt_add_library(tbengine STATIC
     src/engine/Layer.h
     src/engine/Compositor.h src/engine/Compositor.cpp
     src/engine/PageDoc.h src/engine/PageDoc.cpp
+    src/engine/GpuCompositor.h src/engine/GpuCompositor.cpp
 )
 target_include_directories(tbengine PUBLIC src)
-target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::Concurrent)
+target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)
+qt_add_shaders(tbengine "tbengine_shaders"
+    PREFIX "/"
+    GLSL "330,300es"
+    HLSL 50
+    MSL 12
+    FILES shaders/full.vert shaders/blend.frag
+)
 if(MSVC)
     target_compile_options(tbengine PRIVATE /utf-8)
 endif()
@@ -118,6 +126,10 @@ endif()
 qt_add_executable(test_engine tests/test_engine.cpp)
 target_link_libraries(test_engine PRIVATE tbengine Qt6::Test)
 add_test(NAME engine COMMAND test_engine)
+
+qt_add_executable(test_gpu tests/test_gpu.cpp)
+target_link_libraries(test_gpu PRIVATE tbengine Qt6::Test)
+add_test(NAME gpu COMMAND test_gpu)
 
 qt_add_executable(test_core tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE tbcore Qt6::Test)

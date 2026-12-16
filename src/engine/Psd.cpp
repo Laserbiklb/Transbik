@@ -1,6 +1,8 @@
 #include "Psd.h"
 #include "Effects.h"
+#include <QPoint>
 #include <QRect>
+#include <cstring>
 #include <cmath>
 
 namespace Psd {
@@ -111,6 +113,222 @@ QByteArray unicodeName(const QString &name) {
     while (o.d.size() % 4)
         o.u8(0);
     return o.d;
+}
+
+// ---- Корректирующие слои: блоки настроек в том виде, в каком их пишет Photoshop ----
+
+// «Описатель» Photoshop — список пар «имя — значение». Нужен для чёрно-белого и для яркости / контраста.
+struct Desc {
+    Out o;
+    int count = 0;
+    void key(const char *k) {
+        const int n = int(strlen(k));
+        if (n == 4) {
+            o.u32(0);
+            o.raw(k, 4);
+        } else {
+            o.u32(quint32(n));
+            o.raw(k, n);
+        }
+        ++count;
+    }
+    void integer(const char *k, int v) { key(k); o.raw("long", 4); o.i32(v); }
+    void boolean(const char *k, bool v) { key(k); o.raw("bool", 4); o.u8(v ? 1 : 0); }
+    void real(const char *k, double v) {
+        key(k);
+        o.raw("doub", 4);
+        quint64 bits;
+        memcpy(&bits, &v, 8);
+        o.u32(quint32(bits >> 32));
+        o.u32(quint32(bits));
+    }
+    void text(const char *k, const QString &v) {
+        key(k);
+        o.raw("TEXT", 4);
+        o.u32(quint32(v.size() + 1));
+        for (QChar c : v)
+            o.u16(c.unicode());
+        o.u16(0);
+    }
+    void object(const char *k, const char *classId, const Desc &d) { key(k); o.raw("Objc", 4); o.raw(d.bytes(classId)); }
+    // имя (пустое), класс, число пар, сами пары
+    QByteArray bytes(const char *classId) const {
+        Out r;
+        r.u32(1);
+        r.u16(0);
+        const int n = int(strlen(classId));
+        if (n == 4) {
+            r.u32(0);
+            r.raw(classId, 4);
+        } else {
+            r.u32(quint32(n));
+            r.raw(classId, n);
+        }
+        r.u32(quint32(count));
+        r.raw(o.d);
+        return r.d;
+    }
+};
+
+int whole(double v, int lo, int hi) { return qBound(lo, int(std::lround(v)), hi); }
+
+void adjustBlocks(Out &o, const Adjust::Params &p) {
+    using T = Adjust::Params::Type;
+    switch (p.type) {
+    case T::Invert:
+        block(o, "nvrt", {});
+        break;
+    case T::Levels: {
+        Out b;
+        b.u16(2);
+        auto record = [&b](const Adjust::Params::LevelsChannel *l) {
+            b.u16(quint16(l ? qBound(0, l->inBlack, 253) : 0));
+            b.u16(quint16(l ? qBound(2, l->inWhite, 255) : 255));
+            b.u16(quint16(l ? qBound(0, l->outBlack, 255) : 0));
+            b.u16(quint16(l ? qBound(0, l->outWhite, 255) : 255));
+            b.u16(quint16(l ? whole(l->gamma * 100.0, 10, 999) : 100));
+        };
+        for (size_t i = 0; i < 29; ++i)
+            record(i < 4 ? &p.levels[i] : nullptr); // общий канал, красный, зелёный, синий; остальные записи — «без изменений»
+        b.raw("Lvls", 4);
+        b.u16(3);
+        b.u32(33);
+        for (int i = 0; i < 4; ++i)
+            record(nullptr);
+        block(o, "levl", b.d);
+        break;
+    }
+    case T::Curves: {
+        // у каждого канала со своей линией — её точки (выход, вход), целые 0…255, от 2 до 19 штук
+        QList<QPair<int, QList<QPoint>>> curves;
+        for (size_t c = 0; c < 4; ++c) {
+            QList<QPointF> src = p.curves[c];
+            std::sort(src.begin(), src.end(), [](const QPointF &a, const QPointF &b2) { return a.x() < b2.x(); });
+            QList<QPoint> pts;
+            for (const QPointF &pt : std::as_const(src)) {
+                const QPoint q(whole(pt.x(), 0, 255), whole(pt.y(), 0, 255));
+                if (pts.isEmpty() || q.x() > pts.last().x())
+                    pts << q;
+            }
+            if (pts.size() == 1) // одна точка — ровная линия на её высоте: в PSD меньше двух точек не бывает
+                pts = {QPoint(0, pts[0].y()), QPoint(255, pts[0].y())};
+            while (pts.size() > 19)
+                pts.removeAt(int(pts.size()) / 2);
+            if (pts.size() >= 2)
+                curves << qMakePair(int(c), pts);
+        }
+        Out b;
+        b.u8(0);
+        b.u16(1);
+        quint32 bits = 0;
+        for (const auto &c : std::as_const(curves))
+            bits |= 1u << c.first;
+        b.u32(bits);
+        auto points = [&b](const QList<QPoint> &pts) {
+            b.u16(quint16(pts.size()));
+            for (const QPoint &pt : pts) {
+                b.u16(quint16(pt.y()));
+                b.u16(quint16(pt.x()));
+            }
+        };
+        for (const auto &c : std::as_const(curves))
+            points(c.second);
+        b.raw("Crv ", 4);
+        b.u16(4);
+        b.u32(quint32(curves.size()));
+        for (const auto &c : std::as_const(curves)) {
+            b.u16(quint16(c.first));
+            points(c.second);
+        }
+        block(o, "curv", b.d);
+        break;
+    }
+    case T::HueSaturation: {
+        Out b;
+        b.u16(2);
+        b.u8(p.colorize ? 1 : 0);
+        b.u8(0);
+        // «тонирование»: тон в файле — от −180 до 180
+        double tintHue = std::fmod(std::fmod(p.hue, 360.0) + 360.0, 360.0);
+        if (tintHue > 180.0)
+            tintHue -= 360.0;
+        b.i16(qint16(p.colorize ? whole(tintHue, -180, 180) : 0));
+        b.i16(qint16(p.colorize ? whole(p.saturation, 0, 100) : 25));
+        b.i16(qint16(p.colorize ? whole(p.lightness, -100, 100) : 0));
+        b.i16(qint16(p.colorize ? 0 : whole(p.hue, -180, 180)));
+        b.i16(qint16(p.colorize ? 0 : whole(p.saturation, -100, 100)));
+        b.i16(qint16(p.colorize ? 0 : whole(p.lightness, -100, 100)));
+        // шесть отдельных цветов (красные, жёлтые…): их границы — как по умолчанию в Photoshop, изменений нет
+        const int ranges[6][4] = {{315, 345, 15, 45}, {15, 45, 75, 105}, {75, 105, 135, 165}, {135, 165, 195, 225}, {195, 225, 255, 285}, {255, 285, 315, 345}};
+        for (const auto &r : ranges) {
+            for (int v : r)
+                b.i16(qint16(v));
+            b.zeros(6);
+        }
+        for (int i = 0; i < 6; ++i) {
+            b.i16(qint16(i * 60));
+            b.i16(100);
+            b.i16(50);
+        }
+        block(o, "hue2", b.d);
+        break;
+    }
+    case T::ColorBalance: {
+        Out b;
+        for (const auto &range : p.balance)
+            for (double v : range)
+                b.i16(qint16(whole(v, -100, 100)));
+        b.u8(p.preserveLuminosity ? 1 : 0);
+        b.u8(0);
+        block(o, "blnc", b.d);
+        break;
+    }
+    case T::BlackWhite: {
+        Desc d;
+        d.integer("Rd  ", whole(p.bwReds, -200, 300));
+        d.integer("Yllw", whole(p.bwYellows, -200, 300));
+        d.integer("Grn ", whole(p.bwGreens, -200, 300));
+        d.integer("Cyn ", whole(p.bwCyans, -200, 300));
+        d.integer("Bl  ", whole(p.bwBlues, -200, 300));
+        d.integer("Mgnt", whole(p.bwMagentas, -200, 300));
+        d.boolean("useTint", false);
+        Desc tint;
+        tint.real("Rd  ", 225.0);
+        tint.real("Grn ", 211.0);
+        tint.real("Bl  ", 179.0);
+        d.object("tintColor", "RGBC", tint);
+        d.integer("bwPresetKind", 1);
+        d.text("blackAndWhitePresetFileName", QString());
+        Out b;
+        b.u32(16);
+        b.raw(d.bytes("null"));
+        block(o, "blwh", b.d);
+        break;
+    }
+    case T::BrightnessContrast: {
+        // старый блок (его читают старые программы) и новый описатель — им пользуется сам Photoshop
+        Out b;
+        b.i16(qint16(whole(p.brightness, -150, 150)));
+        b.i16(qint16(whole(p.contrast, -50, 100)));
+        b.u16(127);
+        b.u8(0);
+        b.u8(0);
+        block(o, "brit", b.d);
+        Desc d;
+        d.integer("Vrsn", 1);
+        d.integer("Brgh", whole(p.brightness, -150, 150));
+        d.integer("Cntr", whole(p.contrast, -50, 100));
+        d.integer("means", 127);
+        d.boolean("Lab ", false);
+        d.boolean("useLegacy", false);
+        d.boolean("Auto", false);
+        Out c;
+        c.u32(16);
+        c.raw(d.bytes("null"));
+        block(o, "CgEd", c.d);
+        break;
+    }
+    }
 }
 
 struct Rec {            // одна запись слоя в файле
@@ -300,6 +518,8 @@ QByteArray write(const std::vector<Layer> &source, QSize page, const QImage &com
         const QString name = rec.section == 3 ? QStringLiteral("</Layer group>") : l.name.isEmpty() ? l.id : l.name;
         o.raw(pascalName(name));
         block(o, "luni", unicodeName(name));
+        if (rec.section == 0 && l.kind == Layer::Kind::Adjustment)
+            adjustBlocks(o, l.adjust);
         if (group) {
             Out s;
             s.u32(quint32(rec.section));

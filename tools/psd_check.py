@@ -20,6 +20,56 @@ def key(layer):
     v = layer.blend_mode
     return v.value.decode() if hasattr(v, "value") else str(v)
 
+def check_adjust(l, a, where):
+    """Корректирующий слой: вид и все числа настроек — как мы их задали."""
+    from psd_tools.constants import Tag
+    blocks = l._record.tagged_blocks
+    kind = a["type"]
+    if l.kind != kind:
+        err(f"{where}: вид слоя «{l.kind}», ждали «{kind}»"); return
+    if kind == "invert":
+        if blocks.get_data(Tag.INVERT) is None and Tag.INVERT not in blocks: err(f"{where}: нет блока инверсии")
+    elif kind == "levels":
+        recs = [(r.input_floor, r.input_ceiling, r.output_floor, r.output_ceiling, r.gamma) for r in blocks.get_data(Tag.LEVELS)]
+        want4 = [tuple(x) for x in a["levels"]]
+        if recs[:4] != want4: err(f"{where}: уровни {recs[:4]}, ждали {want4}")
+        if any(r != (0, 255, 0, 255, 100) for r in recs[4:]): err(f"{where}: лишние записи уровней не пустые")
+    elif kind == "curves":
+        c = blocks.get_data(Tag.CURVES)
+        want_c = [(i, [tuple(p) for p in pts]) for i, pts in enumerate(a["curves"]) if len(pts) >= 2]
+        bits = sum(1 << i for i, _ in want_c)
+        if c.count_map != bits: err(f"{where}: каналы кривых {c.count_map}, ждали {bits}")
+        got = [[tuple(p) for p in pts] for pts in c.data]
+        if got != [pts for _, pts in want_c]: err(f"{where}: точки кривых {got}")
+        extra = [(it.channel_id, [tuple(p) for p in it.points]) for it in c.extra]
+        if extra != want_c: err(f"{where}: вторая запись кривых {extra}")
+    elif kind == "huesaturation":
+        h = blocks.get_data(Tag.HUE_SATURATION)
+        hue = a["hue"] % 360
+        tint = (round(hue - 360 if hue > 180 else hue), round(a["saturation"]), round(a["lightness"]))
+        if a["colorize"]:
+            if not h.enable or tuple(h.colorization) != tint: err(f"{where}: тонирование {h.enable} {h.colorization}, ждали {tint}")
+        else:
+            m = (round(a["hue"]), round(a["saturation"]), round(a["lightness"]))
+            if h.enable or tuple(h.master) != m: err(f"{where}: тон/насыщенность {h.enable} {h.master}, ждали {m}")
+        if len(h.items) != 6 or any(tuple(it[1]) != (0, 0, 0) for it in h.items): err(f"{where}: отдельные цвета не пустые")
+    elif kind == "colorbalance":
+        b = blocks.get_data(Tag.COLOR_BALANCE)
+        got = [tuple(b.shadows), tuple(b.midtones), tuple(b.highlights)]
+        want_b = [tuple(round(v) for v in r) for r in a["balance"]]
+        if got != want_b or bool(b.luminosity) != a["preserve"]: err(f"{where}: баланс {got} {b.luminosity}, ждали {want_b} {a['preserve']}")
+    elif kind == "blackandwhite":
+        d = blocks.get_data(Tag.BLACK_AND_WHITE)
+        got = [int(d.get(k)) for k in (b"Rd  ", b"Yllw", b"Grn ", b"Cyn ", b"Bl  ", b"Mgnt")]
+        if got != [round(v) for v in a["bw"]]: err(f"{where}: чёрно-белое {got}, ждали {a['bw']}")
+        if bool(d.get(b"useTint")): err(f"{where}: включён оттенок")
+    elif kind == "brightnesscontrast":
+        b = blocks.get_data(Tag.BRIGHTNESS_AND_CONTRAST)
+        if (b.brightness, b.contrast) != (round(a["brightness"]), round(a["contrast"])): err(f"{where}: старый блок яркости {b.brightness} {b.contrast}")
+        d = blocks.get_data(Tag.CONTENT_GENERATOR_EXTRA_DATA)
+        got = (int(d.get(b"Brgh")), int(d.get(b"Cntr")), bool(d.get(b"useLegacy")))
+        if got != (round(a["brightness"]), round(a["contrast"]), False): err(f"{where}: яркость/контраст {got}")
+
 def check(layers, wanted, path=""):
     global checked
     layers = list(layers)  # psd-tools отдаёт слои снизу вверх
@@ -36,6 +86,8 @@ def check(layers, wanted, path=""):
         if l.opacity != w["opacity"]: err(f"{where}: непрозрачность {l.opacity}, ждали {w['opacity']}")
         if bool(l.clipping) != w["clip"]: err(f"{where}: обтравка {l.clipping}")
         k = key(l).strip()
+        if w.get("adjust"):
+            check_adjust(l, w["adjust"], where)
         if w["group"]:
             exp = "pass" if w["pass"] else w["blend"].strip()
             if k != exp: err(f"{where}: режим группы {k}, ждали {exp}")
@@ -85,7 +137,7 @@ if not np.array_equal(merged, comp):
 try:
     own = np.asarray(psd.composite(force=True).convert("RGB")).astype(int)
     diff = np.abs(own - comp.astype(int))
-    print(f"сложение слоёв читалкой: среднее отличие {diff.mean():.2f} из 255, точек с отличием больше 8 — {(diff.max(axis=2) > 8).mean() * 100:.1f}%")
+    print(f"сложение слоёв читалкой (корректирующие слои она не применяет, поэтому отличие большое): среднее {diff.mean():.2f} из 255, точек с отличием больше 8 — {(diff.max(axis=2) > 8).mean() * 100:.1f}%")
 except Exception as e:  # сложение — дополнительная сверка, не обязательная
     print("сложение слоёв читалкой не удалось:", e)
 if errors:

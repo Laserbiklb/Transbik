@@ -1459,6 +1459,60 @@ private slots:
             stack.push_back(fx);
             stack.push_back(tex);
         }
+        {
+            // корректирующие слои всех видов: в PSD — настоящими корректирующими слоями Photoshop
+            using P = Adjust::Params;
+            auto adj = [&](const QString &id, const QString &name, P::Type type) {
+                Layer l;
+                l.kind = Layer::Kind::Adjustment;
+                l.id = id;
+                l.name = name;
+                l.adjust.type = type;
+                return l;
+            };
+            Layer a = adj("adj-levels", QStringLiteral("Уровни"), P::Type::Levels);
+            a.adjust.levels[0] = {12, 240, 1.25, 4, 250};
+            a.adjust.levels[2] = {0, 200, 0.8, 0, 255};
+            a.opacity = 0.5f;
+            stack.push_back(a);
+            a = adj("adj-curves", QStringLiteral("Кривые"), P::Type::Curves);
+            a.adjust.curves[0] = {QPointF(0, 0), QPointF(70, 60), QPointF(180, 200), QPointF(255, 255)};
+            a.adjust.curves[3] = {QPointF(0, 10), QPointF(255, 240)};
+            a.mask = QImage(200, 100, QImage::Format_Grayscale8);
+            a.mask.fill(255);
+            a.maskPos = QPoint(300, 200);
+            a.maskOutside = 0;
+            stack.push_back(a);
+            a = adj("adj-hue", QStringLiteral("Цветовой тон / насыщенность"), P::Type::HueSaturation);
+            a.adjust.hue = 20;
+            a.adjust.saturation = 15;
+            a.adjust.lightness = -5;
+            a.opacity = 0.4f;
+            stack.push_back(a);
+            a = adj("adj-tint", QStringLiteral("Тонирование"), P::Type::HueSaturation);
+            a.adjust.colorize = true;
+            a.adjust.hue = 215;
+            a.adjust.saturation = 30;
+            a.adjust.lightness = 5;
+            a.visible = false;
+            stack.push_back(a);
+            a = adj("adj-balance", QStringLiteral("Цветовой баланс"), P::Type::ColorBalance);
+            a.adjust.balance = {{{-10, 0, 15}, {5, -8, 12}, {10, 0, -6}}};
+            a.blend = Blend::Mode::SoftLight;
+            stack.push_back(a);
+            a = adj("adj-bw", QStringLiteral("Чёрно-белое"), P::Type::BlackWhite);
+            a.adjust.bwReds = 55;
+            a.adjust.bwBlues = 10;
+            a.opacity = 0.3f;
+            stack.push_back(a);
+            a = adj("adj-invert", QStringLiteral("Инверсия"), P::Type::Invert);
+            a.visible = false;
+            stack.push_back(a);
+            a = adj("adj-bright", QStringLiteral("Яркость / контраст"), P::Type::BrightnessContrast);
+            a.adjust.brightness = 12;
+            a.adjust.contrast = 18;
+            stack.push_back(a);
+        }
         const QImage composite = Compositor::flatten(stack, page);
         Export::Meta meta;
         meta.dotsPerMeterX = meta.dotsPerMeterY = 11811;
@@ -1482,6 +1536,9 @@ private slots:
         for (int m = 0; m < 27; ++m)
             QVERIFY2(psd.contains(QByteArray("8BIM") + Blend::psdKey(Blend::Mode(m))), Blend::psdKey(Blend::Mode(m)).constData());
         QVERIFY(psd.contains("8BIMpass") && psd.contains("lsct") && psd.contains("luni"));
+        // блоки корректирующих слоёв — все семь видов
+        for (const char *key : {"8BIMlevl", "8BIMcurv", "8BIMhue2", "8BIMblnc", "8BIMblwh", "8BIMnvrt", "8BIMbrit", "8BIMCgEd"})
+            QVERIFY2(psd.contains(key), key);
         // слой с эффектами записан группой: её имя и имена слоёв внутри есть в файле (имена — в UTF-16)
         auto utf16 = [](const QString &t) {
             QByteArray b;
@@ -1515,6 +1572,25 @@ private slots:
                         l.image.save(dump + "/" + l.id + ".png");
                     if (!l.mask.isNull())
                         l.mask.save(dump + "/" + l.id + ".mask.png");
+                    if (l.kind == Layer::Kind::Adjustment) {
+                        const Adjust::Params &p = l.adjust;
+                        static const char *types[] = {"levels", "curves", "huesaturation", "colorbalance", "blackandwhite", "invert", "brightnesscontrast"};
+                        QJsonArray levels, curves, balance;
+                        for (const auto &lv : p.levels)
+                            levels << QJsonArray{lv.inBlack, lv.inWhite, lv.outBlack, lv.outWhite, int(std::lround(lv.gamma * 100))};
+                        for (const auto &c : p.curves) {
+                            QJsonArray pts;
+                            for (const QPointF &pt : c)
+                                pts << QJsonArray{int(std::lround(pt.y())), int(std::lround(pt.x()))}; // в файле: выход, вход
+                            curves << pts;
+                        }
+                        for (const auto &range : p.balance)
+                            balance << QJsonArray{range[0], range[1], range[2]};
+                        o["adjust"] = QJsonObject{{"type", types[int(p.type)]}, {"levels", levels}, {"curves", curves}, {"hue", p.hue}, {"saturation", p.saturation},
+                                                  {"lightness", p.lightness}, {"colorize", p.colorize}, {"balance", balance}, {"preserve", p.preserveLuminosity},
+                                                  {"bw", QJsonArray{p.bwReds, p.bwYellows, p.bwGreens, p.bwCyans, p.bwBlues, p.bwMagentas}},
+                                                  {"brightness", p.brightness}, {"contrast", p.contrast}};
+                    }
                     QJsonArray kids;
                     walk(l.children, kids);
                     o["children"] = kids;

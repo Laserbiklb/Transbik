@@ -29,6 +29,8 @@ PageView::PageView(QQuickItem *parent) : QQuickRhiItem(parent) {
         const double z = m_animFrom.zoom * std::pow(m_animTo.zoom / m_animFrom.zoom, t);
         const double k = std::abs(m_animTo.zoom - m_animFrom.zoom) < 1e-9 ? t : (z - m_animFrom.zoom) / (m_animTo.zoom - m_animFrom.zoom);
         m_view = {z, m_animFrom.offset + (m_animTo.offset - m_animFrom.offset) * k};
+        if (t >= 1.0)
+            m_view = m_animTo; // конец перехода — ровно заданный масштаб (100% — это точно 1, а не 0,99999…)
         zoomTouched();
         emit viewChanged();
         update();
@@ -50,7 +52,7 @@ PageView::PageView(QQuickItem *parent) : QQuickRhiItem(parent) {
         if (m_fit || !sameSize)
             apply(m_fit ? ViewMath::fit(pg(), vw(), dpr())
                         : ViewMath::View{m_view.zoom, ViewMath::clampOffset(pg(), vw(), dpr(), m_view.zoom,
-                              QPointF((width() - m_image.width() * m_view.zoom / dpr()) / 2, ViewMath::kPadX))});
+                              QPointF((vw().width() - m_image.width() * m_view.zoom / dpr()) / 2, ViewMath::kPadX))});
         emit pageLoaded();
         update();
     });
@@ -138,17 +140,30 @@ void PageView::fit(bool animated) {
     }
 }
 
-void PageView::actualSize() { zoomTo(1.0, QPointF(width() / 2, height() / 2), true); }
-void PageView::zoomIn() { zoomTo((m_anim.state() == QAbstractAnimation::Running ? m_animTo.zoom : m_view.zoom) * ViewMath::kWheelStep, QPointF(width() / 2, height() / 2), true); }
-void PageView::zoomOut() { zoomTo((m_anim.state() == QAbstractAnimation::Running ? m_animTo.zoom : m_view.zoom) / ViewMath::kWheelStep, QPointF(width() / 2, height() / 2), true); }
+void PageView::actualSize() { zoomTo(1.0, mid(), true); }
+void PageView::zoomIn() { zoomTo((m_anim.state() == QAbstractAnimation::Running ? m_animTo.zoom : m_view.zoom) * ViewMath::kWheelStep, mid(), true); }
+void PageView::zoomOut() { zoomTo((m_anim.state() == QAbstractAnimation::Running ? m_animTo.zoom : m_view.zoom) / ViewMath::kWheelStep, mid(), true); }
 void PageView::setZoomPercent(double percent) {
     if (percent > 0)
-        zoomTo(percent / 100.0, QPointF(width() / 2, height() / 2), true);
+        zoomTo(percent / 100.0, mid(), true);
 }
 
 // Кадр с новой страницей показан на экране — записать время от щелчка по главе (один раз на открытие)
+// Холст просмотра — ровно столько точек экрана, сколько занимает элемент. Иначе при масштабе Windows
+// 125% или 175% холст выходит на точку больше или меньше и растягивается: страница мылится.
+void PageView::fitBuffer() {
+    // Элемент меряется прямо в точках экрана (см. PixelSnap): холст — один к одному
+    const int w = qMax(1, int(std::lround(width()))), h = qMax(1, int(std::lround(height())));
+    if (fixedColorBufferWidth() != w)
+        setFixedColorBufferWidth(w);
+    if (fixedColorBufferHeight() != h)
+        setFixedColorBufferHeight(h);
+}
+
 void PageView::itemChange(ItemChange change, const ItemChangeData &data) {
     QQuickRhiItem::itemChange(change, data);
+    if (change == ItemDevicePixelRatioHasChanged || change == ItemSceneChange)
+        fitBuffer();
     if (change != ItemSceneChange)
         return;
     disconnect(m_swapConn);
@@ -164,13 +179,14 @@ void PageView::itemChange(ItemChange change, const ItemChangeData &data) {
 
 void PageView::geometryChange(const QRectF &g, const QRectF &old) {
     QQuickRhiItem::geometryChange(g, old);
+    fitBuffer();
     if (m_image.isNull() || g.size() == old.size())
         return;
     m_anim.stop();
     if (m_fit)
         apply(ViewMath::fit(pg(), vw(), dpr()));
     else // окно растёт во все стороны от центра страницы
-        apply(ViewMath::pan(pg(), vw(), dpr(), m_view, QPointF((g.width() - old.width()) / 2, (g.height() - old.height()) / 2)));
+        apply(ViewMath::pan(pg(), vw(), dpr(), m_view, QPointF((g.width() - old.width()) / 2, (g.height() - old.height()) / 2) / dpr()));
 }
 
 void PageView::wheelEvent(QWheelEvent *e) {
@@ -184,7 +200,7 @@ void PageView::wheelEvent(QWheelEvent *e) {
         apply(ViewMath::pan(pg(), vw(), dpr(), m_view, QPointF(0, step)));
     } else if (d.y() != 0) {
         const double from = m_anim.state() == QAbstractAnimation::Running ? m_animTo.zoom : m_view.zoom;
-        zoomTo(from * std::pow(ViewMath::kWheelStep, d.y() / 120.0), e->position(), true);
+        zoomTo(from * std::pow(ViewMath::kWheelStep, d.y() / 120.0), (e->position() / dpr()), true);
     }
     e->accept();
 }
@@ -193,7 +209,7 @@ void PageView::mousePressEvent(QMouseEvent *e) {
     if (e->button() == Qt::MiddleButton && !m_image.isNull()) {
         m_anim.stop();
         m_panning = true;
-        m_panFrom = e->position();
+        m_panFrom = (e->position() / dpr());
         m_panView = m_view;
         setCursor(Qt::ClosedHandCursor); // курсор — «рука»
         emit panningChanged();
@@ -205,7 +221,7 @@ void PageView::mouseMoveEvent(QMouseEvent *e) {
     if (!m_panning)
         return;
     m_fit = false;
-    apply(ViewMath::pan(pg(), vw(), dpr(), m_panView, e->position() - m_panFrom));
+    apply(ViewMath::pan(pg(), vw(), dpr(), m_panView, (e->position() / dpr()) - m_panFrom));
 }
 
 void PageView::mouseReleaseEvent(QMouseEvent *e) {
@@ -220,7 +236,7 @@ void PageView::mouseDoubleClickEvent(QMouseEvent *e) {
     if (e->button() != Qt::LeftButton || m_image.isNull())
         return;
     if (m_fit)
-        zoomTo(2.5, e->position(), true);
+        zoomTo(2.5, (e->position() / dpr()), true);
     else
         fit(true);
 }
@@ -342,7 +358,7 @@ public:
         auto *item = static_cast<PageView *>(rhiItem);
         m_view = item->view();
         m_settledZoom = item->settledZoom();
-        m_itemSize = item->size();
+        m_itemSize = item->size() / (item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0); // в логических точках
         m_dpr = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
         if (item->docStamp() != m_stamp) {
             m_stamp = item->docStamp();
@@ -368,7 +384,7 @@ public:
             makePipeline();
         // Вид: страница в точках окна; сдвиг — на целую точку экрана, чтобы на 100% картинка была точка в точку
         const double k = m_dpr;
-        const double ox = std::round(m_view.offset.x() * k) / k, oy = std::round(m_view.offset.y() * k) / k;
+        const double ox = ViewMath::snapOffset(m_view.offset.x(), k) / k, oy = ViewMath::snapOffset(m_view.offset.y(), k) / k;
         const double scale = m_view.zoom / k;
         const int filter = m_view.zoom < 1.0 ? 0 : m_view.zoom < 2.0 ? 1 : 2;
         QMatrix4x4 mvp = m_rhi->clipSpaceCorrMatrix();

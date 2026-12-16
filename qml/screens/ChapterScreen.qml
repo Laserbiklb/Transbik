@@ -59,13 +59,20 @@ Item {
         height: parent.height
         color: Theme.deep
 
-        PageView {
-            id: page
+        // Просмотр страницы ставится ровно на точки экрана (иначе при масштабе Windows 125% картинка мылится)
+        PixelSnap {
+            id: snap
             anchors.fill: parent
-            source: Chapter.pagePath
-            // Новая страница мягко проявляется
-            onPageLoaded: appear.restart()
-            NumberAnimation { id: appear; target: page; property: "opacity"; from: 0.4; to: 1; duration: Theme.motion; easing.type: Easing.OutCubic }
+            PageView {
+                id: page
+                x: snap.childX; y: snap.childY
+                width: snap.childWidth; height: snap.childHeight   // в точках экрана
+                transform: Scale { xScale: snap.xScale; yScale: snap.yScale }
+                source: Chapter.pagePath
+                // Новая страница мягко проявляется
+                onPageLoaded: appear.restart()
+                NumberAnimation { id: appear; target: page; property: "opacity"; from: 0.4; to: 1; duration: Theme.motion; easing.type: Easing.OutCubic }
+            }
         }
 
         // Кнопки шага «Найти текст» (сам поиск — на этапе «Основной путь»)

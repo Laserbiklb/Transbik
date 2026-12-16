@@ -42,6 +42,7 @@ qt_add_qml_module(Transbik2
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
         src/app/Chapter.h src/app/Chapter.cpp
         src/app/PageView.h src/app/PageView.cpp
+        src/app/PixelSnap.h src/app/PixelSnap.cpp
     QML_FILES
         qml/Main.qml
         qml/Theme.qml

@@ -22,6 +22,21 @@ for band in 0 400; do
   [ "$(echo "$out" | grep -c "sharp-ok")" = 2 ] || { echo "СБОЙ: отдалённая страница (полоса $band)"; echo "$out" | tail -3; fail=1; }
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 done
+# Масштаб Windows 125%, 150%, 175%: страница ложится точка в точку — со скрытыми панелями и с панелями
+for scale in 1.25 1.5 1.75; do
+  for act in layers-check layers-check-panels; do
+    python3 "$D/make_test_data.py" "$T" >/dev/null
+    out=$(QT_SCALE_FACTOR=$scale "$D/shot.sh" "$T/shot_scale.png" $act "$T/home" 4500)
+    echo "$out" | grep -q "shown-ok" || { echo "СБОЙ: масштаб экрана $scale, $act"; echo "$out" | tail -3; fail=1; }
+    echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  done
+  for act in sharp-check sharp-check-panels; do
+    python3 "$D/make_test_data.py" "$T" >/dev/null
+    out=$(QT_SCALE_FACTOR=$scale "$D/shot.sh" "$T/shot_scale.png" $act "$T/home" 5200)
+    [ "$(echo "$out" | grep -c "sharp-ok")" = 2 ] || { echo "СБОЙ: масштаб экрана $scale, $act"; echo "$out" | tail -3; fail=1; }
+    echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  done
+done
 # Окна запоминают размер и место: окно настроек после 1440×900 открывается таким же
 "$D/shot.sh" "$T/shot_keep.png" settings-keep "$T/home" 1500 >/dev/null
 python3 - "$T" <<'PY' || fail=1

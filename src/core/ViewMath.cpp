@@ -1,5 +1,6 @@
 #include "ViewMath.h"
 #include <algorithm>
+#include <cmath>
 
 namespace ViewMath {
 double fitZoom(QSizeF page, QSizeF view, double dpr) {
@@ -34,5 +35,25 @@ View zoomAbout(QSizeF page, QSizeF view, double dpr, View from, double zoom, QPo
 
 View pan(QSizeF page, QSizeF view, double dpr, View from, QPointF delta) {
     return {from.zoom, clampOffset(page, view, dpr, from.zoom, from.offset + delta)};
+}
+double snapOffset(double logical, double dpr) { return std::floor(logical * dpr + 0.5 + 1e-7); }
+
+double axisScale(int devicePx, double dpr) {
+    if (dpr <= 0)
+        return 1;
+    const double logical = std::round(devicePx / dpr);
+    return devicePx > 0 && logical > 0 ? devicePx / logical : dpr;
+}
+
+Snapped snapToPixels(QPointF o, QSizeF size, double kx, double ky) {
+    if (kx <= 0)
+        kx = 1;
+    if (ky <= 0)
+        ky = 1;
+    const double eps = 1e-6;
+    // Левый верхний угол — на ближайшую точку экрана внутрь рамки, правый нижний — тоже внутрь
+    const double x0 = std::ceil(o.x() * kx - eps), y0 = std::ceil(o.y() * ky - eps);
+    const double x1 = std::floor((o.x() + size.width()) * kx + eps), y1 = std::floor((o.y() + size.height()) * ky + eps);
+    return {x0 / kx - o.x(), y0 / ky - o.y(), int(std::max(0.0, x1 - x0)), int(std::max(0.0, y1 - y0))};
 }
 }

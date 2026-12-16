@@ -55,6 +55,7 @@ signals:
 
 protected:
     void geometryChange(const QRectF &g, const QRectF &old) override;
+    void fitBuffer();
     void itemChange(ItemChange change, const ItemChangeData &data) override;
     void wheelEvent(QWheelEvent *e) override;
     void mousePressEvent(QMouseEvent *e) override;
@@ -66,7 +67,9 @@ private:
     struct Loaded { QString path; QImage image; };
     double dpr() const;
     QSizeF pg() const { return m_image.size(); }
-    QSizeF vw() const { return size(); }
+    // Элемент стоит на точках экрана и меряется в них (PixelSnap); расчёты вида идут в логических точках
+    QSizeF vw() const { return size() / dpr(); }
+    QPointF mid() const { return QPointF(vw().width() / 2, vw().height() / 2); }
     void apply(ViewMath::View v);
     void animateTo(ViewMath::View target, bool toFit);
     void zoomTo(double zoom, QPointF anchor, bool animated);

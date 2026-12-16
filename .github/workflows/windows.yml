@@ -63,6 +63,19 @@ jobs:
           type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
           findstr /c:"sharp-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" | find /c "sharp-ok" | findstr /x "2" >nul || (echo Отдалённая страница не совпала с эталоном & exit /b 1)
           findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" >nul && (echo В журнале проверки резкости есть предупреждения & exit /b 1)
+          rem ---- Масштаб Windows 125 и 175 процентов: страница точка в точку, с панелями ----
+          for %%S in (1.25 1.75) do (
+            set QT_SCALE_FACTOR=%%S
+            del "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+            start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action layers-check-panels --dev-shot "%RUNNER_TEMP%\scale.png" --dev-ms 7000
+            type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+            findstr /c:"shown-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" >nul || (echo Scale %%S: page is not pixel exact & exit /b 1)
+            del "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+            start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action sharp-check-panels --dev-shot "%RUNNER_TEMP%\scale.png" --dev-ms 7000
+            type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+            findstr /c:"sharp-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" | find /c "sharp-ok" | findstr /x "2" >nul || (echo Scale %%S: zoomed-out page differs & exit /b 1)
+          )
+          set QT_SCALE_FACTOR=
           rem ---- Теперь сама программа: без ключей для проверок ----
           cmake -S . -B build -DTRANSBIK_DEV=OFF || exit /b 1
           cmake --build build || exit /b 1

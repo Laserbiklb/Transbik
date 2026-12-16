@@ -1,4 +1,5 @@
 #include "App.h"
+#include "PixelSnap.h"
 #include "core/Log.h"
 #include "core/Settings.h"
 #include "platform/WindowChrome.h"
@@ -193,6 +194,13 @@ void App::devDemoLayers(QQuickItem *pageView) {
     qInfo().noquote() << "Пробные слои положены на страницу";
 }
 
+// Левый верхний угол просмотра в точках экрана (целые: просмотр стоит на точках экрана)
+static QPointF devOrigin(PageView *view) {
+    const QPointF k = PixelSnap::realScale(view->window());
+    const QPointF o = view->mapToScene(QPointF(0, 0));
+    return QPointF(std::round(o.x() * k.x()), std::round(o.y() * k.y()));
+}
+
 void App::devCheckShown(QQuickItem *pageView) {
     auto *view = qobject_cast<PageView *>(pageView);
     if (!view || !view->window() || view->pageSize().isEmpty())
@@ -201,14 +209,14 @@ void App::devCheckShown(QQuickItem *pageView) {
     const QImage ref = Compositor::flatten(view->layers(), view->pageSize());
     const double dpr = view->window()->effectiveDevicePixelRatio();
     const ViewMath::View v = view->view();
-    if (qAbs(v.zoom - dpr) > 1e-6) {
+    if (qAbs(v.zoom - 1.0) > 1e-6) {
         qWarning("Сверка показа с эталоном делается на 100%%");
         return;
     }
-    const QPointF origin = view->mapToScene(QPointF(0, 0)) * dpr;
-    const int ox = int(std::round(v.offset.x() * dpr)), oy = int(std::round(v.offset.y() * dpr));
+    const QPointF origin = devOrigin(view);
+    const int ox = int(ViewMath::snapOffset(v.offset.x(), dpr)), oy = int(ViewMath::snapOffset(v.offset.y(), dpr));
     // Середина страницы на экране — мимо кнопок, лежащих поверх
-    const QRect box(int(origin.x()) + 40, int(origin.y() + 120 * dpr), int(view->width() * dpr) - 80, int((view->height() - 230) * dpr));
+    const QRect box(int(origin.x()) + 40, int(origin.y() + 120 * dpr), int(view->width()) - 80, int(view->height() - 230 * dpr)); // просмотр меряется в точках экрана
     int maxDiff = 0;
     qint64 n = 0, bad = 0;
     for (int y = box.top(); y <= box.bottom() && y < shown.height(); ++y)
@@ -238,9 +246,9 @@ void App::devCheckSharp(QQuickItem *pageView) {
     const QImage full = Compositor::flatten(view->layers(), view->pageSize());
     const QSize size(int(std::lround(full.width() * v.zoom)), int(std::lround(full.height() * v.zoom)));
     const QImage ref = full.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
-    const QPointF origin = view->mapToScene(QPointF(0, 0)) * dpr;
-    const int ox = int(origin.x()) + int(std::round(v.offset.x() * dpr)), oy = int(origin.y()) + int(std::round(v.offset.y() * dpr));
-    const QRect inside = QRect(int(origin.x()), int(origin.y()), int(view->width() * dpr), int(view->height() * dpr))
+    const QPointF origin = devOrigin(view);
+    const int ox = int(origin.x()) + int(ViewMath::snapOffset(v.offset.x(), dpr)), oy = int(origin.y()) + int(ViewMath::snapOffset(v.offset.y(), dpr));
+    const QRect inside = QRect(int(origin.x()), int(origin.y()), int(view->width()), int(view->height()))
                              .intersected(shown.rect()).adjusted(4, 4, -4, int(-100 * dpr));
     // Резкость — средняя разница соседних точек; отличие — средняя разница с эталонным уменьшением
     double diff = 0, sharpShown = 0, sharpRef = 0;

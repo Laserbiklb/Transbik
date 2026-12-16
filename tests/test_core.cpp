@@ -355,6 +355,32 @@ private slots:
         QCOMPARE(Thumbs::load(page, mt, 300).size(), QSize(200, 300));
         QVERIFY(Thumbs::load(dir.filePath("none.png"), 1, 300).isNull());
     }
+    // Масштаб Windows 125/150/175%: страница и её рамка ложатся на целые точки экрана
+    void pixelSnap() {
+        // сдвиг — целое число точек, половинки округляются одинаково и без дрожания от погрешности
+        QCOMPARE(ViewMath::snapOffset(-357.2, 1.25), -446.0);
+        QCOMPARE(ViewMath::snapOffset(-357.2 - 1e-12, 1.25), -446.0);
+        QCOMPARE(ViewMath::snapOffset(-357.2 + 1e-12, 1.25), -446.0);
+        // окно делится нацело — растяжение ровно как масштаб экрана; не делится — чуть другое
+        QCOMPARE(ViewMath::axisScale(1920, 1.25), 1.25);
+        QCOMPARE(ViewMath::axisScale(1921, 1.25), 1921.0 / 1537.0);
+        QCOMPARE(ViewMath::axisScale(2560, 1.5), 2560.0 / 1707.0);
+        QCOMPARE(ViewMath::axisScale(0, 1.5), 1.5);
+        for (double k : {1.0, 1.25, 1.5, 1.75, 2.0, 1921.0 / 1537.0, 2560.0 / 1707.0, 3840.0 / 2194.0}) {
+            const double o = ViewMath::snapOffset(123.456, k);
+            QCOMPARE(o, std::round(o));
+            for (const QRectF &r : {QRectF(136.8, 44, 1291.3, 741.6), QRectF(0, 44, 1536, 741.6), QRectF(0.4, 0.4, 10.1, 10.1), QRectF(137, 44.5, 900.25, 600)}) {
+                const ViewMath::Snapped in = ViewMath::snapToPixels(r.topLeft(), r.size(), k, k);
+                const double x0 = (r.x() + in.x) * k, y0 = (r.y() + in.y) * k;
+                // начало — на целой точке экрана
+                QVERIFY(qAbs(x0 - std::round(x0)) < 1e-6 && qAbs(y0 - std::round(y0)) < 1e-6);
+                // рамка не выходит за исходную и теряет меньше точки экрана с каждой стороны
+                QVERIFY(in.x >= -1e-9 && in.y >= -1e-9);
+                QVERIFY(in.x + in.widthPx / k <= r.width() + 1e-6 && in.y + in.heightPx / k <= r.height() + 1e-6);
+                QVERIFY(r.width() * k - in.widthPx < 2.0 && r.height() * k - in.heightPx < 2.0);
+            }
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCore)

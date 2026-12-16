@@ -254,6 +254,8 @@ Window {
         property int n: 0
         onTriggered: {
             if (n === 0) { App.devDemoLayers(chapterScreen.view); chapterScreen.panelsHidden = App.devAction === "layers-check" }
+            if (n === 1 && App.devAction === "layers-check-panels") chapterScreen.view.setZoomPercent(100)
+            if (n === 3 && App.devAction === "layers-check-panels") App.devCheckShown(chapterScreen.view)
             if (n === 1 && App.devAction === "layers-check") chapterScreen.view.setZoomPercent(100)
             if (n === 3 && App.devAction === "layers-check") App.devCheckShown(chapterScreen.view)
             if (++n > 3) stop()
@@ -266,7 +268,7 @@ Window {
         interval: 800; repeat: true
         property int n: 0
         onTriggered: {
-            if (n === 0) { App.devDemoLayers(chapterScreen.view); chapterScreen.panelsHidden = true }
+            if (n === 0) { App.devDemoLayers(chapterScreen.view); chapterScreen.panelsHidden = App.devAction === "sharp-check" }
             if (n === 1) chapterScreen.view.setZoomPercent(40)
             if (n === 2) App.devCheckSharp(chapterScreen.view)
             if (n === 3) chapterScreen.view.setZoomPercent(23)
@@ -282,15 +284,15 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "sharp-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "winstates") devStates.start()
-        if (App.devAction === "sharp-check") devSharp.start()
-        if (App.devAction === "layers" || App.devAction === "layers-check") devLayers.start()
+        if (App.devAction === "sharp-check" || App.devAction === "sharp-check-panels") devSharp.start()
+        if (App.devAction === "layers" || App.devAction === "layers-check" || App.devAction === "layers-check-panels") devLayers.start()
         if (App.devAction === "parked") settingsWindow.park()
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }

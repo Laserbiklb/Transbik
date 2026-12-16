@@ -3084,6 +3084,135 @@ private slots:
         }
     }
 
+    // ---- Острые углы обводки ----
+    void effectsMiter() {
+        using E = Effects::Effect;
+        auto ringOf = [](const QImage &img, const E &e) {
+            Effects::Style st;
+            st.effects << e;
+            for (const Effects::Piece &p : Effects::render(img, QPoint(0, 0), st))
+                if (p.what == "stroke")
+                    return p;
+            return Effects::Piece();
+        };
+        auto alphaAt = [](const Effects::Piece &p, int x, int y) {
+            const QPoint q = QPoint(x, y) - p.pos;
+            return q.x() < 0 || q.y() < 0 || q.x() >= p.image.width() || q.y() >= p.image.height() ? 0 : int(p.image.constScanLine(q.y())[q.x() * 4 + 3]);
+        };
+        auto mass = [](const QImage &i) {
+            double sum = 0;
+            for (int y = 0; y < i.height(); ++y)
+                for (int x = 0; x < i.width(); ++x)
+                    sum += i.constScanLine(y)[x * 4 + 3] / 255.0;
+            return sum;
+        };
+        // квадрат 60×60 (от 20 до 80), обводка 8 снаружи
+        QImage sq(100, 100, QImage::Format_RGBA8888);
+        sq.fill(Qt::transparent);
+        {
+            QPainter p(&sq);
+            p.fillRect(20, 20, 60, 60, QColor(200, 30, 30));
+        }
+        E e;
+        e.type = E::Type::Stroke;
+        e.size = 8;
+        const Effects::Piece round = ringOf(sq, e);
+        e.miter = true;
+        const Effects::Piece sharp = ringOf(sq, e);
+        // в углу: у скруглённой обводки точка в 9,9 от угла пустая, у острой — закрашена; угол доходит до самого конца
+        QCOMPARE(alphaAt(round, 87, 87), 0);
+        QCOMPARE(alphaAt(sharp, 86, 86), 255);
+        QVERIFY(alphaAt(sharp, 87, 87) > 120);
+        QCOMPARE(alphaAt(sharp, 89, 89), 0);
+        QCOMPARE(alphaAt(sharp, 85, 50), 255); // по сторонам — те же 8 точек
+        QCOMPARE(alphaAt(sharp, 89, 50), 0);
+        QCOMPARE(alphaAt(sharp, 50, 50), 0);
+        const double want = 76.0 * 76 - 60.0 * 60, got = mass(sharp.image), gotRound = mass(round.image);
+        qInfo().noquote() << QString("обводка квадрата: острые углы %1 (по формуле %2), скруглённые %3 (по формуле %4)").arg(got, 0, 'f', 0).arg(want, 0, 'f', 0).arg(gotRound, 0, 'f', 0)
+                                 .arg(4 * 60 * 8 + 3.14159265 * 64, 0, 'f', 0);
+        QVERIFY2(std::abs(got - want) < 0.015 * want, qPrintable(QString("%1 против %2").arg(got).arg(want)));
+        // у круга углов нет: острая и скруглённая обводки совпадают по площади
+        QImage circle(120, 120, QImage::Format_RGBA8888);
+        circle.fill(Qt::transparent);
+        {
+            QPainter p(&circle);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::black);
+            p.drawEllipse(QPointF(60, 60), 40, 40);
+        }
+        e.size = 6;
+        e.miter = false;
+        const double cr = mass(ringOf(circle, e).image);
+        e.miter = true;
+        const double cs = mass(ringOf(circle, e).image);
+        QVERIFY2(std::abs(cr - cs) < 0.015 * cr, qPrintable(QString("круг: скруглённая %1, острая %2").arg(cr).arg(cs)));
+        // обводка внутри и по центру с острыми углами: площади по формуле (у квадрата внутренняя — 60² − 44²)
+        e.size = 8;
+        e.position = E::Position::Inside;
+        const double in = mass(ringOf(sq, e).image);
+        QVERIFY2(std::abs(in - (3600.0 - 44 * 44)) < 0.015 * (3600.0 - 44 * 44), qPrintable(QString("внутри: %1").arg(in)));
+        e.position = E::Position::Center;
+        const double ce = mass(ringOf(sq, e).image);
+        QVERIFY2(std::abs(ce - (68.0 * 68 - 52 * 52)) < 0.015 * (68.0 * 68 - 52 * 52), qPrintable(QString("по центру: %1").arg(ce)));
+        // вторая обводка с острыми углами идёт сразу за первой, тоже с углами
+        Effects::Style st;
+        E a, b;
+        a.type = b.type = E::Type::Stroke;
+        a.size = 4;
+        a.miter = true;
+        b.size = 5;
+        b.second = true;
+        b.miter = true;
+        st.effects << a << b;
+        double second = 0;
+        for (const Effects::Piece &p : Effects::render(sq, QPoint(0, 0), st))
+            if (p.what == "stroke2")
+                second = mass(p.image);
+        QVERIFY2(std::abs(second - (78.0 * 78 - 68 * 68)) < 0.015 * (78.0 * 78 - 68 * 68), qPrintable(QString("вторая: %1").arg(second)));
+    }
+
+    // Картинка «углы обводки» для показа (только у разработчика)
+    void miterDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        using E = Effects::Effect;
+        int n = 0;
+        for (const QString &name : {QString("impact.ttf"), QString("TwilySFX.ttf")})
+            for (bool miter : {false, true}) {
+                QImage back(400, 190, QImage::Format_RGBA8888);
+                for (int y = 0; y < back.height(); ++y)
+                    for (int x = 0; x < back.width(); ++x)
+                        back.setPixelColor(x, y, ((x + y) / 16) % 2 ? QColor(96, 142, 190) : QColor(120, 164, 208));
+                const QString font = fonts + "/" + name;
+                const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(310, 110));
+                QVERIFY(lay);
+                Typeset::Style ts;
+                ts.fill = "#ffd21f";
+                const Typeset::Rendered r = Typeset::renderBubble(*lay, font, ts);
+                E s1, s2;
+                s1.type = s2.type = E::Type::Stroke;
+                s1.size = 6;
+                s1.color = QColor("#2a0a00");
+                s1.miter = miter;
+                s2.size = 5;
+                s2.color = Qt::white;
+                s2.second = true;
+                s2.miter = miter;
+                Effects::Style st;
+                st.effects << s1 << s2;
+                QElapsedTimer timer;
+                timer.start();
+                for (int i = 0; i < 10; ++i)
+                    Effects::render(r.layer, QPoint(r.left, r.top), st);
+                qInfo().noquote() << QString("%1, углы %2: две обводки за %3 мс (слой %4×%5)").arg(name, miter ? "острые" : "скруглённые").arg(timer.elapsed() / 10.0, 0, 'f', 1)
+                                         .arg(r.layer.width()).arg(r.layer.height());
+                Compositor::flatten({raster("bg", back), Effects::expand(raster("t", r.layer, QPoint(r.left, r.top)), st)}, back.size()).save(QString("%1/mi_%2.png").arg(outDir).arg(n++));
+            }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {

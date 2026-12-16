@@ -1,5 +1,9 @@
 #include "Effects.h"
 #include <QRectF>
+#include <QPolygonF>
+#include <QPainterPathStroker>
+#include <QPainterPath>
+#include <QPainter>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -297,6 +301,183 @@ QRectF opaqueBox(const std::vector<float> &a, int w, int h) {
     return x1 < 0 ? QRectF(0, 0, w, h) : QRectF(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
+// ---- Острые углы обводки: форма обводится контуром, контур отодвигается, углы остаются углами ----
+
+// Контуры формы: линии, где непрозрачность проходит через половину. Точки — в координатах картинки (центр точки — x + 0,5).
+QList<QPolygonF> traceContours(const std::vector<float> &a, int w, int h) {
+    // У каждой клетки между четырьмя соседними точками контур входит и выходит через её стороны. Сторона клетки — отрезок
+    // между двумя соседними точками: горизонтальный H(x, y) — от (x, y) к (x+1, y), вертикальный V(x, y) — от (x, y) к (x, y+1).
+    auto H = [w](int x, int y) { return 2 * (y * w + x); };
+    auto V = [w](int x, int y) { return 2 * (y * w + x) + 1; };
+    auto at = [&](int x, int y) { return a[size_t(y) * w + x]; };
+    std::vector<int> link(size_t(w) * h * 4, -1); // у каждой стороны — до двух соседних сторон по контуру
+    auto join = [&](int e1, int e2) {
+        for (int e : {e1, e2}) {
+            const int other = e == e1 ? e2 : e1;
+            int *slot = &link[size_t(e) * 2];
+            (slot[0] < 0 ? slot[0] : slot[1]) = other;
+        }
+    };
+    for (int y = 0; y + 1 < h; ++y)
+        for (int x = 0; x + 1 < w; ++x) {
+            const float tl = at(x, y), tr = at(x + 1, y), br = at(x + 1, y + 1), bl = at(x, y + 1);
+            const int code = (tl >= 0.5f ? 1 : 0) | (tr >= 0.5f ? 2 : 0) | (br >= 0.5f ? 4 : 0) | (bl >= 0.5f ? 8 : 0);
+            if (code == 0 || code == 15)
+                continue;
+            const int T = H(x, y), R = V(x + 1, y), B = H(x, y + 1), L = V(x, y);
+            const bool mid = (tl + tr + br + bl) / 4.0f >= 0.5f; // для «седла»: соединены ли противоположные углы через середину
+            switch (code) {
+            case 1: case 14: join(L, T); break;
+            case 2: case 13: join(T, R); break;
+            case 3: case 12: join(L, R); break;
+            case 4: case 11: join(R, B); break;
+            case 6: case 9: join(T, B); break;
+            case 7: case 8: join(L, B); break;
+            case 5: if (mid) { join(T, R); join(L, B); } else { join(L, T); join(R, B); } break;
+            case 10: if (mid) { join(L, T); join(R, B); } else { join(T, R); join(L, B); } break;
+            }
+        }
+    auto pointOf = [&](int e) {
+        const int cell = e / 2, x = cell % w, y = cell / w;
+        if (e % 2 == 0) {
+            const float v0 = at(x, y), v1 = at(x + 1, y);
+            return QPointF(x + 0.5 + (0.5 - v0) / (v1 - v0), y + 0.5);
+        }
+        const float v0 = at(x, y), v1 = at(x, y + 1);
+        return QPointF(x + 0.5, y + 0.5 + (0.5 - v0) / (v1 - v0));
+    };
+    QList<QPolygonF> loops;
+    std::vector<char> used(size_t(w) * h * 2, 0);
+    for (int start = 0; start < w * h * 2; ++start) {
+        if (used[size_t(start)] || link[size_t(start) * 2] < 0)
+            continue;
+        QPolygonF loop;
+        int prev = -1, cur = start;
+        while (cur >= 0 && !used[size_t(cur)]) {
+            used[size_t(cur)] = 1;
+            loop << pointOf(cur);
+            const int n0 = link[size_t(cur) * 2], n1 = link[size_t(cur) * 2 + 1];
+            const int next = n0 != prev ? n0 : n1;
+            prev = cur;
+            cur = next;
+        }
+        if (loop.size() >= 3)
+            loops << loop;
+    }
+    return loops;
+}
+
+// Убрать лишние точки контура (он идёт «лесенкой» по точкам картинки): оставить те, без которых линия уйдёт больше чем на eps
+QPolygonF simplified(const QPolygonF &loop, double eps) {
+    const int n = int(loop.size());
+    if (n < 8)
+        return loop;
+    std::vector<char> keep(size_t(n) + 1, 0);
+    // самая дальняя от первой точки — вторая опора; дальше каждую половину упрощаем отдельно
+    int far = 0;
+    double best = -1;
+    for (int i = 1; i < n; ++i) {
+        const double d = std::hypot(loop[i].x() - loop[0].x(), loop[i].y() - loop[0].y());
+        if (d > best) {
+            best = d;
+            far = i;
+        }
+    }
+    auto pt = [&](int i) { return loop[i % n]; };
+    std::vector<std::pair<int, int>> stack{{0, far}, {far, n}};
+    keep[0] = keep[size_t(far)] = 1;
+    while (!stack.empty()) {
+        const auto [i0, i1] = stack.back();
+        stack.pop_back();
+        const QPointF a = pt(i0), b = pt(i1);
+        const double dx = b.x() - a.x(), dy = b.y() - a.y(), len = std::hypot(dx, dy);
+        double worst = 0;
+        int at = -1;
+        for (int i = i0 + 1; i < i1; ++i) {
+            const QPointF p = pt(i);
+            const double d = len > 1e-9 ? std::abs((p.x() - a.x()) * dy - (p.y() - a.y()) * dx) / len : std::hypot(p.x() - a.x(), p.y() - a.y());
+            if (d > worst) {
+                worst = d;
+                at = i;
+            }
+        }
+        if (at >= 0 && worst > eps) {
+            keep[size_t(at)] = 1;
+            stack.push_back({i0, at});
+            stack.push_back({at, i1});
+        }
+    }
+    QPolygonF out;
+    for (int i = 0; i < n; ++i)
+        if (keep[size_t(i)])
+            out << loop[i];
+    if (out.size() < 3)
+        return loop;
+    // Настоящий угол на картинке из точек всегда чуть срезан (на полточки-точку). Срез убираем: короткий отрезок между
+    // двумя длинными заменяем точкой, где эти длинные сходятся, — иначе у обводки вместо острого угла получится фаска.
+    for (int pass = 0; pass < 2; ++pass) {
+        const int m = int(out.size());
+        if (m < 5)
+            break;
+        QPolygonF fixed;
+        std::vector<char> skip(size_t(m), 0);
+        for (int i = 0; i < m; ++i) {
+            if (skip[size_t(i)])
+                continue;
+            const int j = (i + 1) % m;
+            const QPointF p0 = out[(i + m - 1) % m], p1 = out[i], p2 = out[j], p3 = out[(j + 1) % m];
+            const double cut = std::hypot(p2.x() - p1.x(), p2.y() - p1.y());
+            const double before = std::hypot(p1.x() - p0.x(), p1.y() - p0.y()), after = std::hypot(p3.x() - p2.x(), p3.y() - p2.y());
+            if (cut < 1.6 && before > 2.0 && after > 2.0 && !skip[size_t(j)] && j != 0) {
+                // пересечение прямых p0→p1 и p3→p2
+                const double ax = p1.x() - p0.x(), ay = p1.y() - p0.y(), bx = p2.x() - p3.x(), by = p2.y() - p3.y();
+                const double den = ax * by - ay * bx;
+                if (std::abs(den) > 1e-6) {
+                    const double t = ((p3.x() - p0.x()) * by - (p3.y() - p0.y()) * bx) / den;
+                    const QPointF x(p0.x() + ax * t, p0.y() + ay * t);
+                    const QPointF mid((p1.x() + p2.x()) / 2, (p1.y() + p2.y()) / 2);
+                    if (std::hypot(x.x() - mid.x(), x.y() - mid.y()) < 1.2) {
+                        fixed << x;
+                        skip[size_t(j)] = 1;
+                        continue;
+                    }
+                }
+            }
+            fixed << p1;
+        }
+        if (fixed.size() >= 3)
+            out = fixed;
+    }
+    return out;
+}
+
+// Форма, отодвинутая на t точек с острыми углами (t > 0 — шире, t < 0 — уже): закрашенная доля каждой точки
+std::vector<float> grownSharp(const QPainterPath &shape, int w, int h, double t) {
+    QPainterPathStroker stroker;
+    stroker.setWidth(2.0 * std::abs(t));
+    // углы от 60° и шире остаются острыми; более острые срезаются ровно по углу — иначе от них уходят «шипы».
+    // (предел — отношение длины острия к толщине линии: 2 соответствует углу 60°)
+    stroker.setJoinStyle(Qt::SvgMiterJoin);
+    stroker.setMiterLimit(2.0);
+    stroker.setCapStyle(Qt::FlatCap);
+    const QPainterPath band = stroker.createStroke(shape);
+    QImage img(w, h, QImage::Format_Grayscale8);
+    img.fill(0);
+    QPainter p(&img);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.fillPath(shape, Qt::white);
+    p.fillPath(band, t > 0 ? Qt::white : Qt::black);
+    p.end();
+    std::vector<float> out(size_t(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const uchar *row = img.constScanLine(y);
+        for (int x = 0; x < w; ++x)
+            out[size_t(y) * w + x] = row[x] / 255.0f;
+    }
+    return out;
+}
+
 bool isAround(const Effect &e) {
     return e.type == Effect::Type::DropShadow || e.type == Effect::Type::OuterGlow || e.type == Effect::Type::Volume || (e.type == Effect::Type::Stroke && e.second);
 }
@@ -480,6 +661,23 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         field = fieldOf(a, w, h);
     // форма, расширенная на t точек; при t = 0 — сама форма, точь-в-точь как у букв (чтобы края совпадали)
     auto grown = [&](double t) { return t == 0 ? a : coverage(field, float(t)); };
+    // то же с острыми углами: контур формы строится один раз, при первой надобности
+    QPainterPath outline;
+    bool outlined = false;
+    auto grownFor = [&](double t, bool sharp) {
+        if (!sharp || t == 0)
+            return grown(t);
+        if (!outlined) {
+            outline.setFillRule(Qt::OddEvenFill);
+            for (const QPolygonF &loop : traceContours(a, w, h)) {
+                outline.addPolygon(simplified(loop, 0.3));
+                outline.closeSubpath();
+            }
+            outlined = true;
+        }
+        return grownSharp(outline, w, h, t);
+    };
+    const bool sharp1 = stroke1 && stroke1->miter;
 
     // потёртость: одна карта «сколько краски осталось» на буквы и на первую обводку (картинка с запасом вокруг)
     std::vector<float> worn;
@@ -497,7 +695,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
                 continue;
             // бока: буквы (вместе с первой обводкой) протянуты в сторону от света на глубину — берём самое плотное по пути
             const double rad = e.angle * 3.14159265358979323846 / 180.0, ux = -std::cos(rad), uy = std::sin(rad);
-            const std::vector<float> base = grown(out1);
+            const std::vector<float> base = grownFor(out1, sharp1);
             m = base;
             const int steps = int(std::ceil(e.depth * 2.0)); // шаг в полточки: бока без «лесенки»
             for (int k = 1; k <= steps; ++k) {
@@ -510,7 +708,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
             if (e.size <= 0)
                 continue;
             // полоса от внешнего края первой обводки наружу
-            const std::vector<float> outer = grown(out1 + e.size), inner = grown(out1);
+            const std::vector<float> outer = grownFor(out1 + e.size, e.miter), inner = grownFor(out1, sharp1);
             m.resize(a.size());
             for (size_t k = 0; k < m.size(); ++k)
                 m[k] = std::max(0.0f, outer[k] - inner[k]);
@@ -688,7 +886,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     // --- первая обводка: поверх букв ---
     if (stroke1 && stroke1->opacity > 0) {
         const double t1 = out1, t0 = out1 - stroke1->size;
-        const std::vector<float> outer = grown(t1), inner = grown(t0);
+        const std::vector<float> outer = grownFor(t1, sharp1), inner = grownFor(t0, sharp1);
         std::vector<float> m(a.size());
         for (size_t k = 0; k < m.size(); ++k)
             m[k] = std::max(0.0f, outer[k] - inner[k]);

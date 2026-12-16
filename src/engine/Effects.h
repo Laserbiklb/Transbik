@@ -52,6 +52,7 @@ struct Effect {
     double dx = 0, dy = 0;          // сдвиг тени (и внутренней тени, и глянца) вправо и вниз, точки
     Position position = Position::Outside;
     bool second = false;            // обводка 2
+    bool miter = false;             // обводка: острые углы (иначе скруглённые)
     bool knockout = true;           // тень не просвечивает сквозь полупрозрачные буквы (как «Слой выбивает тень» в Photoshop)
     Gradient gradient;              // наложение градиента; у обводки — если useGradient
     bool useGradient = false;       // обводка с переходом цвета вместо одного цвета

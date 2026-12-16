@@ -2532,6 +2532,9 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
     };
     std::unordered_map<int, std::vector<double>> lengthMemo;
     std::unordered_map<int, std::pair<double, double>> extents;
+    QString extremeLetters;
+    struct PieceWidths { std::vector<double> sum, joint, jsum, dash; };
+    std::unordered_map<int, PieceWidths> pieceWidths;
     QString uniqueLetters;
     for (QChar c : letters)
         if (!uniqueLetters.contains(c) && !(wave && c == QLatin1Char('~')))
@@ -2562,7 +2565,29 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         // хвосты (Щ, Д, у) и значки над буквами (Й, Ё) этой фразы: место под них сверху и снизу блока
         auto ext = extents.find(size);
         if (ext == extents.end()) {
-            const QRect box = font->bbox(uniqueLetters);
+            // Мерить все буквы фразы на каждом размере — самая долгая часть раскладки. Поэтому один раз на крупном размере
+            // находим буквы, которые выше и ниже всех (по три с каждой стороны — с запасом на подгонку под точки),
+            // и на нужном размере меряем только их: результат тот же, работы в разы меньше
+            if (extremeLetters.isEmpty()) {
+                const auto bigFont = fontAt(path, 256);
+                QList<std::pair<int, QChar>> tops, bottoms;
+                for (QChar c : uniqueLetters) {
+                    const QRect box = bigFont ? bigFont->bbox(QString(c)) : QRect();
+                    tops.append({box.top(), c});
+                    bottoms.append({-box.bottom(), c});
+                }
+                std::stable_sort(tops.begin(), tops.end(), [](const auto &x, const auto &y) { return x.first < y.first; });
+                std::stable_sort(bottoms.begin(), bottoms.end(), [](const auto &x, const auto &y) { return x.first < y.first; });
+                for (int k = 0; k < 3 && k < tops.size(); ++k) {
+                    if (!extremeLetters.contains(tops[k].second))
+                        extremeLetters += tops[k].second;
+                    if (!extremeLetters.contains(bottoms[k].second))
+                        extremeLetters += bottoms[k].second;
+                }
+                if (extremeLetters.isEmpty())
+                    extremeLetters = QStringLiteral(" ");
+            }
+            const QRect box = font->bbox(extremeLetters);
             ext = extents.emplace(size, std::pair<double, double>(qMax(0.0, -box.top() - cap), qMax(0.0, double(box.bottom())))).first;
         }
         double fixOver = 0, fixUnder = 0;
@@ -2636,9 +2661,32 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
             room += w;
         if (font->length(letters) > room)
             return std::nullopt;
+        // Ширина строки из кусков [a, b) без сборки самой строки: ширины кусков + поправки на стыках (пробел и сближение
+        // пар букв на стыке) + дефис переноса в конце. Буквы меряются по одной с целыми поправками пар, поэтому сумма точна.
+        PieceWidths &pw = pieceWidths[size * 2 + int(hyph)];
+        if (!styledRuns && pw.sum.empty()) {
+            const int m = int(ps.size());
+            pw.sum.assign(size_t(m) + 1, 0.0);
+            pw.joint.assign(size_t(m) + 1, 0.0);
+            pw.dash.assign(size_t(m), 0.0);
+            for (int k = 0; k < m; ++k) {
+                const double w = font->length(ps[k].text);
+                pw.sum[size_t(k) + 1] = pw.sum[size_t(k)] + w;
+                if (k + 1 < m)
+                    pw.joint[size_t(k) + 1] = font->length(ps[k].text + (ps[k + 1].space ? QStringLiteral(" ") : QString()) + ps[k + 1].text)
+                                              - w - font->length(ps[k + 1].text);
+                if (ps[k].soft)
+                    pw.dash[size_t(k)] = font->length(ps[k].text + QLatin1Char('-')) - w;
+            }
+            // поправки стыков — тоже суммой с начала: jsum[k] — сумма поправок стыков до куска k включительно
+            pw.jsum.assign(size_t(m) + 1, 0.0);
+            for (int k = 1; k <= m; ++k)
+                pw.jsum[size_t(k)] = pw.jsum[size_t(k) - 1] + pw.joint[size_t(k)];
+        }
         const std::function<double(int, int)> measure = [&](int a, int b) {
             if (!styledRuns)
-                return font->length(pieceLine(ps, a, b));
+                // стыки внутри строки — между кусками a|a+1 … b−2|b−1: это joint[a+1] … joint[b−1]
+                return pw.sum[size_t(b)] - pw.sum[size_t(a)] + (pw.jsum[size_t(b) - 1] - pw.jsum[size_t(a)]) + pw.dash[size_t(b) - 1];
             double w = 0;
             for (const BubbleLayout::Run &r : runsOf(hyph, a, b))
                 w += runWidthOf(r, path, size, cap, opt.letterAdj);
@@ -2764,11 +2812,15 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         return needs;
     };
     // Самый крупный размер, при котором фраза ложится в n строк (деление пополам по размеру), пока без проверки столкновений строк
-    auto largest = [&](int n, bool hyph) -> std::optional<Cand> {
-        const int top = qMin(opt.maxSize, int(bodyH / qMax(0.05, ratio)) + 2);
+    // minSize — мельче этого вариант заведомо проиграет уже найденному, такие не ищем (это только ускорение)
+    auto largest = [&](int n, bool hyph, int minSize) -> std::optional<Cand> {
+        // n строк по высоте не поместятся, если буквы крупнее этого
+        const int top = qMin(opt.maxSize, int(bodyH / (qMax(0.05, ratio) * (1.0 + (n - 1) * qMax(1.1, opt.spacing)))) + 2);
+        if (minSize > top)
+            return std::nullopt;
         std::optional<Cand> best;
         for (double cy : cys) {
-            int lo = 5, hi = top;
+            int lo = qMax(5, minSize), hi = top;
             if (best) { // сдвинутый блок интересен, только если он крупнее уже найденного
                 lo = best->size + 1;
                 if (!tryAt(lo, n, cy, hyph, opt.spacing))
@@ -2891,26 +2943,30 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
                 }
             }
             cys = QList<double>{cy0, cy0 - 0.04 * bodyH, cy0 + 0.04 * bodyH};
-            // сначала все варианты (число строк × с переносами и без) без проверки столкновений — это верхняя оценка;
-            // потом проверяем по убыванию оценки и останавливаемся, когда оставшиеся уже не могут выиграть
-            struct Draft { Cand c; int n; bool hyph; double bound; };
-            std::vector<Draft> drafts;
+            // перебор: число строк × без переносов и с ними. Вариант, который даже при лучшем раскладе не обгонит
+            // уже найденный, не считаем: это только ускорение, выбор от него не меняется
             for (bool hyph : {false, true}) {
                 const int maxLines = qMin(14, int((hyph ? piecesHyph : piecesPlain).size()));
-                for (int n = 1; n <= maxLines; ++n)
-                    if (auto c = largest(n, hyph))
-                        drafts.push_back({*c, n, hyph, scoreOf(*c, n, spot)});
-            }
-            std::stable_sort(drafts.begin(), drafts.end(), [](const Draft &a, const Draft &b) { return a.bound > b.bound; });
-            for (const Draft &d : drafts) {
-                if (pick && d.bound <= pick->score + 1e-12)
-                    break;
-                std::optional<Cand> c = settle(d.c, d.n, d.hyph);
-                if (!c)
-                    continue;
-                c->score = scoreOf(*c, d.n, spot);
-                if (!pick || c->score > pick->score + 1e-12)
-                    pick = c;
+                for (int n = 1; n <= maxLines; ++n) {
+                    int minSize = 5;
+                    if (pick) {
+                        // лучшее, на что может рассчитывать вариант: бонус за каждый разрыв по концу предложения;
+                        // с переносами интересны только разбиения, где перенос есть (без него — то же, что уже посчитано)
+                        const double edge = 0.08 * (n - 1) - (hyph ? 0.28 : 0.0) - (spot ? 0.10 : 0.0);
+                        minSize = qMax(5, int(std::ceil(std::exp(pick->score - edge) - 1e-6)));
+                    }
+                    std::optional<Cand> c = largest(n, hyph, minSize);
+                    if (!c)
+                        continue;
+                    if (pick && scoreOf(*c, n, spot) <= pick->score + 1e-12)
+                        continue;
+                    c = settle(c, n, hyph);
+                    if (!c)
+                        continue;
+                    c->score = scoreOf(*c, n, spot);
+                    if (!pick || c->score > pick->score + 1e-12)
+                        pick = c;
+                }
             }
         }
     };

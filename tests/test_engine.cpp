@@ -1662,6 +1662,7 @@ private slots:
         const std::vector<Typeset::Mask> masks = readMasks(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/layout/masks.bin"));
         QVERIFY(masks.size() > 50);
         int done = 0, none = 0, unfit = 0, outside = 0, tight = 0, lonely = 0, prepEnd = 0, multi = 0, hyph = 0;
+        QCryptographicHash print(QCryptographicHash::Sha1); // отпечаток всех раскладок: одинаковый — значит, ничего не поменялось
         double worstAir = 1e9;
         qint64 layoutNs = 0, slowest = 0;
         QElapsedTimer timer;
@@ -1679,6 +1680,9 @@ private slots:
                 continue;
             }
             ++done;
+            if (qEnvironmentVariableIsSet("TB_DUMP"))
+                fprintf(stderr, "DUMP %zu %s|%d|%.2f|%.2f\n", mi, qPrintable(lay->layout.lines.join('/')), lay->layout.font->size(), lay->layout.center->x(), lay->layout.center->y());
+            print.addData(QString("%1|%2|%3|%4;").arg(lay->layout.lines.join('/')).arg(lay->layout.font->size()).arg(lay->layout.center->x(), 0, 'f', 2).arg(lay->layout.center->y(), 0, 'f', 2).toUtf8());
             // одна и та же фраза всегда ложится одинаково
             const auto again = Typeset::layoutBubble(text, font, m);
             QVERIFY(again && again->layout.lines == lay->layout.lines && again->layout.font->size() == lay->layout.font->size());
@@ -1729,6 +1733,7 @@ private slots:
         qInfo().noquote() << QString("Новая раскладка: пузырей %1 (нет раскладки %2, помечено «не помещается» %11), за краем %3, воздуха меньше ширины буквы %4, наименьший воздух %5 ширины буквы, "
                                      "одиноких коротких слов %6, предлогов в конце строки %7 (многострочных %8), переносов по слогам %9, %10 мс на пузырь")
                                  .arg(done).arg(none).arg(outside).arg(tight).arg(worstAir, 0, 'f', 2).arg(lonely).arg(prepEnd).arg(multi).arg(hyph).arg(layoutNs / 1e6 / qMax(1, done + none), 0, 'f', 1).arg(unfit) << "самый долгий, мс:" << slowest / 1e6 << "весь тест, мс:" << timer.elapsed();
+        qInfo().noquote() << "отпечаток раскладок:" << print.result().toHex().left(12);
         QVERIFY(done > 40);
         QCOMPARE(none, 0);
         QVERIFY(unfit <= 6);

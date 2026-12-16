@@ -2778,6 +2778,195 @@ private slots:
         }
     }
 
+    // ---- Эффекты слоя, шаг 4: тиснение, объём, потёртость ----
+    void effectsRelief() {
+        using E = Effects::Effect;
+        // серый квадрат 80×80 (от 20 до 100) в картинке 120×120
+        QImage img(120, 120, QImage::Format_RGBA8888);
+        img.fill(Qt::transparent);
+        {
+            QPainter p(&img);
+            p.fillRect(20, 20, 80, 80, QColor(128, 128, 128));
+        }
+        auto piecesOf = [&](const E &e) {
+            Effects::Style st;
+            st.effects << e;
+            return Effects::render(img, QPoint(0, 0), st);
+        };
+        auto fillOf = [&](const E &e) {
+            for (const Effects::Piece &p : piecesOf(e))
+                if (p.what == "fill")
+                    return p.image;
+            return QImage();
+        };
+        auto gray = [](const QImage &f, int x, int y) { return int(f.constScanLine(y)[x * 4]); };
+        // тиснение, свет сверху слева (120°): верхняя и левая грани светлее, нижняя и правая темнее, середина не тронута; форма та же
+        {
+            E e;
+            e.type = E::Type::Bevel;
+            e.size = 10;
+            e.color = Qt::white;
+            e.blend = Blend::Mode::Normal;
+            e.opacity = 1;
+            e.color2 = Qt::black;
+            e.blend2 = Blend::Mode::Normal;
+            e.opacity2 = 1;
+            const QImage f = fillOf(e);
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 120; ++x)
+                    QCOMPARE(int(f.constScanLine(y)[x * 4 + 3]), int(img.constScanLine(y)[x * 4 + 3]));
+            QCOMPARE(gray(f, 60, 60), 128);
+            const int top = gray(f, 60, 24), left = gray(f, 24, 60), bottom = gray(f, 60, 95), right = gray(f, 95, 60);
+            qInfo().noquote() << QString("тиснение: сверху %1, слева %2, снизу %3, справа %4 (ровное место 128)").arg(top).arg(left).arg(bottom).arg(right);
+            QVERIFY(top > 150 && left > 135 && bottom < 105 && right < 120);
+            QVERIFY(top > left);     // свет больше сверху, чем сбоку (120° — ближе к «сверху»)
+            QVERIFY(bottom < right);
+            // свет с другой стороны — грани меняются местами
+            e.angle = -60;
+            const QImage g = fillOf(e);
+            QVERIFY(gray(g, 60, 24) < 105 && gray(g, 60, 95) > 150);
+            QVERIFY(std::abs(gray(g, 60, 95) - top) <= 3);
+            // глубина больше — грани контрастнее; свет прямо сверху (высота 90°) — грани не светлее ровного места
+            e.angle = 120;
+            e.depth = 2;
+            QVERIFY(gray(fillOf(e), 60, 24) > top + 10);
+            QVERIFY(gray(fillOf(e), 60, 95) < bottom);
+            e.depth = 1;
+            e.altitude = 90;
+            QVERIFY(gray(fillOf(e), 60, 24) <= 128);
+        }
+        // объём: бока тянутся в сторону от света (свет 135° — сверху слева, бока вправо вниз), на глубину; лежат под буквами
+        {
+            E e;
+            e.type = E::Type::Volume;
+            e.depth = 12;
+            e.angle = 135;
+            e.color = QColor(200, 0, 0);
+            const QList<Effects::Piece> ps = piecesOf(e);
+            QCOMPARE(ps.size(), 2);
+            QCOMPARE(ps[0].what, QString("volume"));
+            QCOMPARE(ps[1].what, QString("fill"));
+            auto alphaAt = [&](int x, int y) {
+                const QPoint q = QPoint(x, y) - ps[0].pos;
+                return q.x() < 0 || q.y() < 0 || q.x() >= ps[0].image.width() || q.y() >= ps[0].image.height() ? 0 : int(ps[0].image.constScanLine(q.y())[q.x() * 4 + 3]);
+            };
+            QCOMPARE(alphaAt(104, 104), 255); // правый нижний угол сдвинут на 8,5 по каждой оси
+            QCOMPARE(alphaAt(110, 110), 0);
+            QCOMPARE(alphaAt(104, 60), 255);  // правый бок
+            QCOMPARE(alphaAt(60, 104), 255);  // нижний бок
+            QCOMPARE(alphaAt(16, 60), 0);     // слева и сверху боков нет
+            QCOMPARE(alphaAt(60, 16), 0);
+            QCOMPARE(alphaAt(106, 22), 0);    // срез угла: над правым боком пусто
+            double area = 0;
+            for (int y = 0; y < ps[0].image.height(); ++y)
+                for (int x = 0; x < ps[0].image.width(); ++x)
+                    area += ps[0].image.constScanLine(y)[x * 4 + 3] / 255.0;
+            const double d = 12 / std::sqrt(2.0), want = 80.0 * 80 + 2 * 80 * d;
+            QVERIFY2(std::abs(area - want) < 0.01 * want, qPrintable(QString("площадь боков с буквами %1, по формуле %2").arg(area).arg(want)));
+        }
+        // потёртость: тот же номер — тот же рисунок; другой номер — другой; сила 0 — ничего не стёрто; чем сильнее, тем больше стёрто
+        for (E::WearKind kind : {E::WearKind::Spots, E::WearKind::Grain, E::WearKind::Scratches}) {
+            E e;
+            e.type = E::Type::Wear;
+            e.wearKind = kind;
+            e.seed = 7;
+            auto left = [&](double strength, quint32 seed) {
+                e.strength = strength;
+                e.seed = seed;
+                const QImage f = fillOf(e);
+                double sum = 0;
+                for (int y = 20; y < 100; ++y)
+                    for (int x = 20; x < 100; ++x) {
+                        if (f.isNull())
+                            continue;
+                        sum += f.constScanLine(y)[x * 4 + 3] / 255.0;
+                    }
+                return sum / 6400.0;
+            };
+            e.strength = 0.5;
+            const QImage one = fillOf(e), again = fillOf(e);
+            QVERIFY(one == again);
+            e.seed = 8;
+            QVERIFY(fillOf(e) != one);
+            const double none = left(0, 7), weak = left(0.25, 7), mid = left(0.5, 7), strong = left(1.0, 7);
+            qInfo().noquote() << QString("потёртость %1: осталось краски при силе 0 / 25 / 50 / 100% — %2 / %3 / %4 / %5")
+                                     .arg(int(kind)).arg(none, 0, 'f', 2).arg(weak, 0, 'f', 2).arg(mid, 0, 'f', 2).arg(strong, 0, 'f', 2);
+            QCOMPARE(none, 1.0);
+            QVERIFY(weak < 1.0 && weak > mid && mid > strong);
+            QVERIFY(weak > 0.6);    // слабая потёртость оставляет буквы читаемыми
+            QVERIFY(strong > 0.15); // и самая сильная не стирает всё
+            // стирается только краска: непрозрачность нигде не больше, чем была, и за буквами ничего не появляется
+            e.strength = 0.5;
+            e.seed = 7;
+            const QImage f = fillOf(e);
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 120; ++x)
+                    QVERIFY(f.constScanLine(y)[x * 4 + 3] <= img.constScanLine(y)[x * 4 + 3]);
+        }
+    }
+
+    // Картинка «эффекты, шаг 4» для показа (только у разработчика)
+    void reliefDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilySFX.ttf";
+        using E = Effects::Effect;
+        auto stroke = [](double size, QColor c) {
+            E e;
+            e.type = E::Type::Stroke;
+            e.size = size;
+            e.color = c;
+            return e;
+        };
+        E bevel;
+        bevel.type = E::Type::Bevel;
+        bevel.size = 7;
+        bevel.depth = 1.5;
+        bevel.soften = 1.5;
+        bevel.color = Qt::white;
+        bevel.blend = Blend::Mode::Screen;
+        bevel.opacity = 0.8;
+        bevel.color2 = Qt::black;
+        bevel.blend2 = Blend::Mode::Multiply;
+        bevel.opacity2 = 0.6;
+        E volume;
+        volume.type = E::Type::Volume;
+        volume.depth = 10;
+        volume.angle = 135;
+        volume.color = QColor("#7a1400");
+        auto wear = [](E::WearKind kind, double strength) {
+            E e;
+            e.type = E::Type::Wear;
+            e.wearKind = kind;
+            e.strength = strength;
+            e.seed = 3;
+            return e;
+        };
+        struct Case { QString fill; QList<E> fx; };
+        const QList<Case> cases{{"#ffb21f", {bevel, stroke(3, QColor("#2a0a00"))}},
+                                {"#ff5a1f", {stroke(3, QColor("#2a0a00")), volume}},
+                                {"#ffd21f", {bevel, stroke(3, QColor("#2a0a00")), volume}},
+                                {"#e8e2d0", {wear(E::WearKind::Spots, 0.45)}},
+                                {"#e8e2d0", {wear(E::WearKind::Grain, 0.45)}},
+                                {"#e8e2d0", {wear(E::WearKind::Scratches, 0.6)}}};
+        for (int n = 0; n < cases.size(); ++n) {
+            QImage back(400, 190, QImage::Format_RGBA8888);
+            for (int y = 0; y < back.height(); ++y)
+                for (int x = 0; x < back.width(); ++x)
+                    back.setPixelColor(x, y, n >= 3 ? (((x + y) / 16) % 2 ? QColor(70, 52, 44) : QColor(84, 62, 52)) : (((x + y) / 16) % 2 ? QColor(96, 142, 190) : QColor(120, 164, 208)));
+            const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(330, 120));
+            QVERIFY(lay);
+            Typeset::Style ts;
+            ts.fill = cases[n].fill;
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, ts);
+            Effects::Style st;
+            st.effects = cases[n].fx;
+            Compositor::flatten({raster("bg", back), Effects::expand(raster("t", r.layer, QPoint(r.left, r.top)), st)}, back.size()).save(QString("%1/re_%2.png").arg(outDir).arg(n));
+        }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {

@@ -297,13 +297,98 @@ QRectF opaqueBox(const std::vector<float> &a, int w, int h) {
     return x1 < 0 ? QRectF(0, 0, w, h) : QRectF(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
 }
 
-bool isAround(const Effect &e) { return e.type == Effect::Type::DropShadow || e.type == Effect::Type::OuterGlow || (e.type == Effect::Type::Stroke && e.second); }
+bool isAround(const Effect &e) {
+    return e.type == Effect::Type::DropShadow || e.type == Effect::Type::OuterGlow || e.type == Effect::Type::Volume || (e.type == Effect::Type::Stroke && e.second);
+}
+
+// Случайное число 0…1 по целым координатам и «зерну»: одно и то же на любом компьютере (без библиотечных генераторов)
+inline float hash01(int x, int y, quint32 seed) {
+    quint32 h = quint32(x) * 0x9E3779B1u ^ quint32(y) * 0x85EBCA77u ^ seed * 0xC2B2AE3Du;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return float(h >> 8) / 16777216.0f;
+}
+// Плавный шум: случайные числа в узлах сетки с шагом cell, между узлами — плавный переход
+float smoothNoise(double x, double y, double cell, quint32 seed) {
+    const double gx = x / cell, gy = y / cell;
+    const int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
+    double fx = gx - x0, fy = gy - y0;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    const float a = hash01(x0, y0, seed), b = hash01(x0 + 1, y0, seed), c = hash01(x0, y0 + 1, seed), d = hash01(x0 + 1, y0 + 1, seed);
+    return float((a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy);
+}
+
+// Потёртость: какая доля краски остаётся в каждой точке (1 — вся, 0 — стёрта). box — рамка букв (от неё размер пятен).
+std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box) {
+    std::vector<float> keep(size_t(w) * h, 1.0f);
+    const double s = std::clamp(e.strength, 0.0, 1.0);
+    if (s <= 0)
+        return keep;
+    const double unit = std::max(4.0, std::min(box.width(), box.height())); // «высота букв»
+    switch (e.wearKind) {
+    case Effect::WearKind::Spots: {
+        // пятна: крупный плавный шум в три слоя; стёрто там, где он ниже порога, край пятна мягкий
+        const double cell = std::max(3.0, unit / 5.0);
+        const double level = 0.18 + 0.42 * s;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float n = 0.55f * smoothNoise(x, y, cell, e.seed) + 0.30f * smoothNoise(x, y, cell / 2.3, e.seed + 101) + 0.15f * smoothNoise(x, y, cell / 5.1, e.seed + 202);
+                keep[size_t(y) * w + x] = std::clamp(float((n - level) * 14.0 + 0.5), 0.0f, 1.0f);
+            }
+        break;
+    }
+    case Effect::WearKind::Grain: {
+        // зерно: мелкие точки — часть по одной точке, часть комочками по две-три
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float fine = hash01(x, y, e.seed), clump = smoothNoise(x, y, 2.2, e.seed + 77);
+                const float n = 0.6f * fine + 0.4f * clump;
+                keep[size_t(y) * w + x] = std::clamp(float((n - (0.08 + 0.5 * s)) * 6.0 + 0.5), 0.0f, 1.0f);
+            }
+        break;
+    }
+    case Effect::WearKind::Scratches: {
+        // царапины: тонкие длинные штрихи почти в одну сторону; сколько их — от силы и от площади букв
+        const int count = int(std::lround(s * 46.0 * std::max(1.0, box.width() * box.height() / (unit * unit * 6.0))));
+        const double base = hash01(1, 2, e.seed) * 3.14159265358979323846; // общее направление царапин
+        for (int k = 0; k < count; ++k) {
+            const double cx = box.left() + hash01(k, 11, e.seed) * box.width(), cy = box.top() + hash01(k, 12, e.seed) * box.height();
+            const double ang = base + (hash01(k, 13, e.seed) - 0.5) * 0.5;
+            const double len = unit * (0.5 + 1.6 * hash01(k, 14, e.seed)), half = 0.45 + 0.9 * hash01(k, 15, e.seed) * (0.5 + s);
+            const double ux = std::cos(ang), uy = std::sin(ang);
+            const double ax = cx - ux * len / 2, ay = cy - uy * len / 2;
+            const int x0 = std::max(0, int(std::floor(std::min(ax, ax + ux * len) - half - 1))), x1 = std::min(w - 1, int(std::ceil(std::max(ax, ax + ux * len) + half + 1)));
+            const int y0 = std::max(0, int(std::floor(std::min(ay, ay + uy * len) - half - 1))), y1 = std::min(h - 1, int(std::ceil(std::max(ay, ay + uy * len) + half + 1)));
+            for (int y = y0; y <= y1; ++y)
+                for (int x = x0; x <= x1; ++x) {
+                    const double px = x + 0.5 - ax, py = y + 0.5 - ay;
+                    const double t = std::clamp(px * ux + py * uy, 0.0, len);
+                    const double d = std::hypot(px - ux * t, py - uy * t);
+                    // к концам царапина сходит на нет
+                    const double thin = half * std::min(1.0, std::min(t, len - t) / (len * 0.25) + 0.15);
+                    const float cut = float(std::clamp(thin - d + 0.5, 0.0, 1.0));
+                    float &v = keep[size_t(y) * w + x];
+                    v = std::min(v, 1.0f - cut);
+                }
+        }
+        break;
+    }
+    }
+    return keep;
+}
 QString nameOf(const Effect &e) {
     switch (e.type) {
     case Effect::Type::ColorOverlay: return QStringLiteral("color");
     case Effect::Type::GradientOverlay: return QStringLiteral("gradient");
     case Effect::Type::PatternOverlay: return QStringLiteral("pattern");
     case Effect::Type::Satin: return QStringLiteral("satin");
+    case Effect::Type::Bevel: return QStringLiteral("bevel");
+    case Effect::Type::Wear: return QStringLiteral("wear");
+    case Effect::Type::Volume: return QStringLiteral("volume");
     case Effect::Type::InnerGlow: return QStringLiteral("innerglow");
     case Effect::Type::InnerShadow: return QStringLiteral("innershadow");
     case Effect::Type::Stroke: return e.second ? QStringLiteral("stroke2") : QStringLiteral("stroke");
@@ -330,7 +415,8 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         return pieces;
     const QImage image = imageIn.format() == QImage::Format_RGBA8888 ? imageIn : imageIn.convertToFormat(QImage::Format_RGBA8888);
     // первая обводка: на сколько она выступает за край букв (от этого края начинается вторая обводка)
-    const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr, *satin = nullptr, *innerGlow = nullptr, *innerShadow = nullptr;
+    const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr, *satin = nullptr, *innerGlow = nullptr, *innerShadow = nullptr,
+                 *bevel = nullptr, *wear = nullptr;
     for (const Effect &e : style.effects) {
         if (!e.on)
             continue;
@@ -348,11 +434,15 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
             innerGlow = &e;
         if (e.type == Effect::Type::InnerShadow && !innerShadow)
             innerShadow = &e;
+        if (e.type == Effect::Type::Bevel && !bevel && e.size > 0)
+            bevel = &e;
+        if (e.type == Effect::Type::Wear && !wear)
+            wear = &e;
     }
     const double out1 = !stroke1 ? 0.0 : stroke1->position == Effect::Position::Outside ? stroke1->size : stroke1->position == Effect::Position::Center ? stroke1->size / 2.0 : 0.0;
     // запас вокруг картинки: на самую далёкую обводку, тень или свечение
     double reach = out1;
-    bool needField = stroke1 != nullptr;
+    bool needField = stroke1 != nullptr || bevel != nullptr;
     for (const Effect &e : style.effects) {
         if (!e.on || e.size < 0)
             continue;
@@ -365,6 +455,8 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         } else if (e.type == Effect::Type::OuterGlow) {
             reach = std::max(reach, e.size * 1.6);
             needField = needField || (e.spread > 0 && e.size > 0);
+        } else if (e.type == Effect::Type::Volume) {
+            reach = std::max(reach, out1 + std::max(0.0, e.depth));
         } else if (e.type == Effect::Type::InnerShadow || e.type == Effect::Type::InnerGlow || e.type == Effect::Type::Satin) {
             // внутренним эффектам запас нужен, чтобы «снаружи» за краем картинки считалось пустым местом, а не обрывом
             reach = std::max(reach, e.size * 1.6 + std::max(std::abs(e.dx), std::abs(e.dy)));
@@ -392,7 +484,21 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         if (!e.on || !isAround(e) || e.opacity <= 0)
             continue;
         std::vector<float> m;
-        if (e.type == Effect::Type::Stroke) {
+        if (e.type == Effect::Type::Volume) {
+            if (e.depth <= 0)
+                continue;
+            // бока: буквы (вместе с первой обводкой) протянуты в сторону от света на глубину — берём самое плотное по пути
+            const double rad = e.angle * 3.14159265358979323846 / 180.0, ux = -std::cos(rad), uy = std::sin(rad);
+            const std::vector<float> base = grown(out1);
+            m = base;
+            const int steps = int(std::ceil(e.depth * 2.0)); // шаг в полточки: бока без «лесенки»
+            for (int k = 1; k <= steps; ++k) {
+                const double t = e.depth * k / steps;
+                const std::vector<float> moved = shifted(base, w, h, ux * t, uy * t);
+                for (size_t q = 0; q < m.size(); ++q)
+                    m[q] = std::max(m[q], moved[q]);
+            }
+        } else if (e.type == Effect::Type::Stroke) {
             if (e.size <= 0)
                 continue;
             // полоса от внешнего края первой обводки наружу
@@ -516,6 +622,47 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         if (innerShadow && innerShadow->opacity > 0) {
             const std::vector<float> m = fromEdge(*innerShadow, true);
             paint(*innerShadow, [&](int, int) { return innerShadow->color; }, padded(m));
+        }
+        if (bevel && (bevel->opacity > 0 || bevel->opacity2 > 0)) {
+            // тиснение: «высота» букв растёт от края внутрь на ширину размера, дальше — ровная площадка.
+            // По наклону этой горки к свету считаем, где грань светлее ровного места, а где темнее.
+            const int W3 = w * kSub;
+            std::vector<float> height(a.size());
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const float sd = field.sd[size_t(y * kSub + kSub / 2) * W3 + size_t(x * kSub + kSub / 2)];
+                    height[size_t(y) * w + x] = std::clamp(float(-sd / bevel->size), 0.0f, 1.0f);
+                }
+            gaussian(height, w, h, std::max(0.7, bevel->soften)); // сглаживаем рёбра горки (и ступеньки счёта)
+            const double ang = bevel->angle * 3.14159265358979323846 / 180.0, alt = std::clamp(bevel->altitude, 0.0, 90.0) * 3.14159265358979323846 / 180.0;
+            const double lx = std::cos(alt) * std::cos(ang), ly = -std::cos(alt) * std::sin(ang), lz = std::sin(alt); // на экране ось y вниз
+            // наклон грани: при глубине 100% грань пологая (0,4), чтобы свет и тень были заметны, но не уходили в чисто белое и чёрное
+            const double steep = std::max(0.0, bevel->depth) * 0.4 * bevel->size;
+            std::vector<float> light(a.size(), 0.0f), dark(a.size(), 0.0f);
+            for (int y = 1; y + 1 < h; ++y)
+                for (int x = 1; x + 1 < w; ++x) {
+                    const double gx = (height[size_t(y) * w + x + 1] - height[size_t(y) * w + x - 1]) / 2.0 * steep;
+                    const double gy = (height[size_t(y + 1) * w + x] - height[size_t(y - 1) * w + x]) / 2.0 * steep;
+                    // нормаль к горке и её освещённость; у ровного места освещённость lz
+                    const double inv = 1.0 / std::sqrt(gx * gx + gy * gy + 1.0);
+                    const double lit = (-gx * lx - gy * ly + lz) * inv;
+                    const double d = lit - lz;
+                    if (d > 0)
+                        light[size_t(y) * w + x] = float(std::min(1.0, d / std::max(1e-6, 1.0 - lz)));
+                    else
+                        dark[size_t(y) * w + x] = float(std::min(1.0, -d / std::max(1e-6, lz)));
+                }
+            Effect shade = *bevel;
+            shade.opacity = bevel->opacity2;
+            shade.blend = bevel->blend2;
+            paint(shade, [&](int, int) { return bevel->color2; }, padded(dark));
+            paint(*bevel, [&](int, int) { return bevel->color; }, padded(light));
+        }
+        if (wear) {
+            // потёртость: краска местами стёрта — в этих местах сквозь буквы виден рисунок
+            const std::vector<float> keep = wearKeep(*wear, fw, fh, box);
+            for (size_t k = 0; k < present.size(); ++k)
+                present[k] *= keep[k];
         }
         // непрозрачность куска: форма букв × то, сколько в точке закрашено
         bool any = false;

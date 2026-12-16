@@ -26,6 +26,8 @@ struct Gradient {
 
 struct Effect {
     enum class Type {
+        Wear,            // потёртость: «старая краска» — в буквах дырки (пятна, зерно или царапины)
+        Bevel,           // тиснение: буквы выпуклые — свет и тень на самих буквах
         Satin,           // глянец: мягкие блики и тени внутри букв
         InnerGlow,       // свечение внутри: светлый край внутри букв (или от середины — fromCenter)
         InnerShadow,     // внутренняя тень: тень от края букв внутрь
@@ -35,7 +37,9 @@ struct Effect {
         Stroke,       // обводка; second — вторая обводка, вокруг первой
         DropShadow,   // тень
         OuterGlow,    // свечение снаружи
+        Volume,       // объём: буквы выдавлены в сторону от света, видны их бока
     };
+    enum class WearKind { Spots, Grain, Scratches }; // пятна, зерно, царапины
     enum class Position { Outside, Inside, Center }; // обводка: снаружи, внутри, по центру края
 
     Type type = Type::Stroke;
@@ -55,6 +59,19 @@ struct Effect {
     double patternScale = 1.0;      // масштаб плитки
     bool fromCenter = false;        // свечение внутри: от середины букв, а не от края
     bool invert = true;             // глянец: «инвертировать» (как по умолчанию в Photoshop)
+    // Тиснение и объём: откуда светит свет. angle — градусы против часовой стрелки (120 — сверху слева, как в Photoshop),
+    // altitude — высота света над листом, градусы (30 — как в Photoshop)
+    double angle = 120, altitude = 30;
+    double depth = 1.0;             // тиснение: глубина, 1 = 100% (насколько крутые грани); объём: на сколько точек выдавлены буквы
+    double soften = 0;              // тиснение: смягчение граней, точки
+    // тиснение: color, opacity, blend — свет; color2, opacity2, blend2 — тень
+    QColor color2 = Qt::black;
+    double opacity2 = 0.75;
+    Blend::Mode blend2 = Blend::Mode::Multiply;
+    // потёртость: вид, сила 0…1 и число, от которого зависит рисунок (номер фразы): то же число — тот же рисунок
+    WearKind wearKind = WearKind::Spots;
+    double strength = 0.5;
+    quint32 seed = 1;
 };
 
 struct Style {

@@ -240,13 +240,16 @@ void App::devCheckSharp(QQuickItem *pageView) {
     const QImage ref = full.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
     const QPointF origin = view->mapToScene(QPointF(0, 0)) * dpr;
     const int ox = int(origin.x()) + int(std::round(v.offset.x() * dpr)), oy = int(origin.y()) + int(std::round(v.offset.y() * dpr));
+    const QRect inside = QRect(int(origin.x()), int(origin.y()), int(view->width() * dpr), int(view->height() * dpr))
+                             .intersected(shown.rect()).adjusted(4, 4, -4, int(-100 * dpr));
     // Резкость — средняя разница соседних точек; отличие — средняя разница с эталонным уменьшением
     double diff = 0, sharpShown = 0, sharpRef = 0;
     qint64 n = 0;
     for (int y = 60; y < ref.height() - 60; ++y)
         for (int x = 8; x < ref.width() - 9; ++x) {
             const int sx = x + ox, sy = y + oy;
-            if (sx < 0 || sy < 0 || sx + 1 >= shown.width() || sy >= shown.height())
+            // только внутри самой страницы на экране и мимо кнопок, лежащих поверх неё снизу
+            if (sx < inside.left() || sy < inside.top() || sx + 1 > inside.right() || sy > inside.bottom())
                 continue;
             const uchar *a = shown.constScanLine(sy) + sx * 4, *b = ref.constScanLine(y) + x * 4;
             for (int c = 0; c < 3; ++c) {

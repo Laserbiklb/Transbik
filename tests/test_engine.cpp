@@ -644,9 +644,10 @@ QImage decoded(const QByteArray &d) {
 
 }
 
-// Размытие против Photoshop, отличие из 255. Радиусы от 3 — до 3. Меньше 3 Photoshop считает своим особым способом
-// (колокол у него шире и обрезан), он ещё не повторён: до второго замера там только печать чисел, без проверки.
-constexpr int kBlurTolerance = 3, kBlurSmallTolerance = 255, kBlurLayerTolerance = 5;
+// Размытие против Photoshop, отличие из 255
+constexpr int kBlurTolerance = 3, kBlurLayerTolerance = 3, kBlurBigLineTolerance = 3; // радиусы от 3 и слой с прозрачностью
+constexpr int kBlurSmallTolerance = 1;   // радиусы до 2: наборы весов Photoshop — совпадает
+constexpr int kBlurMiddleTolerance = 11; // от 2,1 до 2,9 Photoshop считает ступенями (2,1 = 2,2 = 2,3), у нас — честно и плавно
 class TestEngine : public QObject {
     Q_OBJECT
 private slots:
@@ -4159,6 +4160,51 @@ private slots:
             QVERIFY2(worst <= kBlurLayerTolerance, qPrintable(QString("размытие слоя %1: отличие %2").arg(radius).arg(worst)));
         }
         qInfo().noquote() << "размытие слоя с прозрачностью против Photoshop —" << report.join("; ");
+        // --- размытие на всех радиусах: полоса из случайных столбцов (второй замер) ---
+        const QImage line = QImage(dir + "line.png").convertToFormat(QImage::Format_RGBA8888);
+        const QImage steps = QImage(dir + "steps.png").convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY(!line.isNull() && !steps.isNull());
+        auto tag = [](double v) { return QString::number(v).replace('.', '_'); };
+        QList<double> radii;
+        for (int i = 1; i <= 30; ++i)
+            radii << i / 10.0;
+        radii << 3.5 << 4 << 4.5 << 5 << 6 << 7 << 8 << 10 << 12 << 16 << 20 << 25 << 32 << 40 << 50 << 64 << 80 << 100 << 150 << 250;
+        report.clear();
+        int worstSmall = 0, worstMiddle = 0, worstBig = 0;
+        for (double radius : radii) {
+            const QImage ps = QImage(dir + "line_blur_" + tag(radius) + ".png").convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY2(!ps.isNull(), qPrintable(tag(radius)));
+            const Filters::Result ours = Filters::gaussianBlur(line, radius, Filters::Edge::Repeat);
+            double mean;
+            const int worst = differ(ours.image, ps, mean);
+            (radius <= 2.0 ? worstSmall : radius < 3.0 ? worstMiddle : worstBig) = std::max(radius <= 2.0 ? worstSmall : radius < 3.0 ? worstMiddle : worstBig, worst);
+            if (worst > 1)
+                report << QString("%1: %2").arg(radius).arg(worst);
+        }
+        qInfo().noquote() << "размытие полосы против Photoshop: до 2 —" << worstSmall << ", от 2,1 до 2,9 —" << worstMiddle << ", от 3 —" << worstBig
+                          << "; больше 1 —" << report.join("; ");
+        QVERIFY(worstSmall <= kBlurSmallTolerance);
+        QVERIFY(worstMiddle <= kBlurMiddleTolerance);
+        QVERIFY(worstBig <= kBlurBigLineTolerance);
+        // --- резкость: «Контурная резкость» Photoshop = его «Умная резкость» в старом режиме ---
+        struct Sharp { int amount; double radius; };
+        report.clear();
+        for (const Sharp &sh : {Sharp{100, 1}, Sharp{200, 1}, Sharp{500, 1}, Sharp{50, 1}, Sharp{100, 0.5}, Sharp{100, 2}, Sharp{100, 4}, Sharp{200, 3}, Sharp{100, 8}}) {
+            Filters::Sharpen setup;
+            setup.amount = sh.amount;
+            setup.radius = sh.radius;
+            setup.reduceNoise = 0;
+            int worst = 0;
+            for (const auto &[name, source] : {std::pair<QString, QImage>{"line", line}, {"steps", steps}, {"opaque", opaque}}) {
+                const QImage ps = QImage(dir + QString("usm_%1_%2_%3.png").arg(name).arg(sh.amount).arg(tag(sh.radius))).convertToFormat(QImage::Format_RGBA8888);
+                QVERIFY2(!ps.isNull(), qPrintable(name));
+                double mean;
+                worst = std::max(worst, differ(Filters::smartSharpen(source, setup), ps, mean));
+            }
+            report << QString("%1% радиус %2: %3").arg(sh.amount).arg(sh.radius).arg(worst);
+            QVERIFY2(worst <= 1 + sh.amount / 100, qPrintable(report.last())); // чем сильнее эффект, тем заметнее округления Photoshop
+        }
+        qInfo().noquote() << "резкость против «Контурной резкости» Photoshop —" << report.join("; ");
         // --- шум: рисунок случайный, сверяются разброс и доля точек, ушедших в чёрное и белое (замеры Photoshop на сером 128) ---
         struct NoiseSample { double amount; bool gaussian; double dev, black, white; };
         const QImage gray = solid(300, 300, QColor(128, 128, 128));

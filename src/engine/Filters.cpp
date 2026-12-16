@@ -74,7 +74,8 @@ QImage toImage(const Planes &p) {
     return out;
 }
 
-// «Радиус» Photoshop → ширина колокола. Photoshop: радиус и есть эта ширина (сигма).
+// «Радиус» Photoshop → ширина колокола. У Photoshop от радиуса 3 радиус и есть эта ширина (сигма);
+// малые радиусы — см. blurKernel.
 double sigmaOf(double radius) { return std::clamp(radius, 0.0, 1000.0); }
 
 // Один проход по строкам или столбцам: каждая точка — сумма соседей с весами kernel (kernel[0] — сама точка,
@@ -131,6 +132,46 @@ std::vector<float> gaussKernel(double sigma) {
     for (size_t i = 0; i < k.size(); ++i)
         out[i] = float(k[i] / sum);
     return out;
+}
+
+// Малые радиусы (до 2) Photoshop считает не колоколом Гаусса, а своими готовыми наборами весов: целые числа
+// с суммой 256, свой набор на каждую десятую радиуса. Наборы сняты с Photoshop 2020 16 декабря 2026
+// (tools/photoshop_filt_check2.jsx: по картинке из случайных столбцов веса восстанавливаются точно).
+// Строка — радиус 0,1 · (номер + 1); числа — вес самой точки, потом соседей на расстоянии 1, 2, …
+const int kSmallKernels[20][6] = {
+    {256, 0, 0, 0, 0, 0},   {238, 9, 0, 0, 0, 0},   {184, 36, 0, 0, 0, 0},  {158, 49, 0, 0, 0, 0},  {146, 55, 0, 0, 0, 0},
+    {134, 58, 3, 0, 0, 0},  {122, 60, 7, 0, 0, 0},  {114, 60, 11, 0, 0, 0}, {106, 60, 14, 1, 0, 0}, {96, 60, 18, 2, 0, 0},
+    {90, 59, 21, 3, 0, 0},  {84, 57, 24, 5, 0, 0},  {76, 56, 26, 7, 1, 0},  {76, 54, 27, 8, 1, 0},  {72, 52, 28, 10, 2, 0},
+    {68, 50, 29, 12, 3, 0}, {64, 48, 30, 13, 4, 1}, {60, 47, 30, 15, 5, 1}, {58, 45, 30, 16, 6, 2}, {58, 43, 30, 17, 7, 2},
+};
+const double kSmallRadius = 2.0; // до этого радиуса включительно — наборы Photoshop
+
+// Веса размытия для «Радиуса» Photoshop. До 2 — наборы Photoshop (между десятыми — плавный переход от набора
+// к набору), от 2,1 — честный колокол Гаусса с шириной (сигмой), равной радиусу; между 2 и 2,1 — плавный переход.
+// Photoshop после 2 считает приближённо и ступенями (2,1, 2,2 и 2,3 у него дают одно и то же) — это не повторяется.
+std::vector<float> blurKernel(double radius) {
+    auto small = [](int index) {
+        std::vector<float> k(6);
+        for (size_t i = 0; i < 6; ++i)
+            k[i] = float(kSmallKernels[index][i] / 256.0);
+        return k;
+    };
+    auto mixed = [](std::vector<float> a, const std::vector<float> &b, double t) {
+        a.resize(std::max(a.size(), b.size()), 0.0f);
+        for (size_t i = 0; i < a.size(); ++i)
+            a[i] = float(a[i] * (1.0 - t) + (i < b.size() ? b[i] : 0.0f) * t);
+        while (a.size() > 1 && a.back() == 0.0f)
+            a.pop_back();
+        return a;
+    };
+    if (radius >= kSmallRadius + 0.1)
+        return gaussKernel(radius);
+    if (radius > kSmallRadius)
+        return mixed(small(19), gaussKernel(kSmallRadius + 0.1), (radius - kSmallRadius) / 0.1);
+    const double pos = std::clamp(radius * 10.0 - 1.0, 0.0, 19.0); // 0 — радиус 0,1; 19 — радиус 2
+    const int lo = int(std::floor(pos + 1e-9));
+    const double t = pos - lo;
+    return t < 1e-6 || lo >= 19 ? mixed(small(lo), small(lo), 0) : mixed(small(lo), small(lo + 1), t);
 }
 
 // Один проход «усреднения по окну» с дробной шириной: соседи до n включительно — с весом 1, следующий — с весом frac.
@@ -244,7 +285,7 @@ Planes blurred(const Planes &src, double sigma, Sides repeat, int outPad, bool e
                 std::copy(row + size_t(src.w - 1) * 4, row + size_t(src.w) * 4, d + size_t(x) * 4);
     }
     if (fir) {
-        const std::vector<float> k = gaussKernel(sigma);
+        const std::vector<float> k = blurKernel(sigma);
         convolve(p, k, true, repeat.left, repeat.right);
         convolve(p, k, false, repeat.top, repeat.bottom);
     } else {
@@ -262,7 +303,7 @@ Result blur(const QImage &image, double radius, Sides repeat, bool exact) {
     if (image.isNull())
         return r;
     const double sigma = sigmaOf(radius);
-    if (sigma < 0.05) {
+    if (sigma <= 0.1) { // радиус 0,1 и меньше в Photoshop ничего не меняет
         r.image = image.convertToFormat(QImage::Format_RGBA8888);
         return r;
     }
@@ -345,7 +386,8 @@ QImage smartSharpen(const QImage &image, const Sharpen &sharpen) {
     if (amount <= 0)
         return src;
     // Резкость = картинка + (картинка − её размытая копия) × эффект. Края картинки при размытии повторяются,
-    // чтобы у края не появлялась тёмная или светлая кайма.
+    // чтобы у края не появлялась тёмная или светлая кайма. Это в точности «Контурная резкость» Photoshop и его же
+    // «Умная резкость» в старом режиме (замер 16 декабря 2026: они совпадают точка в точку, наш счёт — до 1–2 из 255).
     const Planes sharp = toPlanes(src, 0);
     const Planes soft = blurred(sharp, sigmaOf(radius), Sides{true, true, true, true}, 0, false);
     // «Уменьшить шум»: отличия от размытой копии меньше порога — это рябь, а не край: их не усиливаем (плавно)

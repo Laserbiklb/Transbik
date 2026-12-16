@@ -20,7 +20,7 @@ function smart(amount, radius, noise, legacy, lens) {
     else d.putEnumerated(cT("blur"), sT("blurType"), cT("GsnB"));
     executeAction(sT("smartSharpen"), d, DialogModes.NO);
 }
-function name(v) { return String(v).replace(".", "_"); }
+function numTag(v) { return String(v).replace(".", "_"); }
 function run(source, file, fn) {
     try {
         var src = app.open(new File(dir.fsName + "/" + source));
@@ -39,12 +39,13 @@ function run(source, file, fn) {
         log.push("ERROR open " + source + " for " + file + ": " + e2);
     }
 }
+try {
 var radii = [];
 for (var i = 1; i <= 30; i++) radii.push(i / 10);
 radii = radii.concat([3.5, 4, 4.5, 5, 6, 7, 8, 10, 12, 16, 20, 25, 32, 40, 50, 64, 80, 100, 150, 250]);
 for (var j = 0; j < radii.length; j++) {
     (function (r) {
-        run("line.png", "blur_" + name(r), function (doc) { doc.activeLayer.applyGaussianBlur(r); });
+        run("line.png", "blur_" + numTag(r), function (doc) { doc.activeLayer.applyGaussianBlur(r); });
     })(radii[j]);
 }
 var sharp = [[100, 1], [200, 1], [500, 1], [50, 1], [100, 0.5], [100, 2], [100, 4], [200, 3], [100, 8]];
@@ -52,7 +53,7 @@ var sources = ["line", "steps", "opaque"];
 for (var s = 0; s < sharp.length; s++) {
     for (var k = 0; k < sources.length; k++) {
         (function (p, source) {
-            var tail = "_" + source + "_" + p[0] + "_" + name(p[1]);
+            var tail = "_" + source + "_" + p[0] + "_" + numTag(p[1]);
             run(source + ".png", "new" + tail, function () { smart(p[0], p[1], 0, false, false); });
             run(source + ".png", "old" + tail, function () { smart(p[0], p[1], 0, true, false); });
             run(source + ".png", "lens" + tail, function () { smart(p[0], p[1], 0, false, true); });
@@ -69,6 +70,9 @@ for (var n = 0; n < noise.length; n++) {
 }
 run("line.png", "none_line", function () { });
 run("steps.png", "none_steps", function () { });
+} catch (fatal) {
+    log.push("FATAL: " + fatal + " line " + fatal.line);
+}
 log.push("done, photoshop " + app.version);
 app.displayDialogs = oldDialogs;
 var lf = new File(dir.fsName + "/log.txt");

@@ -27,7 +27,10 @@ public:
     // Маска строки, нарисованной сразу под углом (градусы, против часовой стрелки): каждая буква строится из своего
     // контура уже повёрнутой, поэтому края чёткие (поворот готовой картинки их размывает). Привязка — начало базовой линии.
     // shear — наклон букв вправо (доля высоты), для курсива, когда наклонного файла шрифта нет
-    TextMask maskRotated(const QString &text, double angle, double stroke = 0, double startX = 0, double startY = 0, double shear = 0) const;
+    // grow — сдвиг края букв наружу (внутрь — меньше нуля), точки; soft — лёгкое размытие края, точки: из них складываются
+    // виды сглаживания букв. С ними буквы всегда строятся из контуров, без подгонки под точки экрана.
+    TextMask maskRotated(const QString &text, double angle, double stroke = 0, double startX = 0, double startY = 0, double shear = 0,
+                         double grow = 0, double soft = 0, bool outline = false) const;
     bool hasGlyph(char32_t ch) const;
     // Нарисуется ли знак этим шрифтом — как has_glyph у старого кода (пробел считается нарисованным)
     bool draws(char32_t ch) const;
@@ -44,7 +47,14 @@ private:
 // Нарисовать текст на картинке RGBA (без умножения на прозрачность) — как ImageDraw.text в Pillow:
 // stroke > 0 — буквы вместе с обводкой одним цветом (проход обводки)
 // angle ≠ 0 — строка идёт под углом (градусы, против часовой стрелки) от точки at — начала базовой линии; anchor тогда не используется
-void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &font, QColor ink, const QString &anchor, int stroke = 0, double angle = 0, double shear = 0);
+// Сглаживание букв — названия как в Photoshop. Числа подобраны по образцам из Photoshop 2020 (Comic Sans, 20–48 точек):
+//   Резкий  — буквы подогнаны под точки экрана (как рисует сам шрифт): самые чёткие горизонтали;
+//   Чёткий  — без подгонки, край чуть уже и слегка смягчён;
+//   Жирный  — без подгонки, край чуть шире: буквы плотнее;
+//   Плавный — без подгонки, край чуть уже и едва смягчён: самые гладкие кривые.
+enum class Smoothing { Sharp, Crisp, Strong, Smooth };
+void drawText(QImage &rgba, QPointF at, const QString &text, const FontFace &font, QColor ink, const QString &anchor, int stroke = 0, double angle = 0, double shear = 0,
+              Smoothing smoothing = Smoothing::Sharp);
 
 // Шрифты по пути и размеру (как lru_cache у старого кода)
 std::shared_ptr<FontFace> fontAt(const QString &path, int size);

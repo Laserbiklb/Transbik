@@ -3012,6 +3012,78 @@ private slots:
         }
     }
 
+    // ---- Сглаживание букв: Резкий, Чёткий, Жирный, Плавный ----
+    void textSmoothing() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Regular.ttf");
+        const auto lay = Typeset::layoutFrame("Проверка Абвгд", font, QPointF(300, 100), QSizeF(520, 120));
+        QVERIFY(lay);
+        struct Stat { double ink = 0; qint64 soft = 0; QImage img; };
+        auto draw = [&](Smoothing sm) {
+            Typeset::Style st;
+            st.smoothing = sm;
+            Stat r;
+            r.img = Typeset::renderBubble(*lay, font, st).layer;
+            for (int y = 0; y < r.img.height(); ++y)
+                for (int x = 0; x < r.img.width(); ++x) {
+                    const int a = r.img.constScanLine(y)[x * 4 + 3];
+                    r.ink += a / 255.0;
+                    r.soft += a > 0 && a < 255;
+                }
+            return r;
+        };
+        const Stat sharp = draw(Smoothing::Sharp), crisp = draw(Smoothing::Crisp), strong = draw(Smoothing::Strong), smooth = draw(Smoothing::Smooth);
+        qInfo().noquote() << QString("сглаживание, краска / полутонов: Резкий %1 / %2, Чёткий %3 / %4, Жирный %5 / %6, Плавный %7 / %8")
+                                 .arg(sharp.ink, 0, 'f', 0).arg(sharp.soft).arg(crisp.ink, 0, 'f', 0).arg(crisp.soft).arg(strong.ink, 0, 'f', 0).arg(strong.soft)
+                                 .arg(smooth.ink, 0, 'f', 0).arg(smooth.soft);
+        // по умолчанию — «Резкий»: то же, что рисовалось до появления режимов
+        QVERIFY(Typeset::renderBubble(*lay, font, Typeset::Style()).layer == sharp.img);
+        // «Жирный» плотнее всех без подгонки; «Плавный» и «Чёткий» — легче его на несколько процентов (в Photoshop — на 4–6%)
+        QVERIFY(strong.ink > smooth.ink * 1.03 && strong.ink < smooth.ink * 1.12);
+        QVERIFY(strong.ink > crisp.ink * 1.03 && strong.ink < crisp.ink * 1.12);
+        QVERIFY(std::abs(crisp.ink - smooth.ink) < smooth.ink * 0.02);
+        // у «Чёткого» край смягчён сильнее, чем у «Плавного»: полутонов больше
+        QVERIFY(crisp.soft > smooth.soft);
+        // все четыре — разные картинки, а буквы стоят на тех же местах (рамка краски отличается не больше чем на точку)
+        QVERIFY(sharp.img != strong.img && strong.img != smooth.img && smooth.img != crisp.img);
+        auto box = [](const QImage &i) {
+            int x0 = 1 << 30, x1 = -1, y0 = 1 << 30, y1 = -1;
+            for (int y = 0; y < i.height(); ++y)
+                for (int x = 0; x < i.width(); ++x)
+                    if (i.constScanLine(y)[x * 4 + 3] >= 128) {
+                        x0 = qMin(x0, x);
+                        x1 = qMax(x1, x);
+                        y0 = qMin(y0, y);
+                        y1 = qMax(y1, y);
+                    }
+            return QRect(QPoint(x0, y0), QPoint(x1, y1));
+        };
+        const QRect a = box(sharp.img), b = box(strong.img), c = box(smooth.img);
+        QVERIFY2(std::abs(a.left() - b.left()) <= 1 && std::abs(a.top() - b.top()) <= 1 && std::abs(a.right() - b.right()) <= 2 && std::abs(a.bottom() - b.bottom()) <= 1,
+                 qPrintable(QString("%1,%2 %3×%4 против %5,%6 %7×%8").arg(a.left()).arg(a.top()).arg(a.width()).arg(a.height()).arg(b.left()).arg(b.top()).arg(b.width()).arg(b.height())));
+        QVERIFY(std::abs(b.left() - c.left()) <= 1 && std::abs(b.top() - c.top()) <= 1 && std::abs(b.bottom() - c.bottom()) <= 1);
+    }
+
+    // Картинка «сглаживание: Photoshop и Transbik 2» для показа (только у разработчика; образцы из Photoshop лежат отдельно)
+    void smoothingDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/comic.ttf";
+        const QList<std::pair<QString, Smoothing>> modes{{"rezkiy", Smoothing::Sharp}, {"chetkiy", Smoothing::Crisp}, {"zhirniy", Smoothing::Strong}, {"plavniy", Smoothing::Smooth}};
+        for (const auto &m : modes) {
+            QImage page(800, 140, QImage::Format_RGBA8888);
+            page.fill(Qt::white);
+            // размер шрифта 48 — как в образце; строка начинается в 60 точках от левого края, базовая линия на 110 − 50
+            const auto face = fontAt(font, 48);
+            QVERIFY(face);
+            drawText(page, QPointF(60, 60), QString::fromUtf8("Проверка Абвгд"), *face, Qt::black, "ls", 0, 0, 0, m.second);
+            const auto small = fontAt(font, 20);
+            drawText(page, QPointF(60, 115), QString::fromUtf8("Мелкий текст для проверки, 123!"), *small, Qt::black, "ls", 0, 0, 0, m.second);
+            page.save(outDir + "/sm_" + m.first + ".png");
+        }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {

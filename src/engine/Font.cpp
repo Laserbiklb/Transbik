@@ -7,10 +7,13 @@
 #include FT_SIZES_H
 #include FT_STROKER_H
 #include FT_BITMAP_H
+#include FT_OUTLINE_H
 #include FT_TRUETYPE_TABLES_H
 #include <QDir>
 #include <QFileInfo>
+#include <algorithm>
 #include <climits>
+#include <vector>
 #include <cmath>
 #include <cstring>
 
@@ -275,11 +278,12 @@ FontFace::TextMask FontFace::mask(const QString &text, double stroke, const QStr
     return out;
 }
 
-FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, double stroke, double startX, double startY, double shear) const {
+FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, double stroke, double startX, double startY, double shear, double grow, double soft,
+                                         bool outline) const {
     // Ровно четверть оборота (90°, 180°, 270°): обычная прямая строка, повёрнутая перестановкой точек, — это без потерь
     // и буквы остаются подогнанными под точки экрана, как в прямом тексте
     const double quarters = angle / 90.0;
-    if (shear == 0 && std::abs(quarters - std::round(quarters)) < 1e-4) {
+    if (shear == 0 && grow == 0 && soft == 0 && !outline && std::abs(quarters - std::round(quarters)) < 1e-4) {
         TextMask m = mask(text, stroke, QStringLiteral("ls"), 0, 0);
         const int turns = ((int(std::lround(quarters)) % 4) + 4) % 4;
         for (int t = 0; t < turns && !m.image.isNull(); ++t) {
@@ -325,12 +329,16 @@ FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, doub
         FT_Glyph glyph = nullptr;
         if (!FT_Load_Glyph(face, g.index, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) && !FT_Get_Glyph(face->glyph, &glyph)) {
             bool ok = glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+            // сдвиг края: контур «полнеет» или «худеет» на grow с каждой стороны
+            if (ok && grow != 0)
+                FT_Outline_Embolden(&FT_OutlineGlyph(glyph)->outline, FT_Pos(std::lround(grow * 2.0 * 64.0)));
             if (ok && stroker)
                 ok = !FT_Glyph_StrokeBorder(&glyph, stroker, 0, 1);
             if (ok) {
                 FT_Vector delta;
-                delta.x = FT_Pos(std::lround(pen * co + startX * 64.0));
-                delta.y = FT_Pos(std::lround(pen * si - startY * 64.0));
+                // FT_Outline_Embolden двигает контур вправо вверх на свою толщину — возвращаем его на место
+                delta.x = FT_Pos(std::lround(pen * co + startX * 64.0 - grow * 64.0 * (co - si)));
+                delta.y = FT_Pos(std::lround(pen * si - startY * 64.0 - grow * 64.0 * (si + co)));
                 ok = !FT_Glyph_Transform(glyph, &matrix, &delta) && !FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, nullptr, 1);
             }
             if (ok) {
@@ -375,14 +383,47 @@ FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, doub
                 }
             }
         }
+    if (soft > 0.01) {
+        // лёгкое размытие края: окно в три точки с весами по колоколу ширины soft
+        // веса окна такие, чтобы «ширина» размытия была ровно soft (для окна [w, 1−2w, w] это w = soft² / 2)
+        const double wing = std::min(0.25, soft * soft / 2.0), mid = 1.0 - 2.0 * wing;
+        const int w = out.image.width() + 2, h = out.image.height() + 2;
+        std::vector<float> a(size_t(w) * h, 0.0f), b(size_t(w) * h, 0.0f);
+        for (int y = 0; y < h - 2; ++y)
+            for (int x = 0; x < w - 2; ++x)
+                a[size_t(y + 1) * w + x + 1] = out.image.constScanLine(y)[x];
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                b[size_t(y) * w + x] = float(a[size_t(y) * w + x] * mid + ((x > 0 ? a[size_t(y) * w + x - 1] : 0) + (x + 1 < w ? a[size_t(y) * w + x + 1] : 0)) * wing);
+        QImage blurred(w, h, QImage::Format_Grayscale8);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const double v = b[size_t(y) * w + x] * mid + ((y > 0 ? b[size_t(y - 1) * w + x] : 0) + (y + 1 < h ? b[size_t(y + 1) * w + x] : 0)) * wing;
+                blurred.scanLine(y)[x] = uchar(std::clamp(int(std::lround(v)), 0, 255));
+            }
+        out.image = blurred;
+        out.offsetX -= 1;
+        out.offsetY -= 1;
+    }
     return out;
 }
 
-void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke, double angle, double shear) {
+void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke, double angle, double shear,
+              Smoothing smoothing) {
     Q_ASSERT(img.format() == QImage::Format_RGBA8888);
     double ix, iy;
     const double fx = std::modf(at.x(), &ix), fy = std::modf(at.y(), &iy);
-    const FontFace::TextMask m = (angle != 0 || shear != 0) ? font.maskRotated(text, angle, stroke, fx, fy, shear) : font.mask(text, stroke, anchor, fx, fy);
+    // сдвиг и смягчение края для каждого вида сглаживания — по образцам из Photoshop
+    double grow = 0, soft = 0;
+    switch (smoothing) {
+    case Smoothing::Sharp: break;
+    case Smoothing::Crisp: grow = -0.10; soft = 0.25; break;
+    case Smoothing::Strong: grow = 0.05; break;
+    case Smoothing::Smooth: grow = -0.10; soft = 0.15; break;
+    }
+    const bool outline = smoothing != Smoothing::Sharp;
+    const FontFace::TextMask m = (angle != 0 || shear != 0 || outline) ? font.maskRotated(text, angle, stroke, fx, fy, shear, grow, soft, outline)
+                                                                         : font.mask(text, stroke, anchor, fx, fy);
     if (m.image.isNull() || m.image.width() == 0 || m.image.height() == 0)
         return;
     const int dx = int(ix) + m.offsetX, dy = int(iy) + m.offsetY;

@@ -3174,14 +3174,14 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
                         at = spin(at, pieceMid, lf.turn);
                         const double total = (tilted ? bl.angle : 0.0) + lf.angle + lf.turn;
                         drawText(layer, toLayer(at.x(), at.y()), QString(r.text[k]), *face, color, QStringLiteral("ls"),
-                                 stroke + (pick.fauxBold ? fthick : 0), total, pick.fauxItalic ? kShear : 0.0);
+                                 stroke + (pick.fauxBold ? fthick : 0), total, pick.fauxItalic ? kShear : 0.0, st.smoothing);
                     }
                 } else {
                     const FacePick pick = pickFace(path, r.style);
                     const auto face = fontAt(pick.path, size);
                     if (face && !r.text.trimmed().isEmpty())
                         drawText(layer, toLayer(x + (pick.fauxBold ? thick : 0), y), r.text, *face, color, QStringLiteral("ls"),
-                                 stroke + (pick.fauxBold ? thick : 0), tilted ? bl.angle : 0.0, pick.fauxItalic ? kShear : 0.0);
+                                 stroke + (pick.fauxBold ? thick : 0), tilted ? bl.angle : 0.0, pick.fauxItalic ? kShear : 0.0, st.smoothing);
                     if (r.style & kStyleUnder)
                         bar(x - stroke, x + w + stroke, y + underGap(cap) + barThick(cap) / 2.0, barThick(cap) + 2.0 * stroke, color);
                     if (r.style & kStyleStrike)

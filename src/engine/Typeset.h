@@ -68,6 +68,7 @@ struct Style {
     bool strokeManual = false;  // толщина обводки задана вручную, в точках
     QStringList wordColors;     // свои цвета слов (из markStyles)
     QList<LetterFix> letterAdj; // правки отдельных букв (из markStyles)
+    Smoothing smoothing = Smoothing::Sharp; // сглаживание букв (новый рисовальщик)
 };
 struct Rendered {
     QImage layer;               // RGBA без умножения на прозрачность

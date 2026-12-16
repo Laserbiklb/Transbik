@@ -46,11 +46,17 @@ public:
     // Убрать картинки, на которые больше не ссылается ни один документ; сколько убрано
     int dropBlobsExcept(const QSet<QByteArray> &used);
 
+    // Что уже записано в «Готово»: страница (pid), формат (расширение), имя файла и отметка того, из чего он сделан.
+    // По этому списку кнопка «Релиз» понимает, какие страницы новые или изменились, и какие файлы — её собственные.
+    struct Exported { QString pid, ext, file, stamp; };
+    QList<Exported> exported() const;
+    bool setExported(const QList<Exported> &list);   // одной транзакцией, заменяет весь список
+
     bool transaction() { return m_db.transaction(); }
     bool commit() { return m_db.commit(); }
     void rollback() { m_db.rollback(); }
 
-    static constexpr int kSchema = 2;
+    static constexpr int kSchema = 3;
 
 private:
     bool exec(const QString &sql);

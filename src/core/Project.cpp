@@ -51,6 +51,7 @@ bool Project::open(const QString &dir, QString *error) {
             ok = exec(QStringLiteral("ALTER TABLE pages ADD COLUMN pid TEXT"));
         ok = ok && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS docs (pid TEXT PRIMARY KEY, json BLOB NOT NULL)"))
                 && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS blobs (key BLOB PRIMARY KEY, data BLOB NOT NULL)"))
+                && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS exported (pid TEXT NOT NULL, ext TEXT NOT NULL, file TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(pid, ext))"))
                 && setMeta(QStringLiteral("schema"), kSchema);
         if (!ok || !m_db.commit()) {
             const QString why = m_db.lastError().text();
@@ -171,6 +172,35 @@ QList<Project::Page> Project::reconcile(const QList<Page> &scanned, const QList<
         if (p.pid.isEmpty())
             p.pid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     return out;
+}
+
+QList<Project::Exported> Project::exported() const {
+    QList<Exported> out;
+    QSqlQuery q(m_db);
+    if (q.exec(QStringLiteral("SELECT pid, ext, file, stamp FROM exported ORDER BY rowid")))
+        while (q.next())
+            out << Exported{q.value(0).toString(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString()};
+    return out;
+}
+
+bool Project::setExported(const QList<Exported> &list) {
+    if (!m_db.transaction())
+        return false;
+    QSqlQuery q(m_db);
+    bool ok = q.exec(QStringLiteral("DELETE FROM exported"));
+    q.prepare(QStringLiteral("INSERT INTO exported(pid, ext, file, stamp) VALUES(?, ?, ?, ?)"));
+    for (int i = 0; ok && i < list.size(); ++i) {
+        q.addBindValue(list[i].pid);
+        q.addBindValue(list[i].ext);
+        q.addBindValue(list[i].file);
+        q.addBindValue(list[i].stamp);
+        ok = q.exec();
+    }
+    if (!ok) {
+        m_db.rollback();
+        return false;
+    }
+    return m_db.commit();
 }
 
 QByteArray Project::doc(const QString &pid) const {

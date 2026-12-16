@@ -2,6 +2,7 @@
 #include "engine/Compositor.h"
 #include "engine/PageDoc.h"
 #include "engine/Export.h"
+#include "engine/Release.h"
 #include <QBuffer>
 #include <QImageWriter>
 #include <QPainter>
@@ -725,6 +726,200 @@ private slots:
         o.lossless = false;
         o.maxBytes = 200 * 1024;
         run("WebP с пределом 200 КБ", o);
+    }
+    // ---- Запись главы: кнопка «Релиз» ----
+    void releaseChapter() {
+        QTemporaryDir tmp;
+        const QString dir = tmp.filePath(QStringLiteral("Transbik/Готово"));
+        // у каждой страницы свой цвет — по нему видно, чей файл
+        QHash<QString, QColor> colors{{"a", Qt::red}, {"b", Qt::green}, {"c", Qt::blue}, {"d", Qt::yellow}};
+        QSet<QString> broken;
+        QAtomicInt renders;
+        auto render = [&](const QString &pid, Export::Meta *) {
+            renders.ref();
+            if (broken.contains(pid))
+                return QImage();
+            QImage img(40, 60, QImage::Format_RGB888);
+            img.fill(colors.value(pid));
+            return img;
+        };
+        auto colorOf = [&](const QString &file) {
+            QImage img(QDir(dir).filePath(file));
+            return img.isNull() ? QColor() : img.pixelColor(5, 5);
+        };
+        auto files = [&] { return QDir(dir).entryList(QDir::Files, QDir::Name); };
+        auto closeTo = [](QColor a, QColor b) { return qAbs(a.red() - b.red()) < 12 && qAbs(a.green() - b.green()) < 12 && qAbs(a.blue() - b.blue()) < 12; };
+        Export::Options png;
+        Export::Options jpg;
+        jpg.format = Export::Format::Jpg;
+        QList<Release::Record> rec;
+        auto run = [&](const QList<Release::Page> &pages, const QList<Export::Options> &formats) {
+            const Release::Plan p = Release::plan(pages, formats, rec, files());
+            const Release::Outcome o = Release::apply(dir, p, rec, render, 3);
+            rec = o.records;
+            return std::make_pair(p, o);
+        };
+        QList<Release::Page> pages{{"a", "1"}, {"b", "1"}, {"c", "1"}};
+
+        // первая запись: папка создаётся, страницы 1, 2, 3
+        auto [p1, o1] = run(pages, {png});
+        QCOMPARE(p1.pagesToWrite, 3);
+        QVERIFY(o1.ok());
+        QCOMPARE(o1.written, 3);
+        QCOMPARE(files(), QStringList({"1.png", "2.png", "3.png"}));
+        QCOMPARE(colorOf("2.png"), QColor(Qt::green));
+        QCOMPARE(rec.size(), 3);
+        // ничего не менялось — делать нечего, страницы даже не собираются
+        renders = 0;
+        auto [p2, o2] = run(pages, {png});
+        QVERIFY(p2.empty());
+        QCOMPARE(int(renders), 0);
+        QCOMPARE(rec.size(), 3);
+
+        // изменилась одна страница — пишется только она
+        const QDateTime before = QFileInfo(QDir(dir).filePath("1.png")).lastModified();
+        pages[1].stamp = "2";
+        colors["b"] = Qt::cyan;
+        auto [p3, o3] = run(pages, {png});
+        QCOMPARE(p3.pagesToWrite, 1);
+        QCOMPARE(o3.written, 1);
+        QCOMPARE(colorOf("2.png"), QColor(Qt::cyan));
+        QCOMPARE(QFileInfo(QDir(dir).filePath("1.png")).lastModified(), before);
+
+        // в начало добавили страницу: готовые переименовываются, пишется только новая
+        pages.prepend({"d", "1"});
+        auto [p4, o4] = run(pages, {png});
+        QCOMPARE(p4.writes.size(), 1);
+        QCOMPARE(p4.renames.size(), 3);
+        QVERIFY(o4.ok());
+        QCOMPARE(files(), QStringList({"1.png", "2.png", "3.png", "4.png"}));
+        QCOMPARE(colorOf("1.png"), QColor(Qt::yellow));
+        QCOMPARE(colorOf("2.png"), QColor(Qt::red));
+        QCOMPARE(colorOf("3.png"), QColor(Qt::cyan));
+        QCOMPARE(colorOf("4.png"), QColor(Qt::blue));
+        QVERIFY(Release::plan(pages, {png}, rec, files()).empty());
+
+        // две страницы поменяли местами: только переименования, без записи
+        pages.swapItemsAt(0, 1);
+        renders = 0;
+        auto [p5, o5] = run(pages, {png});
+        QCOMPARE(p5.writes.size(), 0);
+        QCOMPARE(o5.renamed, 2);
+        QCOMPARE(int(renders), 0);
+        QCOMPARE(colorOf("1.png"), QColor(Qt::red));
+        QCOMPARE(colorOf("2.png"), QColor(Qt::yellow));
+        QVERIFY(Release::plan(pages, {png}, rec, files()).empty());
+
+        // чужие файлы в папке не трогаются никогда
+        QVERIFY(Export::writeFile(QDir(dir).filePath("заметки.txt"), "мои"));
+        QVERIFY(Export::writeFile(QDir(dir).filePath("9.png"), "чужой"));
+
+        // включили ещё JPG: дописываются JPG всех страниц, PNG не трогаются
+        auto [p6, o6] = run(pages, {png, jpg});
+        QCOMPARE(p6.writes.size(), 4);
+        QCOMPARE(p6.pagesToWrite, 4);
+        QVERIFY(o6.ok());
+        QVERIFY(files().contains("3.jpg") && files().contains("3.png"));
+        QVERIFY(closeTo(colorOf("1.jpg"), Qt::red));
+
+        // сменили качество JPG — JPG пишутся заново, PNG нет
+        jpg.quality = 70;
+        auto [p7, o7] = run(pages, {png, jpg});
+        QCOMPARE(p7.writes.size(), 4);
+        for (const Release::Write &w : std::as_const(p7.writes))
+            QVERIFY(w.options.format == Export::Format::Jpg);
+
+        // выключили PNG: свои PNG удаляются, чужой 9.png остаётся
+        auto [p8, o8] = run(pages, {jpg});
+        QCOMPARE(p8.deletes.size(), 4);
+        QVERIFY(o8.ok());
+        QCOMPARE(files(), QStringList({"1.jpg", "2.jpg", "3.jpg", "4.jpg", "9.png", "заметки.txt"}));
+
+        // убрали первую страницу: её файл исчезает, остальные сдвигаются
+        pages.removeFirst(); // теперь d, b, c
+        auto [p9, o9] = run(pages, {jpg});
+        QVERIFY(o9.ok());
+        QCOMPARE(p9.writes.size(), 0);
+        QCOMPARE(files(), QStringList({"1.jpg", "2.jpg", "3.jpg", "9.png", "заметки.txt"}));
+        QVERIFY(closeTo(colorOf("1.jpg"), Qt::yellow));
+        QVERIFY(closeTo(colorOf("3.jpg"), Qt::blue));
+        QCOMPARE(rec.size(), 3);
+
+        // готовый файл удалили руками — он пишется заново
+        QVERIFY(QFile::remove(QDir(dir).filePath("2.jpg")));
+        auto [p10, o10] = run(pages, {jpg});
+        QCOMPARE(p10.writes.size(), 1);
+        QCOMPARE(p10.writes[0].file, QString("2.jpg"));
+        QVERIFY(files().contains("2.jpg"));
+
+        // страницу не удалось собрать: остальные записаны, ошибка названа, следующий «Релиз» её допишет
+        for (Release::Page &pg : pages)
+            pg.stamp = "3";
+        broken << "b";
+        auto [p11, o11] = run(pages, {jpg});
+        QCOMPARE(p11.pagesToWrite, 3);
+        QCOMPARE(o11.written, 2);
+        QCOMPARE(o11.errors.size(), 1);
+        QVERIFY(o11.errors[0].contains("Страница 2"));
+        broken.clear();
+        auto [p12, o12] = run(pages, {jpg});
+        QCOMPARE(p12.pagesToWrite, 1);
+        QCOMPARE(p12.writes[0].pid, QString("b"));
+        QVERIFY(o12.ok());
+        QVERIFY(Release::plan(pages, {jpg}, rec, files()).empty());
+        QVERIFY(files().contains("9.png") && files().contains("заметки.txt"));
+        // временных файлов не осталось
+        for (const QString &f : files())
+            QVERIFY2(!f.startsWith(".tb-"), qPrintable(f));
+    }
+
+    void releaseLimitAndStamp() {
+        // предел веса и пометка доходят до результата по каждому файлу
+        QTemporaryDir tmp;
+        const QImage page = comicPage(300, 450);
+        Export::Options png;
+        png.maxBytes = 100;
+        Export::Options jpg;
+        jpg.format = Export::Format::Jpg;
+        jpg.maxBytes = Export::encodeJpg(page, 90).size() / 2;
+        const Release::Plan p = Release::plan({{"a", "1"}}, {png, jpg}, {}, {});
+        const Release::Outcome o = Release::apply(tmp.path(), p, {}, [&](const QString &, Export::Meta *) { return page; });
+        QVERIFY(o.ok());
+        QCOMPARE(o.files.size(), 2);
+        QCOMPARE(o.files[0].format, Export::Format::Png);
+        QVERIFY(!o.files[0].fits);
+        QCOMPARE(o.files[0].loss, Export::Loss::Strong);
+        QVERIFY(o.files[1].fits && o.files[1].quality < 90 && o.files[1].bytes <= jpg.maxBytes);
+        // отметка: качество не влияет на PNG и WebP без потерь, предел — влияет на всё
+        Export::Options a, b;
+        b.quality = 10;
+        QCOMPARE(Release::stampFor("x", a), Release::stampFor("x", b));
+        b.maxBytes = 5;
+        QVERIFY(Release::stampFor("x", a) != Release::stampFor("x", b));
+        QVERIFY(Release::stampFor("x", a) != Release::stampFor("y", a));
+        a.format = b.format = Export::Format::Jpg;
+        b.maxBytes = 0;
+        QVERIFY(Release::stampFor("x", a) != Release::stampFor("x", b));
+        QCOMPARE(Release::fileName(12, Export::Format::Webp), QString("12.webp"));
+    }
+
+    void exportedInProject() {
+        QTemporaryDir tmp;
+        {
+            Project p;
+            QVERIFY(p.open(tmp.path()));
+            QVERIFY(p.exported().isEmpty());
+            QVERIFY(p.setExported({{"a", "png", "1.png", "s1"}, {"a", "jpg", "1.jpg", "s2"}, {"b", "png", "2.png", "s3"}}));
+        }
+        Project p;
+        QVERIFY(p.open(tmp.path()));
+        const QList<Project::Exported> e = p.exported();
+        QCOMPARE(e.size(), 3);
+        QCOMPARE(e[1].file, QString("1.jpg"));
+        QCOMPARE(e[2].stamp, QString("s3"));
+        QVERIFY(p.setExported({}));
+        QVERIFY(p.exported().isEmpty());
+        QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
     }
 };
 

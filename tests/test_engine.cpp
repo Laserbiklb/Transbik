@@ -2903,6 +2903,49 @@ private slots:
                 for (int x = 0; x < 120; ++x)
                     QVERIFY(f.constScanLine(y)[x * 4 + 3] <= img.constScanLine(y)[x * 4 + 3]);
         }
+        // потёртость стирает и первую обводку — тем же рисунком, без шва; вторая обводка, тень и свечение остаются целыми
+        {
+            E wear, s1, s2, shadow;
+            wear.type = E::Type::Wear;
+            wear.wearKind = E::WearKind::Spots;
+            wear.strength = 0.6;
+            wear.seed = 7;
+            s1.type = s2.type = E::Type::Stroke;
+            s1.size = 6;
+            s2.size = 5;
+            s2.second = true;
+            shadow.type = E::Type::DropShadow;
+            shadow.size = 4;
+            shadow.dx = shadow.dy = 5;
+            Effects::Style with, without;
+            with.effects << wear << s1 << s2 << shadow;
+            without.effects << s1 << s2 << shadow;
+            auto find = [](const QList<Effects::Piece> &ps, const QString &what) {
+                for (const Effects::Piece &p : ps)
+                    if (p.what == what)
+                        return p;
+                return Effects::Piece();
+            };
+            const QList<Effects::Piece> worn = Effects::render(img, QPoint(0, 0), with), whole = Effects::render(img, QPoint(0, 0), without);
+            auto mass = [](const QImage &i) {
+                double sum = 0;
+                for (int y = 0; y < i.height(); ++y)
+                    for (int x = 0; x < i.width(); ++x)
+                        sum += i.constScanLine(y)[x * 4 + 3] / 255.0;
+                return sum;
+            };
+            const double strokeLeft = mass(find(worn, "stroke").image) / mass(find(whole, "stroke").image);
+            const double fillLeft = mass(find(worn, "fill").image) / mass(find(whole, "fill").image);
+            qInfo().noquote() << QString("потёртость с обводкой: краски осталось — буквы %1, обводка %2").arg(fillLeft, 0, 'f', 2).arg(strokeLeft, 0, 'f', 2);
+            QVERIFY(strokeLeft < 0.95 && strokeLeft > 0.2);
+            QVERIFY(std::abs(strokeLeft - fillLeft) < 0.25); // стёрто примерно поровну
+            QVERIFY(find(worn, "stroke2").image == find(whole, "stroke2").image);
+            QVERIFY(find(worn, "shadow").image == find(whole, "shadow").image);
+            // рисунок на буквах тот же, что и без обводки: обводка его не сдвигает
+            Effects::Style alone;
+            alone.effects << wear;
+            QVERIFY(find(Effects::render(img, QPoint(0, 0), alone), "fill").image == find(worn, "fill").image);
+        }
     }
 
     // Картинка «эффекты, шаг 4» для показа (только у разработчика)
@@ -2950,7 +2993,9 @@ private slots:
                                 {"#ffd21f", {bevel, stroke(3, QColor("#2a0a00")), volume}},
                                 {"#e8e2d0", {wear(E::WearKind::Spots, 0.45)}},
                                 {"#e8e2d0", {wear(E::WearKind::Grain, 0.45)}},
-                                {"#e8e2d0", {wear(E::WearKind::Scratches, 0.6)}}};
+                                {"#e8e2d0", {wear(E::WearKind::Scratches, 0.6)}},
+                                {"#ffd21f", {wear(E::WearKind::Spots, 0.45), stroke(4, QColor("#2a0a00"))}},
+                                {"#ffd21f", {wear(E::WearKind::Grain, 0.4), stroke(4, QColor("#2a0a00"))}}};
         for (int n = 0; n < cases.size(); ++n) {
             QImage back(400, 190, QImage::Format_RGBA8888);
             for (int y = 0; y < back.height(); ++y)

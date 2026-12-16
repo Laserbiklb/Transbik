@@ -323,7 +323,9 @@ float smoothNoise(double x, double y, double cell, quint32 seed) {
 }
 
 // Потёртость: какая доля краски остаётся в каждой точке (1 — вся, 0 — стёрта). box — рамка букв (от неё размер пятен).
-std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box) {
+// Картинка w × h может быть шире букв (с запасом под обводку): ox, oy — где в ней начало картинки букв.
+// Рисунок привязан к буквам, поэтому на буквах и на обводке он один и тот же, без шва.
+std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box, int ox, int oy) {
     std::vector<float> keep(size_t(w) * h, 1.0f);
     const double s = std::clamp(e.strength, 0.0, 1.0);
     if (s <= 0)
@@ -336,7 +338,8 @@ std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box) {
         const double level = 0.18 + 0.42 * s;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
-                const float n = 0.55f * smoothNoise(x, y, cell, e.seed) + 0.30f * smoothNoise(x, y, cell / 2.3, e.seed + 101) + 0.15f * smoothNoise(x, y, cell / 5.1, e.seed + 202);
+                const int nx = x - ox, ny = y - oy;
+                const float n = 0.55f * smoothNoise(nx, ny, cell, e.seed) + 0.30f * smoothNoise(nx, ny, cell / 2.3, e.seed + 101) + 0.15f * smoothNoise(nx, ny, cell / 5.1, e.seed + 202);
                 keep[size_t(y) * w + x] = std::clamp(float((n - level) * 14.0 + 0.5), 0.0f, 1.0f);
             }
         break;
@@ -345,7 +348,7 @@ std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box) {
         // зерно: мелкие точки — часть по одной точке, часть комочками по две-три
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
-                const float fine = hash01(x, y, e.seed), clump = smoothNoise(x, y, 2.2, e.seed + 77);
+                const float fine = hash01(x - ox, y - oy, e.seed), clump = smoothNoise(x - ox, y - oy, 2.2, e.seed + 77);
                 const float n = 0.6f * fine + 0.4f * clump;
                 keep[size_t(y) * w + x] = std::clamp(float((n - (0.08 + 0.5 * s)) * 6.0 + 0.5), 0.0f, 1.0f);
             }
@@ -361,11 +364,11 @@ std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box) {
             const double len = unit * (0.5 + 1.6 * hash01(k, 14, e.seed)), half = 0.45 + 0.9 * hash01(k, 15, e.seed) * (0.5 + s);
             const double ux = std::cos(ang), uy = std::sin(ang);
             const double ax = cx - ux * len / 2, ay = cy - uy * len / 2;
-            const int x0 = std::max(0, int(std::floor(std::min(ax, ax + ux * len) - half - 1))), x1 = std::min(w - 1, int(std::ceil(std::max(ax, ax + ux * len) + half + 1)));
-            const int y0 = std::max(0, int(std::floor(std::min(ay, ay + uy * len) - half - 1))), y1 = std::min(h - 1, int(std::ceil(std::max(ay, ay + uy * len) + half + 1)));
+            const int x0 = std::max(0, int(std::floor(std::min(ax, ax + ux * len) - half - 1)) + ox), x1 = std::min(w - 1, int(std::ceil(std::max(ax, ax + ux * len) + half + 1)) + ox);
+            const int y0 = std::max(0, int(std::floor(std::min(ay, ay + uy * len) - half - 1)) + oy), y1 = std::min(h - 1, int(std::ceil(std::max(ay, ay + uy * len) + half + 1)) + oy);
             for (int y = y0; y <= y1; ++y)
                 for (int x = x0; x <= x1; ++x) {
-                    const double px = x + 0.5 - ax, py = y + 0.5 - ay;
+                    const double px = x - ox + 0.5 - ax, py = y - oy + 0.5 - ay;
                     const double t = std::clamp(px * ux + py * uy, 0.0, len);
                     const double d = std::hypot(px - ux * t, py - uy * t);
                     // к концам царапина сходит на нет
@@ -477,6 +480,11 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         field = fieldOf(a, w, h);
     // форма, расширенная на t точек; при t = 0 — сама форма, точь-в-точь как у букв (чтобы края совпадали)
     auto grown = [&](double t) { return t == 0 ? a : coverage(field, float(t)); };
+
+    // потёртость: одна карта «сколько краски осталось» на буквы и на первую обводку (картинка с запасом вокруг)
+    std::vector<float> worn;
+    if (wear)
+        worn = wearKeep(*wear, w, h, opaqueBox(a, w, h).translated(-pad, -pad), pad, pad);
 
     // --- вокруг букв: снизу вверх, то есть с конца списка ---
     for (int i = int(style.effects.size()) - 1; i >= 0; --i) {
@@ -660,9 +668,9 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         }
         if (wear) {
             // потёртость: краска местами стёрта — в этих местах сквозь буквы виден рисунок
-            const std::vector<float> keep = wearKeep(*wear, fw, fh, box);
-            for (size_t k = 0; k < present.size(); ++k)
-                present[k] *= keep[k];
+            for (int y = 0; y < fh; ++y)
+                for (int x = 0; x < fw; ++x)
+                    present[size_t(y) * fw + x] *= worn[size_t(y + pad) * w + size_t(x + pad)];
         }
         // непрозрачность куска: форма букв × то, сколько в точке закрашено
         bool any = false;
@@ -684,6 +692,10 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         std::vector<float> m(a.size());
         for (size_t k = 0; k < m.size(); ++k)
             m[k] = std::max(0.0f, outer[k] - inner[k]);
+        // потёртость стирает первую обводку вместе с буквами: это одна «краска»
+        if (wear)
+            for (size_t k = 0; k < m.size(); ++k)
+                m[k] *= worn[k];
         QImage ring = solid(m, w, h, stroke1->color);
         if (stroke1->useGradient) {
             // переход цвета — по рамке букв вместе с обводкой

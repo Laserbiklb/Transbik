@@ -441,6 +441,98 @@ GoldenResult runDrawGolden(const QString &file, const QString &fontDir, const QS
     }
     return res;
 }
+// Эталон готового слоя фразы (tools/old_render_gen.py)
+struct RenderGolden { int checked = 0, exact = 0, approx = 0, bad = 0, skipped = 0; QStringList notes; };
+RenderGolden runRenderGolden(const QString &dir, const QString &fontDir, const QString &ownDir, const QString &dumpDir = {}) {
+    RenderGolden res;
+    QFile jf(dir + "/cases.json"), mf(dir + "/masks.bin");
+    if (!jf.open(QIODevice::ReadOnly) || !mf.open(QIODevice::ReadOnly)) {
+        res.bad = 1;
+        res.notes << "нет файлов эталона в " + dir;
+        return res;
+    }
+    const QByteArray mb = mf.readAll();
+    auto u32 = [&](qsizetype at) { return quint32(uchar(mb[at])) | (quint32(uchar(mb[at + 1])) << 8) | (quint32(uchar(mb[at + 2])) << 16) | (quint32(uchar(mb[at + 3])) << 24); };
+    std::vector<Typeset::Mask> masks;
+    qsizetype at = 4;
+    for (quint32 i = 0, n = u32(0); i < n; ++i) {
+        Typeset::Mask m;
+        m.h = int(u32(at));
+        m.w = int(u32(at + 4));
+        at += 8;
+        const int rowBytes = (m.w + 7) / 8;
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = (uchar(mb[at + qsizetype(y) * rowBytes + x / 8]) >> (7 - x % 8)) & 1;
+        at += qsizetype(rowBytes) * m.h;
+        masks.push_back(std::move(m));
+    }
+    const QJsonArray cases = QJsonDocument::fromJson(jf.readAll()).array();
+    for (int i = 0; i < cases.size(); ++i) {
+        const QJsonObject c = cases[i].toObject();
+        const QString path = (c["own"].toBool() ? ownDir : fontDir) + "/" + c["font"].toString();
+        if (!QFile::exists(path)) {
+            ++res.skipped;
+            continue;
+        }
+        const QJsonObject g = c["geom"].toObject(), st = c["style"].toObject();
+        Typeset::Geom geom;
+        geom.cx = g["cx"].toDouble();
+        geom.cy = g["cy"].toDouble();
+        geom.w = g["w"].toDouble();
+        geom.h = g["h"].toDouble();
+        geom.cap = g["cap"].toDouble();
+        geom.hasSpacing = g.contains("spacing");
+        geom.spacing = g["spacing"].toDouble(1.25);
+        geom.align = g["align"].toString("center");
+        geom.nLines = g["n_lines"].toInt();
+        geom.vertical = g["vertical"].toBool();
+        geom.maxW = g["max_w"].toDouble();
+        geom.maxH = g["max_h"].toDouble();
+        geom.angle = g["angle"].toDouble();
+        geom.flatMarks = g["flat_marks"].toBool();
+        Typeset::Style style;
+        style.fill = st["fill"].toString("#000000");
+        style.stroke = st["stroke"].toString();
+        style.strokeW = st["stroke_w"].toDouble();
+        style.strokeManual = st["stroke_manual"].toBool();
+        const Typeset::Rendered r = Typeset::render(c["text"].toString(), path, geom, style, QPoint(c["origin"].toArray()[0].toInt(), c["origin"].toArray()[1].toInt()),
+                                                    c["mask"].isNull() ? nullptr : &masks[size_t(c["mask"].toInt())], c["bubble"].toBool(), c["shared"].toBool(), {}, c["bold_all"].toBool());
+        ++res.checked;
+        QStringList rows;
+        for (const QJsonValue &v : c["rows"].toArray())
+            rows << v.toString();
+        QCryptographicHash h(QCryptographicHash::Sha1);
+        for (int y = 0; y < r.layer.height(); ++y)
+            h.addData(QByteArrayView(reinterpret_cast<const char *>(r.layer.constScanLine(y)), r.layer.width() * 4));
+        const bool place = r.left == c["left"].toInt() && r.top == c["top"].toInt() && r.layer.width() == c["w"].toInt() && r.layer.height() == c["h"].toInt()
+                           && r.size == c["size"].toInt() && r.lines == rows && r.strokeW == c["stroke_w"].toInt();
+        const bool same = h.result().toHex() == c["sha1"].toString().toLatin1();
+        if (place && same) {
+            ++res.exact;
+        } else if (place && r.approx) {
+            ++res.approx; // волнистая черта линией: место и размер те же, точки самой черты свои
+            if (!dumpDir.isEmpty()) {
+                QDir().mkpath(dumpDir + "/approx");
+                r.layer.save(QString("%1/approx/%2.png").arg(dumpDir).arg(i));
+            }
+        } else {
+            ++res.bad;
+            if (res.notes.size() < 10)
+                res.notes << QString("случай %1: %2 «%3» наклон %4 — %5").arg(i).arg(c["font"].toString(), c["text"].toString()).arg(geom.angle)
+                                 .arg(place ? "место и размер те же, точки отличаются"
+                                            : QString("место %1,%2 размер слоя %3×%4 шрифт %5 обводка %6; у старого %7,%8 %9×%10 шрифт %11 обводка %12")
+                                                  .arg(r.left).arg(r.top).arg(r.layer.width()).arg(r.layer.height()).arg(r.size).arg(r.strokeW)
+                                                  .arg(c["left"].toInt()).arg(c["top"].toInt()).arg(c["w"].toInt()).arg(c["h"].toInt()).arg(c["size"].toInt()).arg(c["stroke_w"].toInt()));
+            if (!dumpDir.isEmpty()) {
+                QDir().mkpath(dumpDir);
+                r.layer.save(QString("%1/%2.png").arg(dumpDir).arg(i));
+            }
+        }
+    }
+    return res;
+}
 QImage decoded(const QByteArray &d) {
     QImage img;
     img.loadFromData(d);
@@ -1519,6 +1611,21 @@ private slots:
                 continue;
             const GoldenResult l = runDrawGolden(dir + "/draw.json", fonts, own, qEnvironmentVariable("TRANSBIK_DRAW_DUMP"));
             qInfo().noquote() << QString("Рисование строки (%1): сверено картинок %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.bad).arg(l.skipped);
+            QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
+        }
+    }
+    void renderLikeOldTransbik() {
+        const QString own = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts");
+        const RenderGolden r = runRenderGolden(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/render"), own, own, qEnvironmentVariable("TRANSBIK_DRAW_DUMP"));
+        qInfo().noquote() << QString("Слой фразы (Inter): сверено %1, точка в точку %2, с волнистой чертой (место то же) %3, не совпало %4").arg(r.checked).arg(r.exact).arg(r.approx).arg(r.bad);
+        QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        QVERIFY(r.checked > 100 && r.skipped == 0);
+        const QString dirs = qEnvironmentVariable("TRANSBIK_GOLDEN_LOCAL"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        for (const QString &dir : dirs.split(';', Qt::SkipEmptyParts)) {
+            if (fonts.isEmpty() || !QFile::exists(dir + "/render/cases.json"))
+                continue;
+            const RenderGolden l = runRenderGolden(dir + "/render", fonts, own, qEnvironmentVariable("TRANSBIK_DRAW_DUMP"));
+            qInfo().noquote() << QString("Слой фразы (%1): сверено %2, точка в точку %3, с волнистой чертой (место то же) %4, не совпало %5").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.exact).arg(l.approx).arg(l.bad);
             QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
         }
     }

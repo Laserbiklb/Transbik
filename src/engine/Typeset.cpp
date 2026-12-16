@@ -1,6 +1,11 @@
 #include "Typeset.h"
 #include <QHash>
+#include <QPainter>
+#include <QPen>
+#include <QPolygonF>
 #include <QRegularExpression>
+#include <cstdio>
+#include <cstdlib>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -1016,5 +1021,400 @@ std::optional<Layout> layoutShape(const QString &text, const QString &path, cons
     if (!here || mid->shrink >= here->shrink - 0.05)
         return mid;
     return here;
+}
+// ------------------------------------------------------------------ поворот как в Pillow
+namespace {
+inline unsigned mulDiv255(unsigned a, unsigned b) {
+    const unsigned t = a * b + 128;
+    return ((t >> 8) + t) >> 8;
+}
+// round(x, 15) из Python
+double round15(double v) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.15f", v);
+    return strtod(buf, nullptr);
+}
+inline double cubic(double v1, double v2, double v3, double v4, double d) {
+    const double p1 = v2, p2 = -v1 + v3, p3 = 2 * (v1 - v2) + v3 - v4, p4 = -v1 + v2 - v3 + v4;
+    return p1 + d * (p2 + d * (p3 + d * p4));
+}
+}
+
+QImage rotateLikePillow(const QImage &src, double angleIn) {
+    Q_ASSERT(src.format() == QImage::Format_RGBA8888);
+    double angle = std::fmod(angleIn, 360.0);
+    if (angle < 0)
+        angle += 360.0;
+    if (angle == 0)
+        return src.copy();
+    int w = src.width(), h = src.height();
+    if (angle == 180 || angle == 90 || angle == 270) {
+        // Pillow здесь просто переставляет точки
+        const bool quarter = angle != 180;
+        QImage out(quarter ? h : w, quarter ? w : h, QImage::Format_RGBA8888);
+        for (int y = 0; y < out.height(); ++y)
+            for (int x = 0; x < out.width(); ++x) {
+                int sx, sy;
+                if (angle == 180) {
+                    sx = w - 1 - x;
+                    sy = h - 1 - y;
+                } else if (angle == 90) { // против часовой
+                    sx = w - 1 - y;
+                    sy = x;
+                } else {
+                    sx = y;
+                    sy = h - 1 - x;
+                }
+                memcpy(out.scanLine(y) + x * 4, src.constScanLine(sy) + sx * 4, 4);
+            }
+        return out;
+    }
+    const double cx = w / 2.0, cy = h / 2.0;
+    const double rad = -(angle * M_PI / 180.0);
+    double m[6] = {round15(std::cos(rad)), round15(std::sin(rad)), 0.0, round15(-std::sin(rad)), round15(std::cos(rad)), 0.0};
+    auto tr = [&](double x, double y, double &ox, double &oy) {
+        ox = m[0] * x + m[1] * y + m[2];
+        oy = m[3] * x + m[4] * y + m[5];
+    };
+    tr(-cx, -cy, m[2], m[5]);
+    m[2] += cx;
+    m[5] += cy;
+    double xs[4], ys[4];
+    const double corners[4][2] = {{0, 0}, {double(w), 0}, {double(w), double(h)}, {0, double(h)}};
+    for (int i = 0; i < 4; ++i)
+        tr(corners[i][0], corners[i][1], xs[i], ys[i]);
+    const int nw = int(std::ceil(*std::max_element(xs, xs + 4)) - std::floor(*std::min_element(xs, xs + 4)));
+    const int nh = int(std::ceil(*std::max_element(ys, ys + 4)) - std::floor(*std::min_element(ys, ys + 4)));
+    double c2, c5;
+    tr(-(nw - w) / 2.0, -(nh - h) / 2.0, c2, c5);
+    m[2] = c2;
+    m[5] = c5;
+    // Pillow поворачивает картинку с умноженной прозрачностью и потом делит обратно
+    std::vector<uchar> pre(size_t(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        const uchar *in = src.constScanLine(y);
+        uchar *o = pre.data() + size_t(y) * w * 4;
+        for (int x = 0; x < w; ++x, in += 4, o += 4) {
+            const unsigned a = in[3];
+            o[0] = uchar(mulDiv255(in[0], a));
+            o[1] = uchar(mulDiv255(in[1], a));
+            o[2] = uchar(mulDiv255(in[2], a));
+            o[3] = in[3];
+        }
+    }
+    auto px = [&](int y, int x, int b) { return double(pre[(size_t(y) * w + x) * 4 + b]); };
+    auto clipX = [&](int x) { return x < 0 ? 0 : x < w ? x : w - 1; };
+    auto clipY = [&](int y) { return y < 0 ? 0 : y < h ? y : h - 1; };
+    QImage out(nw, nh, QImage::Format_RGBA8888);
+    out.fill(Qt::transparent);
+    for (int y = 0; y < nh; ++y) {
+        uchar *o = out.scanLine(y);
+        for (int x = 0; x < nw; ++x, o += 4) {
+            const double xi = x + 0.5, yi = y + 0.5;
+            double xin = m[0] * xi + m[1] * yi + m[2];
+            double yin = m[3] * xi + m[4] * yi + m[5];
+            if (xin < 0.0 || xin >= w || yin < 0.0 || yin >= h)
+                continue;
+            xin -= 0.5;
+            yin -= 0.5;
+            int X = int(std::floor(xin)), Y = int(std::floor(yin));
+            const double dx = xin - X, dy = yin - Y;
+            --X;
+            --Y;
+            const int x0 = clipX(X), x1 = clipX(X + 1), x2 = clipX(X + 2), x3 = clipX(X + 3);
+            uchar res[4];
+            for (int b = 0; b < 4; ++b) {
+                const int r0 = clipY(Y);
+                double v1 = cubic(px(r0, x0, b), px(r0, x1, b), px(r0, x2, b), px(r0, x3, b), dx), v2, v3, v4;
+                if (Y + 1 >= 0 && Y + 1 < h)
+                    v2 = cubic(px(Y + 1, x0, b), px(Y + 1, x1, b), px(Y + 1, x2, b), px(Y + 1, x3, b), dx);
+                else
+                    v2 = v1;
+                if (Y + 2 >= 0 && Y + 2 < h)
+                    v3 = cubic(px(Y + 2, x0, b), px(Y + 2, x1, b), px(Y + 2, x2, b), px(Y + 2, x3, b), dx);
+                else
+                    v3 = v2;
+                if (Y + 3 >= 0 && Y + 3 < h)
+                    v4 = cubic(px(Y + 3, x0, b), px(Y + 3, x1, b), px(Y + 3, x2, b), px(Y + 3, x3, b), dx);
+                else
+                    v4 = v3;
+                const double v = cubic(v1, v2, v3, v4, dy);
+                res[b] = v <= 0.0 ? 0 : v >= 255.0 ? 255 : uchar(v);
+            }
+            const unsigned a = res[3];
+            if (a == 255 || a == 0) {
+                o[0] = res[0];
+                o[1] = res[1];
+                o[2] = res[2];
+            } else {
+                for (int b = 0; b < 3; ++b) {
+                    const unsigned v = (255u * res[b]) / a;
+                    o[b] = uchar(v < 256 ? v : 255);
+                }
+            }
+            o[3] = res[3];
+        }
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------ готовый слой фразы
+Rendered render(const QString &textIn, const QString &path, const Geom &geomIn, const Style &st, QPoint origin, const Mask *free, bool bubble,
+                bool shared, const QList<QPointF> &centers, bool boldAll) {
+    Rendered out;
+    Geom geom = geomIn;
+    QString text = textIn;
+    int tail = 0;
+    // Жирность: буквы утолщаются на месте, ширина строк и переносы от неё не зависят.
+    QList<QChar> srcChars;
+    QList<bool> srcBold;
+    bool anyMark = false;
+    for (QChar c : text)
+        anyMark = anyMark || isMark(c);
+    if (boldAll || anyMark) {
+        QString chars;
+        QList<bool> flags;
+        bool b = boldAll;
+        for (QChar c : text) {
+            const char16_t u = c.unicode();
+            if (u == kBoldOn)
+                b = true;
+            else if (u == kBoldOff)
+                b = boldAll;
+            else if (isMark(c)) {
+                if (u != kColorOff && u != kLetterOff && !(u >= kItalicOn && u <= kStrikeOff))
+                    out.unsupported = true; // свой цвет слова или правка букв
+                else
+                    out.unsupported = out.unsupported || (u >= kItalicOn && u <= kStrikeOff && (u % 2 == 0));
+            } else {
+                chars += c;
+                flags << b;
+            }
+        }
+        text = chars;
+        for (int i = 0; i < chars.size(); ++i)
+            if (!chars[i].isSpace()) {
+                srcChars << chars[i];
+                srcBold << flags[i];
+            }
+    }
+    const auto probe = fontAt(path, 48);
+    const bool hasTilde = probe && probe->draws(U'~');
+    if (!hasTilde) {
+        int start = text.size();
+        while (start > 0 && text[start - 1] == QLatin1Char('~'))
+            --start;
+        if (start < text.size() && !text.left(start).trimmed().isEmpty()) {
+            // В шрифте нет волнистой черты, а текст ею кончается («Ах~»). Черту дорисуем после слова сами
+            // и размер букв подбираем без неё.
+            tail = int(text.size()) - start;
+            text = text.left(start);
+            while (!text.isEmpty() && text.back().isSpace())
+                text.chop(1);
+            QString noSp = text;
+            const int nLet = qMax(1, int(noSp.remove(QLatin1Char(' ')).size()));
+            const double keep = geom.flatMarks ? (nLet * 0.8) / (nLet * 0.8 + tail * 0.95) : 1.0;
+            geom.w *= keep;
+            if (geom.maxW != 0)
+                geom.maxW *= keep;
+        }
+    }
+    const double sw0 = !st.stroke.isEmpty() ? st.strokeW : 0.0;
+    const bool man = st.strokeManual;
+    QStringList ownLines;
+    const bool hasBreaks = text.contains(QLatin1Char('\n'));
+    if (hasBreaks && !geom.vertical)
+        ownLines = text.split(QLatin1Char('\n'));
+    if (hasBreaks)
+        text = splitWs(text).join(QLatin1Char(' '));
+    // небольшой наклон — до 6 градусов — вписыванию в пузырь не мешает
+    const bool useFree = free && !free->empty() && std::abs(geom.angle) < 6 && !geom.vertical;
+    std::optional<Layout> layOpt;
+    if (useFree)
+        layOpt = layoutShape(text, path, geom, *free, bubble, shared, sw0, man, centers);
+    if (!layOpt)
+        layOpt = layoutBox(text, path, geom, 1.0, sw0, man);
+    if (!ownLines.isEmpty())
+        layOpt = layoutFixed(ownLines, path, geom, layOpt->center, useFree ? free : nullptr, sw0, man);
+    const Layout lay = *layOpt;
+    const auto font = lay.font;
+    const QStringList lines = lay.lines;
+    const double pitch = lay.pitch, cap = lay.cap;
+    int sw = 0;
+    if (!st.stroke.isEmpty() && st.strokeW > 0) {
+        if (st.strokeManual) {
+            sw = pyRound(qMax(1.0, st.strokeW));
+        } else {
+            sw = pyRound(qMax(1.0, st.strokeW * lay.shrink));
+            sw = qMin(sw, qMax(1, int(cap * 0.3)));
+        }
+    }
+    // какие буквы готовых строк жирные: идём по строкам и сверяем буквы с исходным текстом по порядку
+    QList<QList<bool>> lineFlags;
+    int boldW = 0;
+    if (!srcChars.isEmpty()) {
+        int idx = 0;
+        bool prev = false, any = false;
+        for (bool f : std::as_const(srcBold))
+            any = any || f;
+        for (const QString &l : lines) {
+            QList<bool> row;
+            for (QChar c : l) {
+                if (!c.isSpace() && idx < srcChars.size() && c == srcChars[idx]) {
+                    prev = srcBold[idx];
+                    ++idx;
+                }
+                row << prev; // пробел и дефис переноса — как у соседней буквы
+            }
+            lineFlags << row;
+        }
+        if (any)
+            boldW = qMax(1, pyRound(cap * 0.055));
+        else
+            lineFlags.clear();
+    }
+    std::vector<double> widths;
+    double bw = lines.isEmpty() ? 1.0 : 0.0;
+    for (int i = 0; i < lines.size(); ++i) {
+        widths.push_back(lineWidth(lines[i], *font, cap));
+        bw = i == 0 ? widths.back() : qMax(bw, widths.back());
+    }
+    const double bh = pitch * (lines.size() - 1) + cap;
+    const int pad = int(sw + boldW + font->size() * 0.6 + 6 + 0);
+    const double tailW = tail ? cap * (0.85 * tail + 0.1) : 0.0;
+    const int padx = pad + int(std::ceil(tailW)); // место под висячую черту (с обеих сторон, чтобы центр не уехал)
+    const int cw = int(bw + 2 * padx) + 2, ch = int(bh + 2 * pad) + 2;
+    QImage layer(cw, ch, QImage::Format_RGBA8888);
+    layer.fill(Qt::transparent);
+    const QString align = geom.vertical ? QStringLiteral("center") : geom.align;
+    struct Spot { double x, baseY; QString line, anchor; };
+    QList<Spot> spots;
+    for (int i = 0; i < lines.size(); ++i) {
+        const double baseY = pad + cap + i * pitch;
+        if (align == QLatin1String("left"))
+            spots << Spot{double(padx), baseY, lines[i], QStringLiteral("ls")};
+        else if (align == QLatin1String("right"))
+            spots << Spot{padx + bw, baseY, lines[i], QStringLiteral("rs")};
+        else
+            spots << Spot{padx + bw / 2.0, baseY, lines[i], QStringLiteral("ms")};
+    }
+    // Волнистая линия (черты нет в шрифте) — рисуется своими средствами, не точка в точку со старой программой
+    auto wavy = [&](double x0, double x1, double baseY, int n, int extra, const QColor &color) {
+        out.approx = true;
+        QPainter p(&layer);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        const double mid = baseY - cap * 0.45, amp = cap * 0.16;
+        QPolygonF pts;
+        for (int t = 0; t <= 40; ++t)
+            pts << QPointF(x0 + (x1 - x0) * t / 40.0, mid - amp * std::sin(2 * M_PI * n * t / 40.0));
+        const int wd = qMax(2, pyRound(cap * 0.15)) + 2 * extra;
+        p.setPen(QPen(color, wd, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setCompositionMode(QPainter::CompositionMode_Source);
+        p.drawPolyline(pts);
+    };
+    auto drawLine = [&](double x, double baseY, const QString &line, const QString &anchor, const QColor &color, int width) {
+        if (!line.contains(QLatin1Char('~')) || hasTilde) {
+            drawText(layer, QPointF(x, baseY), line, *font, color, anchor, width);
+            return;
+        }
+        const double total = lineWidth(line, *font, cap);
+        double cur = anchor[0] == QLatin1Char('l') ? x : anchor[0] == QLatin1Char('r') ? x - total : x - total / 2.0;
+        int i = 0;
+        while (i < line.size()) {
+            int j = i;
+            const bool tilde = line[i] == QLatin1Char('~');
+            while (j < line.size() && (line[j] == QLatin1Char('~')) == tilde)
+                ++j;
+            const QString seg = line.mid(i, j - i);
+            double w;
+            if (tilde) {
+                w = cap * 1.0 * seg.size() + cap * 0.15;
+                wavy(cur + cap * 0.15, cur + w - cap * 0.05, baseY, int(seg.size()), width, color);
+            } else {
+                w = font->length(seg);
+                drawText(layer, QPointF(cur, baseY), seg, *font, color, QStringLiteral("ls"), width);
+            }
+            cur += w;
+            i = j;
+        }
+    };
+    auto drawLines = [&](const QColor &color, int width) {
+        for (const Spot &s : std::as_const(spots))
+            if (!s.line.isEmpty())
+                drawLine(s.x, s.baseY, s.line, s.anchor, color, width);
+    };
+    auto boldPass = [&](const QColor &color, int width) {
+        // Поверх обычных букв — те же буквы потолще, только на жирных кусках
+        for (int li = 0; li < spots.size() && li < lineFlags.size(); ++li) {
+            const Spot &s = spots[li];
+            const QList<bool> &lf = lineFlags[li];
+            const double total = widths[size_t(li)];
+            const double x0 = s.anchor[0] == QLatin1Char('l') ? s.x : s.anchor[0] == QLatin1Char('r') ? s.x - total : s.x - total / 2.0;
+            int i = 0;
+            while (i < s.line.size()) {
+                if (!lf[i] || s.line[i].isSpace()) {
+                    ++i;
+                    continue;
+                }
+                int j = i;
+                while (j < s.line.size() && lf[j])
+                    ++j;
+                QString seg = s.line.mid(i, j - i);
+                while (!seg.isEmpty() && seg.back().isSpace())
+                    seg.chop(1);
+                if (!seg.isEmpty())
+                    drawText(layer, QPointF(x0 + font->length(s.line.left(i)), s.baseY), seg, *font, color, QStringLiteral("ls"), width);
+                i = j;
+            }
+        }
+    };
+    auto wave = [&](const QColor &color, int extra) {
+        const Spot &s = spots.last();
+        const double w = widths.back();
+        const double end = s.anchor[0] == QLatin1Char('l') ? s.x + w : s.anchor[0] == QLatin1Char('r') ? s.x : s.x + w / 2.0;
+        wavy(end + cap * 0.12, end + tailW, s.baseY, tail, extra, color);
+    };
+    // Два прохода: сначала обводка всех строк, потом заливка всех строк —
+    // иначе обводка следующей строки закрашивает буквы предыдущей.
+    if (sw > 0) {
+        const QColor sc(st.stroke);
+        drawLines(sc, sw);
+        boldPass(sc, sw + boldW);
+        if (tail)
+            wave(sc, sw);
+    }
+    const QColor fc(st.fill);
+    drawLines(fc, 0);
+    if (boldW > 0)
+        boldPass(fc, boldW);
+    if (tail)
+        wave(fc, 0);
+    const double angle = geom.angle;
+    if (std::abs(angle) >= 0.5)
+        layer = rotateLikePillow(layer, angle);
+    double cx = origin.x() + geom.cx, cy = origin.y() + geom.cy;
+    if (lay.center) {
+        cx = origin.x() + lay.center->x();
+        cy = origin.y() + lay.center->y();
+    }
+    // выравнивание по краю: держим тот же левый (или правый) край, что в оригинале
+    double shift = 0.0;
+    if (align == QLatin1String("left"))
+        shift = (bw - geom.w) / 2.0;
+    else if (align == QLatin1String("right"))
+        shift = -(bw - geom.w) / 2.0;
+    if (shift != 0.0) {
+        const double a = angle * M_PI / 180.0;
+        cx += shift * std::cos(a);
+        cy -= shift * std::sin(a);
+    }
+    out.left = pyRound(cx - layer.width() / 2.0);
+    out.top = pyRound(cy - layer.height() / 2.0);
+    out.layer = layer;
+    out.size = font->size();
+    out.shrink = lay.shrink;
+    out.lines = lines;
+    out.strokeW = sw;
+    return out;
 }
 }

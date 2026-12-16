@@ -21,6 +21,8 @@ struct Geom {
     int nLines = 0;
     bool vertical = false;
     double maxW = 0, maxH = 0;  // сколько места вокруг (0 — неизвестно)
+    double angle = 0;           // наклон оригинала, градусы против часовой стрелки
+    bool flatMarks = false;     // в оригинале в рамку входила волнистая черта
 };
 
 // Свободное место: true — можно ставить текст
@@ -54,6 +56,30 @@ Marked markStyles(const QString &text);
 struct Prepared { QString text; QStringList missing; };
 // Подогнать текст под шрифт: регистр, замена знаков, которых нет в шрифте; переносы по Enter сохраняются
 Prepared prepareText(const QString &text, const QString &fontPath, bool upper);
+
+// ---- Готовый слой фразы ----
+struct Style {
+    QString fill = QStringLiteral("#000000");
+    QString stroke;             // пусто — обводки нет
+    double strokeW = 0;
+    bool strokeManual = false;  // толщина обводки задана вручную, в точках
+};
+struct Rendered {
+    QImage layer;               // RGBA без умножения на прозрачность
+    int left = 0, top = 0;      // место слоя на странице
+    int size = 0;               // размер шрифта
+    double shrink = 0;
+    QStringList lines;
+    int strokeW = 0;
+    bool approx = false;        // было то, что рисуется не точка в точку со старой программой (волнистая черта линией)
+    bool unsupported = false;   // в тексте есть оформление, которое рисуется на следующих шагах (курсив, цвет слов, правка букв)
+};
+// Нарисовать перевод — как render() старого Transbik без ручных правок и эффектов.
+// text — после prepareText и markStyles; origin — левый верхний угол куска страницы, в чьих координатах geom и free.
+Rendered render(const QString &text, const QString &fontPath, const Geom &geom, const Style &style, QPoint origin,
+                const Mask *free = nullptr, bool bubble = false, bool shared = false, const QList<QPointF> &centers = {}, bool boldAll = false);
+// Поворот картинки RGBA на угол (градусы против часовой) с расширением холста — как Image.rotate(BICUBIC, expand=True) в Pillow
+QImage rotateLikePillow(const QImage &rgba, double angle);
 
 // Кирпичики (открыты для автотестов)
 QList<int> hyphenPoints(const QString &word);

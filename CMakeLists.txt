@@ -86,7 +86,7 @@ target_compile_definitions(Transbik2 PRIVATE TRANSBIK_VERSION="${PROJECT_VERSION
 if(TRANSBIK_DEV)
     target_compile_definitions(Transbik2 PRIVATE TRANSBIK_DEV)
 endif()
-target_link_libraries(Transbik2 PRIVATE tbcore Qt6::Concurrent Qt6::Quick Qt6::QuickControls2 Qt6::QuickShapes)
+target_link_libraries(Transbik2 PRIVATE tbcore tbengine Qt6::Concurrent Qt6::Quick Qt6::QuickControls2 Qt6::QuickShapes)
 
 if(MSVC)
     add_compile_options(/utf-8)
@@ -117,7 +117,7 @@ qt_add_shaders(tbengine "tbengine_shaders"
     GLSL "330,300es"
     HLSL 50
     MSL 12
-    FILES shaders/full.vert shaders/blend.frag
+    FILES shaders/full.vert shaders/blend.frag shaders/view.vert shaders/view.frag
 )
 if(MSVC)
     target_compile_options(tbengine PRIVATE /utf-8)

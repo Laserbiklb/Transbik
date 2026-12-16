@@ -133,6 +133,101 @@ bool App::devHasOwner(QQuickWindow *window) const {
 #endif
 }
 
+#include "PageView.h"
+#include "engine/Compositor.h"
+
+void App::devDemoLayers(QQuickItem *pageView) {
+    auto *view = qobject_cast<PageView *>(pageView);
+    if (!view || view->pageSize().isEmpty())
+        return;
+    const QSize page = view->pageSize();
+    auto pattern = [&](int w, int h, int k, int alpha) {
+        QImage img(w, h, QImage::Format_RGBA8888);
+        for (int y = 0; y < h; ++y) {
+            uchar *p = img.scanLine(y);
+            for (int x = 0; x < w; ++x, p += 4) {
+                p[0] = uchar((x / 3 + k * 60) % 256);
+                p[1] = uchar((y / 2 + x / 5 * k) % 256);
+                p[2] = uchar(((x + y) / 4 + k * 90) % 256);
+                p[3] = uchar(alpha);
+            }
+        }
+        return img;
+    };
+    Layer tint;
+    tint.id = QStringLiteral("demo-tint");
+    tint.image = pattern(page.width(), page.height(), 1, 255);
+    tint.blend = Blend::Mode::Multiply;
+    tint.opacity = 0.6f;
+    tint.mask = QImage(page.width() / 2, page.height() / 2, QImage::Format_Grayscale8);
+    for (int y = 0; y < tint.mask.height(); ++y)
+        for (int x = 0; x < tint.mask.width(); ++x)
+            tint.mask.scanLine(y)[x] = uchar((x + y) % 256);
+    tint.maskPos = QPoint(page.width() / 4, page.height() / 8);
+    tint.maskOutside = 90;
+    Layer pic;
+    pic.id = QStringLiteral("demo-pic");
+    pic.image = pattern(500, 420, 2, 200);
+    pic.pos = QPoint(page.width() / 3, page.height() / 5);
+    pic.blend = Blend::Mode::Screen;
+    Layer over;
+    over.id = QStringLiteral("demo-over");
+    over.image = pattern(page.width(), 700, 3, 255);
+    over.pos = QPoint(0, page.height() / 4);
+    over.blend = Blend::Mode::Overlay;
+    Layer base;
+    base.id = QStringLiteral("demo-base");
+    base.image = pattern(380, 380, 4, 255);
+    base.pos = QPoint(page.width() / 2 - 100, page.height() / 3);
+    Layer clipped;
+    clipped.id = QStringLiteral("demo-clipped");
+    clipped.image = pattern(page.width(), page.height(), 5, 180);
+    clipped.clip = true;
+    clipped.blend = Blend::Mode::Difference;
+    Layer grp;
+    grp.kind = Layer::Kind::Group;
+    grp.id = QStringLiteral("demo-group");
+    grp.opacity = 0.8f;
+    grp.children = {over, base, clipped};
+    view->setExtraLayers({tint, pic, grp});
+    qInfo().noquote() << "Пробные слои положены на страницу";
+}
+
+void App::devCheckShown(QQuickItem *pageView) {
+    auto *view = qobject_cast<PageView *>(pageView);
+    if (!view || !view->window() || view->pageSize().isEmpty())
+        return;
+    const QImage shown = view->window()->grabWindow().convertToFormat(QImage::Format_RGBA8888);
+    const QImage ref = Compositor::flatten(view->layers(), view->pageSize());
+    const double dpr = view->window()->effectiveDevicePixelRatio();
+    const ViewMath::View v = view->view();
+    if (qAbs(v.zoom - dpr) > 1e-6) {
+        qWarning("Сверка показа с эталоном делается на 100%%");
+        return;
+    }
+    const QPointF origin = view->mapToScene(QPointF(0, 0)) * dpr;
+    const int ox = int(std::round(v.offset.x() * dpr)), oy = int(std::round(v.offset.y() * dpr));
+    // Середина страницы на экране — мимо кнопок, лежащих поверх
+    const QRect box(int(origin.x()) + 40, int(origin.y() + 120 * dpr), int(view->width() * dpr) - 80, int((view->height() - 230) * dpr));
+    int maxDiff = 0;
+    qint64 n = 0, bad = 0;
+    for (int y = box.top(); y <= box.bottom() && y < shown.height(); ++y)
+        for (int x = box.left(); x <= box.right() && x < shown.width(); ++x) {
+            const int px = x - int(origin.x()) - ox, py = y - int(origin.y()) - oy;
+            if (px < 0 || py < 0 || px >= ref.width() || py >= ref.height())
+                continue;
+            const uchar *a = shown.constScanLine(y) + x * 4, *b = ref.constScanLine(py) + px * 4;
+            const int d = qMax(qAbs(a[0] - b[0]), qMax(qAbs(a[1] - b[1]), qAbs(a[2] - b[2])));
+            maxDiff = qMax(maxDiff, d);
+            bad += d > 1;
+            ++n;
+        }
+    if (n < 10000 || maxDiff > 1)
+        qWarning().noquote() << QStringLiteral("Показ не совпал с эталоном: сверено точек %1, отличие до %2, точек с отличием больше 1 — %3").arg(n).arg(maxDiff).arg(bad);
+    else
+        qInfo().noquote() << QStringLiteral("Показ совпал с эталоном: сверено точек %1, отличие не больше %2 [shown-ok]").arg(n).arg(maxDiff);
+}
+
 void App::devClickMax(QQuickWindow *window) {
 #ifdef Q_OS_WIN
     if (!window || !window->handle())

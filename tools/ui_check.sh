@@ -8,6 +8,13 @@ for a in none open undo picker nopics chapter zoom tab full parked settings sett
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
   [ -s "$T/shot_$a.png" ] || { echo "нет снимка: $a"; fail=1; }
 done
+# Движок страницы: показанное на экране совпадает с эталоном — одной картинкой и полосами (как у очень длинных страниц)
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_layers.png" layers-check "$T/home" 4500)
+echo "$out" | grep -q "shown-ok" || { echo "СБОЙ: показ слоёв не совпал с эталоном"; echo "$out" | tail -3; fail=1; }
+out=$(TRANSBIK_BAND_HEIGHT=400 "$D/shot.sh" "$T/shot_bands.png" layers-check "$T/home" 4500)
+echo "$out" | grep -q "shown-ok" || { echo "СБОЙ: показ полосами не совпал с эталоном"; echo "$out" | tail -3; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Окна запоминают размер и место: окно настроек после 1440×900 открывается таким же
 "$D/shot.sh" "$T/shot_keep.png" settings-keep "$T/home" 1500 >/dev/null
 python3 - "$T" <<'PY' || fail=1

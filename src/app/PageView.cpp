@@ -2,22 +2,13 @@
 #include "App.h"
 #include <QImageReader>
 #include <QQuickWindow>
-#include <QSGImageNode>
-#include <QSGTransformNode>
+#include "engine/GpuCompositor.h"
 #include <QtConcurrent>
 #include <cmath>
+#include <rhi/qrhi.h>
 
-namespace {
-constexpr int kTile = 4096; // большие страницы (длинные ленты) — кусками, чтобы влезть в текстуры видеокарты
-
-class PageNode : public QSGTransformNode {
-public:
-    QList<QSGImageNode *> tiles;
-};
-}
-
-PageView::PageView(QQuickItem *parent) : QQuickItem(parent) {
-    setFlag(ItemHasContents, true);
+PageView::PageView(QQuickItem *parent) : QQuickRhiItem(parent) {
+    setAlphaBlending(true);
     setClip(true);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton);
     m_anim.setDuration(120);
@@ -43,7 +34,7 @@ PageView::PageView(QQuickItem *parent) : QQuickItem(parent) {
         qInfo().noquote() << "Страница прочитана:" << m_readTimer.elapsed() << "мс ·" << r.image.width() << "×" << r.image.height();
         const bool sameSize = r.image.size() == m_image.size();
         m_image = r.image;
-        m_newTexture = true;
+        ++m_docStamp;
         if (m_fit || !sameSize)
             m_anim.stop(); // иначе идущий переход масштаба доходит до конца на новой странице
         // Та же страница после правки меняется без сдвига; новая — «Целиком», если так и смотрели,
@@ -68,7 +59,7 @@ void PageView::setSource(const QString &s) {
     emit sourceChanged();
     if (s.isEmpty()) {
         m_image = QImage();
-        m_newTexture = true;
+        ++m_docStamp;
         emit pageLoaded();
         update();
         return;
@@ -80,7 +71,7 @@ void PageView::setSource(const QString &s) {
         r.setAutoTransform(true);
         QImage img = r.read();
         if (!img.isNull())
-            img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBX8888);
+            img = img.convertToFormat(QImage::Format_RGBA8888); // слои хранятся без умножения на прозрачность
         return Loaded{s, img};
     }));
 }
@@ -138,7 +129,7 @@ void PageView::setZoomPercent(double percent) {
 
 // Кадр с новой страницей показан на экране — записать время от щелчка по главе (один раз на открытие)
 void PageView::itemChange(ItemChange change, const ItemChangeData &data) {
-    QQuickItem::itemChange(change, data);
+    QQuickRhiItem::itemChange(change, data);
     if (change != ItemSceneChange)
         return;
     disconnect(m_swapConn);
@@ -153,7 +144,7 @@ void PageView::itemChange(ItemChange change, const ItemChangeData &data) {
 }
 
 void PageView::geometryChange(const QRectF &g, const QRectF &old) {
-    QQuickItem::geometryChange(g, old);
+    QQuickRhiItem::geometryChange(g, old);
     if (m_image.isNull() || g.size() == old.size())
         return;
     m_anim.stop();
@@ -215,43 +206,280 @@ void PageView::mouseDoubleClickEvent(QMouseEvent *e) {
         fit(true);
 }
 
-QSGNode *PageView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
-    auto *root = static_cast<PageNode *>(old);
-    if (!root)
-        root = new PageNode;
-    if (m_newTexture) {
-        m_newTexture = false;
-        if (!m_image.isNull())
-            m_freshFrame = true;
-        for (QSGImageNode *t : std::as_const(root->tiles)) {
-            root->removeChildNode(t);
-            delete t;
+void PageView::setExtraLayers(std::vector<Layer> layers) {
+    m_extra = std::move(layers);
+    ++m_docStamp;
+    update();
+}
+
+std::vector<Layer> PageView::layers() const {
+    std::vector<Layer> all;
+    if (!m_image.isNull()) {
+        Layer original;
+        original.id = QStringLiteral("original");
+        original.role = QStringLiteral("original");
+        original.name = QStringLiteral("Оригинал");
+        original.image = m_image;
+        all.push_back(std::move(original));
+    }
+    all.insert(all.end(), m_extra.begin(), m_extra.end());
+    return all;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Показ: слои складываются на видеокарте в картинку страницы (только когда слои менялись), а каждый кадр
+// эта картинка просто рисуется с нужным масштабом и сдвигом.
+// Очень высокие страницы (длинные ленты) не влезают в одну картинку видеокарты — они собираются полосами.
+namespace {
+struct ViewUbo {
+    float mvp[16];
+    float rect[4];
+};
+
+// Кусок слоя, попадающий в полосу страницы [y0, y0 + h): картинка обрезается, место пересчитывается
+void cropInto(const Layer &src, int y0, int h, int pageW, Layer &dst, QHash<QPair<qint64, int>, QImage> &cache, QSet<QPair<qint64, int>> &used) {
+    dst = src;
+    auto crop = [&](QImage &img, QPoint &pos) {
+        if (img.isNull())
+            return;
+        const QRect have(pos, img.size());
+        const QRect want = have.intersected(QRect(0, y0, qMax(pageW, have.right() + 1), h));
+        if (want.isEmpty()) {
+            img = QImage();
+            return;
         }
-        root->tiles.clear();
-        for (int y = 0; y < m_image.height(); y += kTile) {
-            for (int x = 0; x < m_image.width(); x += kTile) {
-                const QRect r(x, y, qMin(kTile, m_image.width() - x), qMin(kTile, m_image.height() - y));
-                QSGTexture *tex = window()->createTextureFromImage(r.size() == m_image.size() ? m_image : m_image.copy(r),
-                                                                   QQuickWindow::TextureHasMipmaps);
-                auto *node = window()->createImageNode();
-                node->setTexture(tex);
-                node->setMipmapFiltering(QSGTexture::Linear);
-                node->setOwnsTexture(true);
-                node->setRect(r);
-                root->appendChildNode(node);
-                root->tiles << node;
-            }
+        if (want != have) {
+            const QPair<qint64, int> key(img.cacheKey(), y0);
+            used.insert(key);
+            auto it = cache.find(key);
+            if (it == cache.end())
+                it = cache.insert(key, img.copy(want.translated(-pos)));
+            img = *it;
+        }
+        pos = QPoint(want.x(), want.y() - y0);
+    };
+    crop(dst.image, dst.pos);
+    QPoint mp = dst.maskPos;
+    crop(dst.mask, mp);
+    if (dst.mask.isNull() && !src.mask.isNull()) { // маска целиком вне полосы: действует её «остальное»
+        dst.mask = QImage(1, 1, QImage::Format_Grayscale8);
+        dst.mask.fill(src.maskOutside);
+        mp = QPoint(-10, -10);
+    }
+    dst.maskPos = mp;
+    dst.children.clear();
+    for (const Layer &c : src.children) {
+        Layer cc;
+        cropInto(c, y0, h, pageW, cc, cache, used);
+        dst.children.push_back(std::move(cc));
+    }
+}
+}
+
+class PageRenderer : public QQuickRhiItemRenderer {
+public:
+    void initialize(QRhiCommandBuffer *) override {
+        if (m_rhi != rhi()) { // видеокарта сменилась или окно пересоздано — всё своё собираем заново
+            m_rhi = rhi();
+            m_bands.clear();
+            m_pipe.reset();
+            m_srbLayout.reset();
+            m_vbuf.reset();
+            for (auto &s : m_samplers)
+                s.reset();
+            m_composed = 0;
+        }
+        if (!m_vbuf) {
+            static const float quad[] = {0, 0, 1, 0, 0, 1, 1, 1};
+            m_vbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof quad));
+            m_vbuf->create();
+            m_initial = m_rhi->nextResourceUpdateBatch();
+            m_initial->uploadStaticBuffer(m_vbuf.get(), quad);
+            using S = QRhiSampler;
+            m_samplers[0].reset(m_rhi->newSampler(S::Linear, S::Linear, S::Linear, S::ClampToEdge, S::ClampToEdge));   // мельче 100%
+            m_samplers[1].reset(m_rhi->newSampler(S::Linear, S::Linear, S::None, S::ClampToEdge, S::ClampToEdge));     // 100–200%
+            m_samplers[2].reset(m_rhi->newSampler(S::Nearest, S::Nearest, S::None, S::ClampToEdge, S::ClampToEdge));   // крупнее 200% — точки квадратиками
+            for (auto &s : m_samplers)
+                s->create();
+        }
+        if (m_pipe && m_pipeRp != renderTarget()->renderPassDescriptor()->serializedFormat()) {
+            m_pipe.reset();
         }
     }
-    // Мельче 100% — сглаживание с мип-картами (без ряби; на 100% и крупнее видеокарта сама берёт полный размер);
-    // крупнее 200% — точки квадратиками, как в Photoshop.
-    const bool pixels = m_view.zoom >= 2.0;
-    for (QSGImageNode *t : std::as_const(root->tiles))
-        t->setFiltering(pixels ? QSGTexture::Nearest : QSGTexture::Linear);
-    const double k = dpr();
-    QMatrix4x4 m;
-    m.translate(float(std::round(m_view.offset.x() * k) / k), float(std::round(m_view.offset.y() * k) / k));
-    m.scale(float(m_view.zoom / k));
-    root->setMatrix(m);
-    return root;
-}
+
+    void synchronize(QQuickRhiItem *rhiItem) override {
+        auto *item = static_cast<PageView *>(rhiItem);
+        m_view = item->view();
+        m_itemSize = item->size();
+        m_dpr = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
+        if (item->docStamp() != m_stamp) {
+            m_stamp = item->docStamp();
+            m_layers = item->layers();
+            m_page = item->pageSize();
+            m_item = item;
+        }
+    }
+
+    void render(QRhiCommandBuffer *cb) override {
+        QRhiResourceUpdateBatch *u = m_initial ? m_initial : m_rhi->nextResourceUpdateBatch();
+        m_initial = nullptr;
+        if (m_composed != m_stamp)
+            compose(cb);
+        const QSize out = renderTarget()->pixelSize();
+        if (!m_pipe && !m_bands.empty())
+            makePipeline();
+        // Вид: страница в точках окна; сдвиг — на целую точку экрана, чтобы на 100% картинка была точка в точку
+        const double k = m_dpr;
+        const double ox = std::round(m_view.offset.x() * k) / k, oy = std::round(m_view.offset.y() * k) / k;
+        const double scale = m_view.zoom / k;
+        const int filter = m_view.zoom < 1.0 ? 0 : m_view.zoom < 2.0 ? 1 : 2;
+        QMatrix4x4 mvp = m_rhi->clipSpaceCorrMatrix();
+        mvp.ortho(0, float(m_itemSize.width()), float(m_itemSize.height()), 0, -1, 1);
+        for (Band &b : m_bands) {
+            if (!b.texture)
+                continue;
+            ViewUbo ubo;
+            memcpy(ubo.mvp, mvp.constData(), sizeof ubo.mvp);
+            ubo.rect[0] = float(ox);
+            ubo.rect[1] = float(oy + b.y0 * scale);
+            ubo.rect[2] = float(m_page.width() * scale);
+            ubo.rect[3] = float(b.h * scale);
+            u->updateDynamicBuffer(b.ubo.get(), 0, sizeof ubo, &ubo);
+            if (b.boundTexture != b.texture || b.boundFilter != filter) {
+                b.srb->setBindings({
+                    QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, b.ubo.get()),
+                    QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, b.texture, m_samplers[filter].get()),
+                });
+                b.srb->create();
+                b.boundTexture = b.texture;
+                b.boundFilter = filter;
+            }
+        }
+        cb->beginPass(renderTarget(), QColor(0, 0, 0, 0), {1.0f, 0}, u);
+        if (m_pipe) {
+            cb->setGraphicsPipeline(m_pipe.get());
+            cb->setViewport(QRhiViewport(0, 0, float(out.width()), float(out.height())));
+            const QRhiCommandBuffer::VertexInput vb(m_vbuf.get(), 0);
+            cb->setVertexInput(0, 1, &vb);
+            for (Band &b : m_bands) {
+                if (!b.texture)
+                    continue;
+                cb->setShaderResources(b.srb.get());
+                cb->draw(4);
+            }
+        }
+        cb->endPass();
+        if (m_fresh && m_item) { // новая страница нарисована — следующий показанный кадр её содержит
+            m_fresh = false;
+            m_item->m_freshFrame = true;
+        }
+    }
+
+private:
+    struct Band {
+        int y0 = 0, h = 0;
+        std::unique_ptr<GpuCompositor> gpu;
+        QRhiTexture *texture = nullptr;
+        std::unique_ptr<QRhiBuffer> ubo;
+        std::unique_ptr<QRhiShaderResourceBindings> srb;
+        QRhiTexture *boundTexture = nullptr;
+        int boundFilter = -1;
+    };
+
+    void compose(QRhiCommandBuffer *cb) {
+        m_composed = m_stamp;
+        m_fresh = !m_page.isEmpty();
+        const int maxSize = m_rhi->resourceLimit(QRhi::TextureSizeMax);
+        int limit = maxSize;
+        const int forced = qEnvironmentVariableIntValue("TRANSBIK_BAND_HEIGHT"); // для проверки полос на обычных страницах
+        if (forced > 0)
+            limit = qMin(limit, forced);
+        if (m_page.isEmpty() || m_page.width() > maxSize) {
+            if (!m_page.isEmpty())
+                qWarning("Страница шире, чем умеет видеокарта (%d точек) — не показана", maxSize);
+            m_bands.clear();
+            return;
+        }
+        const int count = (m_page.height() + limit - 1) / limit;
+        if (int(m_bands.size()) != count) {
+            m_bands.clear();
+            m_bands.resize(size_t(count));
+        }
+        QSet<QPair<qint64, int>> used;
+        for (int i = 0; i < count; ++i) {
+            Band &b = m_bands[size_t(i)];
+            b.y0 = i * limit;
+            b.h = qMin(limit, m_page.height() - b.y0);
+            if (!b.gpu) {
+                b.gpu = std::make_unique<GpuCompositor>(m_rhi);
+                b.ubo.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ViewUbo)));
+                b.ubo->create();
+                b.srb.reset(m_rhi->newShaderResourceBindings());
+            }
+            if (count == 1) {
+                b.texture = b.gpu->compose(cb, m_layers, m_page);
+            } else {
+                std::vector<Layer> part;
+                for (const Layer &l : m_layers) {
+                    Layer c;
+                    cropInto(l, b.y0, b.h, m_page.width(), c, m_crops, used);
+                    part.push_back(std::move(c));
+                }
+                b.texture = b.gpu->compose(cb, part, QSize(m_page.width(), b.h));
+            }
+            if (!b.texture)
+                qWarning("Видеокарта не собрала страницу (полоса %d)", i);
+        }
+        for (auto it = m_crops.begin(); it != m_crops.end();)
+            it = used.contains(it.key()) ? std::next(it) : m_crops.erase(it);
+    }
+
+    void makePipeline() {
+        QFile vf(QStringLiteral(":/shaders/view.vert.qsb")), ff(QStringLiteral(":/shaders/view.frag.qsb"));
+        if (!vf.open(QIODevice::ReadOnly) || !ff.open(QIODevice::ReadOnly)) {
+            qWarning("Шейдеры показа страницы не загрузились");
+            return;
+        }
+        m_srbLayout.reset(m_rhi->newShaderResourceBindings());
+        m_srbLayout->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, nullptr),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr),
+        });
+        m_srbLayout->create();
+        m_pipe.reset(m_rhi->newGraphicsPipeline());
+        m_pipe->setTopology(QRhiGraphicsPipeline::TriangleStrip);
+        m_pipe->setShaderStages({{QRhiShaderStage::Vertex, QShader::fromSerialized(vf.readAll())},
+                                 {QRhiShaderStage::Fragment, QShader::fromSerialized(ff.readAll())}});
+        QRhiVertexInputLayout il;
+        il.setBindings({{2 * sizeof(float)}});
+        il.setAttributes({{0, 0, QRhiVertexInputAttribute::Float2, 0}});
+        m_pipe->setVertexInputLayout(il);
+        m_pipe->setShaderResourceBindings(m_srbLayout.get());
+        m_pipe->setRenderPassDescriptor(renderTarget()->renderPassDescriptor());
+        m_pipeRp = renderTarget()->renderPassDescriptor()->serializedFormat();
+        if (!m_pipe->create()) {
+            qWarning("Видеокарта не собрала шейдер показа страницы");
+            m_pipe.reset();
+        }
+    }
+
+    QRhi *m_rhi = nullptr;
+    PageView *m_item = nullptr;
+    std::vector<Layer> m_layers;
+    QSize m_page;
+    ViewMath::View m_view;
+    QSizeF m_itemSize;
+    double m_dpr = 1;
+    quint64 m_stamp = 0, m_composed = 0;
+    bool m_fresh = false;
+    std::vector<Band> m_bands;
+    QHash<QPair<qint64, int>, QImage> m_crops;
+    std::unique_ptr<QRhiBuffer> m_vbuf;
+    std::unique_ptr<QRhiSampler> m_samplers[3];
+    std::unique_ptr<QRhiShaderResourceBindings> m_srbLayout;
+    std::unique_ptr<QRhiGraphicsPipeline> m_pipe;
+    QVector<quint32> m_pipeRp;
+    QRhiResourceUpdateBatch *m_initial = nullptr;
+};
+
+QQuickRhiItemRenderer *PageView::createRenderer() { return new PageRenderer; }

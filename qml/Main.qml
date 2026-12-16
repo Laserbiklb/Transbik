@@ -247,6 +247,19 @@ Window {
         }
     }
 
+    // Проверка движка страницы на экране: пробные слои, 100% и сверка показанного с эталоном
+    Timer {
+        id: devLayers
+        interval: 700; repeat: true
+        property int n: 0
+        onTriggered: {
+            if (n === 0) { App.devDemoLayers(chapterScreen.view); chapterScreen.panelsHidden = App.devAction === "layers-check" }
+            if (n === 1 && App.devAction === "layers-check") chapterScreen.view.setZoomPercent(100)
+            if (n === 3 && App.devAction === "layers-check") App.devCheckShown(chapterScreen.view)
+            if (++n > 3) stop()
+        }
+    }
+
     Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
 
     Component.onCompleted: {
@@ -254,13 +267,14 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "winstates") devStates.start()
+        if (App.devAction === "layers" || App.devAction === "layers-check") devLayers.start()
         if (App.devAction === "parked") settingsWindow.park()
         if (App.devAction === "tab") chapterScreen.panelsHidden = true
         if (App.devAction === "full") { win.toggleFullScreen(); chapterScreen.panelsHidden = true }

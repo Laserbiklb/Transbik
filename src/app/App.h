@@ -53,6 +53,9 @@ public:
     Q_INVOKABLE void devLog(const QString &text);
     Q_INVOKABLE void devClickMax(QQuickWindow *window);
     Q_INVOKABLE bool devHasOwner(QQuickWindow *window) const;   // окно привязано к другому (Windows свернёт его в полоску, а не на панель задач)
+    // Положить на страницу пробные слои (наложения, маска, группа, обтравка) и сверить показанное на экране с эталоном
+    Q_INVOKABLE void devDemoLayers(QQuickItem *pageView);
+    Q_INVOKABLE void devCheckShown(QQuickItem *pageView);
 #endif
 
 signals:

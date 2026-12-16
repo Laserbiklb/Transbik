@@ -4,14 +4,15 @@
 #include <atomic>
 #include <QFutureWatcher>
 #include <QImage>
-#include <QQuickItem>
+#include "engine/Layer.h"
+#include <QQuickRhiItem>
 #include <QVariantAnimation>
 
 // Страница посередине — рисует видеокарта. Масштаб как в Photoshop: 100% — настоящий размер, точка в точку;
 // приблизить до 3200%; «Целиком» — вся страница в окне; отдалять можно и меньше. Колесо — шаг ×1,2 к месту
 // под мышью, Shift+колесо — прокрутка. Двойной щелчок — 250% к этому месту или обратно «Целиком».
 // Средняя кнопка цепляет страницу и тянет её за мышью. Переход масштаба плавный.
-class PageView : public QQuickItem {
+class PageView : public QQuickRhiItem {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(QString source READ source WRITE setSource NOTIFY sourceChanged)
@@ -36,6 +37,13 @@ public:
     Q_INVOKABLE void zoomOut();
     Q_INVOKABLE void setZoomPercent(double percent);
 
+    // Слои страницы поверх оригинала (снизу вверх). Сам оригинал — картинка из папки главы.
+    void setExtraLayers(std::vector<Layer> layers);
+    std::vector<Layer> layers() const;          // вся стопка: оригинал и слои поверх
+    ViewMath::View view() const { return m_view; }
+    quint64 docStamp() const { return m_docStamp; }
+    QQuickRhiItemRenderer *createRenderer() override;
+
 signals:
     void sourceChanged();
     void viewChanged();
@@ -43,7 +51,6 @@ signals:
     void panningChanged();
 
 protected:
-    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
     void geometryChange(const QRectF &g, const QRectF &old) override;
     void itemChange(ItemChange change, const ItemChangeData &data) override;
     void wheelEvent(QWheelEvent *e) override;
@@ -63,7 +70,8 @@ private:
 
     QString m_source;
     QImage m_image;
-    bool m_newTexture = false;
+    std::vector<Layer> m_extra;
+    quint64 m_docStamp = 0;   // растёт при каждой смене слоёв — видеокарта пересобирает страницу
     ViewMath::View m_view;
     bool m_fit = true;
     bool m_panning = false;
@@ -73,6 +81,7 @@ private:
     ViewMath::View m_animFrom, m_animTo;
     QFutureWatcher<Loaded> m_loader;
     QElapsedTimer m_readTimer;
+    friend class PageRenderer;
     std::atomic_bool m_freshFrame{false};   // новая страница отдана видеокарте — следующий кадр её покажет
     QMetaObject::Connection m_swapConn;
 };

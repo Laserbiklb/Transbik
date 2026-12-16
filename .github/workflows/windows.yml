@@ -46,6 +46,17 @@ jobs:
           findstr /c:"window-check-ok" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)
           findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul && (echo В журнале проверки окна есть предупреждения & exit /b 1)
           if exist "%RUNNER_TEMP%\tbhome\data\crashes\*.dmp" (echo Программа вылетела во время проверки окна & exit /b 1)
+          rem ---- Движок страницы на настоящей видеокарте Windows: показанное на экране сверяется с эталоном ----
+          python -m pip install --quiet pillow || exit /b 1
+          python tools\make_test_data.py "%RUNNER_TEMP%\tbdata" || exit /b 1
+          start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action layers-check --dev-shot "%RUNNER_TEMP%\layers.png" --dev-ms 7000
+          type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+          findstr /c:"shown-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" >nul || (echo Показ слоёв не совпал с эталоном & exit /b 1)
+          findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" >nul && (echo В журнале проверки слоёв есть предупреждения & exit /b 1)
+          set TRANSBIK_BAND_HEIGHT=400
+          start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action layers-check --dev-shot "%RUNNER_TEMP%\bands.png" --dev-ms 7000
+          set TRANSBIK_BAND_HEIGHT=
+          findstr /c:"shown-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" | find /c "shown-ok" | findstr /x "2" >nul || (echo Показ полосами не совпал с эталоном & type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" & exit /b 1)
           rem ---- Теперь сама программа: без ключей для проверок ----
           cmake -S . -B build -DTRANSBIK_DEV=OFF || exit /b 1
           cmake --build build || exit /b 1

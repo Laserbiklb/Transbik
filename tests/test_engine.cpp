@@ -8,6 +8,7 @@
 #include "engine/Typeset.h"
 #include "engine/Effects.h"
 #include "engine/Adjust.h"
+#include "engine/Filters.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -3878,6 +3879,285 @@ private slots:
                     QCOMPARE(int(p.image.constScanLine(o.y() + 2399 + 5)[(o.x() + 800) * 4 + 3]), 255);
                 }
         }
+    }
+
+    // ---- Фильтры: размытие по Гауссу, шум, резкость, применение к выделенному ----
+    void filters() {
+        auto alphaOf = [](const QImage &i, int x, int y) { return int(i.constScanLine(y)[x * 4 + 3]); };
+        // --- размытие ---
+        // ровная непрозрачная картинка с повтором краёв не меняется вовсе
+        const QImage flat = solid(40, 30, QColor(90, 160, 30));
+        for (double r : {0.3, 1.0, 2.4, 2.6, 7.5, 40.0}) {
+            const Filters::Result b = Filters::gaussianBlur(flat, r, Filters::Edge::Repeat);
+            QCOMPARE(b.image, flat);
+            QCOMPARE(b.offset, QPoint(0, 0));
+        }
+        // одна белая точка расплывается колоколом нужной ширины; краски столько же, сколько было
+        for (double r : {0.5, 1.0, 2.0, 3.0, 6.0}) { // шире — хвосты колокола тоньше одного уровня из 255, мерить нечем
+            QImage dot(201, 201, QImage::Format_RGBA8888);
+            dot.fill(Qt::transparent);
+            {
+                // точка «пожирнее» (9×9), чтобы после размытия хватало точности 8 бит
+                QPainter p(&dot);
+                p.fillRect(96, 96, 9, 9, Qt::white);
+            }
+            for (bool exact : {true, false}) {
+                const Filters::Result b = exact ? Filters::gaussianBlurExact(dot, r) : Filters::gaussianBlur(dot, r);
+                double sum = 0, m2 = 0;
+                const double cx = 100 - b.offset.x(), cy = 100 - b.offset.y();
+                for (int y = 0; y < b.image.height(); ++y)
+                    for (int x = 0; x < b.image.width(); ++x) {
+                        const double a = alphaOf(b.image, x, y) / 255.0;
+                        sum += a;
+                        m2 += a * ((x - cx) * (x - cx) + (y - cy) * (y - cy));
+                    }
+                // разброс по обеим осям: размытие (2·r²) плюс собственный разброс квадрата 9×9 (2·(81−1)/12)
+                const double want = 2 * r * r + 2 * 80.0 / 12.0;
+                QVERIFY2(std::abs(sum - 81.0) < 81.0 * 0.02, qPrintable(QString("радиус %1: краски %2 вместо 81").arg(r).arg(sum)));
+                QVERIFY2(std::abs(m2 / sum - want) < want * 0.04 + 0.05, qPrintable(QString("радиус %1 (%2): разброс %3, нужен %4").arg(r).arg(exact ? "точно" : "быстро").arg(m2 / sum).arg(want)));
+                QVERIFY(b.offset.x() < 0 && b.image.width() == 201 - 2 * b.offset.x()); // картинка выросла наружу
+            }
+        }
+        // быстрый способ против честного счёта — на пёстрой картинке с прозрачностью
+        {
+            QImage pic(160, 120, QImage::Format_RGBA8888);
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 160; ++x)
+                    pic.setPixelColor(x, y, QColor((x * 37 + y * 11) % 256, (x * 5 + y * 53) % 256, ((x / 8 + y / 8) % 2) * 255, (x > 40 && x < 120 && y > 30 && y < 90) ? 255 : (x * 3) % 256));
+            QStringList report;
+            int worstAll = 0, worstSoft = 0;
+            QImage opaque = pic;
+            for (int y = 0; y < 120; ++y)
+                for (int x = 0; x < 160; ++x)
+                    opaque.scanLine(y)[x * 4 + 3] = 255;
+            for (double r : {30.0, 34.0, 60.0, 140.0})
+                for (Filters::Edge edge : {Filters::Edge::Transparent, Filters::Edge::Repeat}) {
+                    // с повтором края — непрозрачная картинка (сравнение точка в точку); с прозрачным краем — с прозрачностью
+                    const QImage &in = edge == Filters::Edge::Repeat ? opaque : pic;
+                    const QImage fast = Filters::gaussianBlur(in, r, edge).image, exact = Filters::gaussianBlurExact(in, r, edge).image;
+                    QCOMPARE(fast.size(), exact.size());
+                    int worst = 0;
+                    for (int y = 0; y < fast.height(); ++y)
+                        for (int x = 0; x < fast.width(); ++x) {
+                            // у почти прозрачных точек цвет в 8 битах неточен сам по себе — сравниваем цвет, умноженный на прозрачность
+                            const uchar *a = fast.constScanLine(y) + x * 4, *b = exact.constScanLine(y) + x * 4;
+                            worst = std::max(worst, std::abs(int(a[3]) - int(b[3])));
+                            for (int c = 0; c < 3; ++c)
+                                worst = std::max(worst, int(std::lround(std::abs(a[c] * a[3] - b[c] * b[3]) / 255.0)));
+                        }
+                    report << QString("%1%2: %3").arg(r).arg(edge == Filters::Edge::Repeat ? " с повтором края" : "").arg(worst);
+                    // с прозрачностью цвет в 8 битах хранится неточно сам по себе, поэтому там допуск на единицу шире
+                    (edge == Filters::Edge::Repeat ? worstAll : worstSoft) = std::max(edge == Filters::Edge::Repeat ? worstAll : worstSoft, worst);
+                }
+            qInfo().noquote() << "быстрое размытие против честного, отличие из 255 — " + report.join("; ");
+            QVERIFY2(worstAll <= 1, qPrintable(QString::number(worstAll)));
+            QVERIFY2(worstSoft <= 2, qPrintable(QString::number(worstSoft)));
+        }
+        // красное рядом с прозрачным остаётся красным (без тёмной каймы)
+        {
+            QImage half(60, 20, QImage::Format_RGBA8888);
+            half.fill(Qt::transparent);
+            {
+                QPainter p(&half);
+                p.fillRect(0, 0, 30, 20, QColor(255, 0, 0));
+            }
+            const Filters::Result b = Filters::gaussianBlur(half, 4.0);
+            const QColor edge = b.image.pixelColor(30 - b.offset.x() + 3, 10 - b.offset.y());
+            QVERIFY(edge.alpha() > 20 && edge.alpha() < 235);
+            QVERIFY2(edge.red() >= 253 && edge.green() <= 2, qPrintable(QString("%1 %2 %3").arg(edge.red()).arg(edge.green()).arg(edge.blue())));
+        }
+        // --- шум ---
+        {
+            const QImage gray = solid(200, 200, QColor(128, 128, 128));
+            Filters::Noise n;
+            n.amount = 10;
+            QCOMPARE(Filters::addNoise(gray, n), Filters::addNoise(gray, n)); // тот же номер — тот же рисунок
+            Filters::Noise other = n;
+            other.seed = 2;
+            QVERIFY(Filters::addNoise(gray, n) != Filters::addNoise(gray, other));
+            auto stats = [](const QImage &img, int channel, double &mean, double &dev) {
+                double s = 0, s2 = 0;
+                const double count = double(img.width()) * img.height();
+                for (int y = 0; y < img.height(); ++y)
+                    for (int x = 0; x < img.width(); ++x) {
+                        const double v = img.constScanLine(y)[x * 4 + channel];
+                        s += v;
+                        s2 += v * v;
+                    }
+                mean = s / count;
+                dev = std::sqrt(s2 / count - mean * mean);
+            };
+            for (bool gauss : {false, true}) {
+                n.gaussian = gauss;
+                const QImage out = Filters::addNoise(gray, n);
+                for (int c = 0; c < 3; ++c) {
+                    double mean, dev;
+                    stats(out, c, mean, dev);
+                    QVERIFY2(std::abs(mean - 128) < 0.4, qPrintable(QString::number(mean)));           // в среднем картинка не светлеет и не темнеет
+                    QVERIFY2(std::abs(dev - 25.5 / std::sqrt(3.0)) < 0.6, qPrintable(QString::number(dev))); // разброс — по «количеству»
+                }
+                QVERIFY(out.pixelColor(5, 5).red() != out.pixelColor(5, 5).green() || out.pixelColor(9, 7).red() != out.pixelColor(9, 7).blue()); // каналы шумят по-своему
+                if (!gauss) { // равномерный шум не уходит дальше «количества»
+                    int lo = 255, hi = 0;
+                    for (int y = 0; y < 200; ++y)
+                        for (int x = 0; x < 200; ++x) {
+                            lo = std::min(lo, out.pixelColor(x, y).red());
+                            hi = std::max(hi, out.pixelColor(x, y).red());
+                        }
+                    QVERIFY(lo >= 102 && hi <= 154 && lo <= 104 && hi >= 152);
+                }
+            }
+            n.monochrome = true;
+            const QImage mono = Filters::addNoise(gray, n);
+            for (int y = 0; y < 200; y += 7)
+                for (int x = 0; x < 200; x += 5)
+                    QVERIFY(mono.pixelColor(x, y).red() == mono.pixelColor(x, y).green() && mono.pixelColor(x, y).green() == mono.pixelColor(x, y).blue());
+            // прозрачность не меняется, совсем прозрачное не трогается
+            QImage part(20, 20, QImage::Format_RGBA8888);
+            part.fill(QColor(50, 60, 70, 0));
+            part.setPixelColor(3, 3, QColor(100, 100, 100, 77));
+            const QImage np = Filters::addNoise(part, n);
+            QCOMPARE(np.pixelColor(3, 3).alpha(), 77);
+            QCOMPARE(np.pixel(10, 10), part.pixel(10, 10));
+            n.amount = 0;
+            QCOMPARE(Filters::addNoise(gray, n), gray);
+        }
+        // --- резкость ---
+        {
+            QCOMPARE(Filters::smartSharpen(flat, {}), flat); // ровное остаётся ровным
+            QImage step(60, 20, QImage::Format_RGBA8888);
+            step.fill(QColor(100, 100, 100));
+            {
+                QPainter p(&step);
+                p.fillRect(30, 0, 30, 20, QColor(160, 160, 160));
+            }
+            Filters::Sharpen sh;
+            sh.amount = 100;
+            sh.radius = 2;
+            sh.reduceNoise = 0;
+            const QImage out = Filters::smartSharpen(step, sh);
+            QCOMPARE(out.size(), step.size());
+            QVERIFY(out.pixelColor(29, 10).red() < 100 - 10 && out.pixelColor(30, 10).red() > 160 + 10); // у края тёмное темнее, светлое светлее
+            QCOMPARE(out.pixelColor(5, 10).red(), 100);  // вдали от края — без изменений
+            QCOMPARE(out.pixelColor(55, 10).red(), 160);
+            QCOMPARE(out.pixelColor(0, 10).red(), 100);  // у края картинки каймы нет
+            sh.amount = 300;
+            QVERIFY(Filters::smartSharpen(step, sh).pixelColor(30, 10).red() > out.pixelColor(30, 10).red()); // сильнее эффект — сильнее край
+            sh.amount = 0;
+            QCOMPARE(Filters::smartSharpen(step, sh), step);
+            // «уменьшить шум»: мелкая рябь не усиливается, настоящий край — усиливается
+            QImage ripple = step;
+            for (int y = 0; y < 20; ++y)
+                for (int x = 0; x < 25; ++x)
+                    ripple.setPixelColor(x, y, QColor(100 + ((x + y) % 2) * 2, 100 + ((x + y) % 2) * 2, 100 + ((x + y) % 2) * 2));
+            sh.amount = 200;
+            sh.reduceNoise = 0;
+            const QImage loud = Filters::smartSharpen(ripple, sh);
+            sh.reduceNoise = 100;
+            const QImage calm = Filters::smartSharpen(ripple, sh);
+            QVERIFY(std::abs(loud.pixelColor(10, 10).red() - loud.pixelColor(11, 10).red()) > 3);
+            QVERIFY(std::abs(calm.pixelColor(10, 10).red() - calm.pixelColor(11, 10).red()) <= 2);
+            QVERIFY(calm.pixelColor(30, 10).red() > 160 + 10);
+        }
+        // --- только выделенное ---
+        {
+            const QImage a = solid(20, 10, QColor(10, 20, 30)), b = solid(20, 10, QColor(210, 220, 230));
+            QImage sel(6, 4, QImage::Format_Grayscale8);
+            sel.fill(255);
+            sel.scanLine(0)[0] = 128;
+            const QImage out = Filters::inSelection(a, b, sel, QPoint(5, 3));
+            QCOMPARE(out.pixelColor(4, 3), QColor(10, 20, 30));
+            QCOMPARE(out.pixelColor(6, 4), QColor(210, 220, 230));
+            QCOMPARE(out.pixelColor(11, 4), QColor(10, 20, 30));
+            NEAR(out.pixelColor(5, 3), 110, 120, 130, 255);
+        }
+        // --- скорость: страница 1200×1800 ---
+        {
+            QImage big(1200, 1800, QImage::Format_RGBA8888);
+            for (int y = 0; y < 1800; ++y) {
+                uchar *row = big.scanLine(y);
+                for (int x = 0; x < 1200; ++x) {
+                    row[x * 4] = uchar(x * 7 + y);
+                    row[x * 4 + 1] = uchar(y * 5);
+                    row[x * 4 + 2] = uchar(x + y * 3);
+                    row[x * 4 + 3] = 255;
+                }
+            }
+            QElapsedTimer timer;
+            QStringList times;
+            for (double r : {1.0, 5.0, 29.0, 50.0}) {
+                timer.start();
+                Filters::gaussianBlur(big, r, Filters::Edge::Repeat);
+                times << QString("размытие %1 — %2 мс").arg(r).arg(timer.elapsed());
+            }
+            timer.start();
+            Filters::addNoise(big, {});
+            times << QString("шум — %1 мс").arg(timer.elapsed());
+            timer.start();
+            Filters::smartSharpen(big, {});
+            times << QString("резкость — %1 мс").arg(timer.elapsed());
+            qInfo().noquote() << "фильтры на странице 1200×1800: " + times.join(", ");
+        }
+    }
+
+    // Картинка «фильтры» для показа (только у разработчика)
+    void filtersDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO");
+        if (outDir.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QSize page(300, 170);
+        QImage pic(page, QImage::Format_RGBA8888);
+        {
+            QPainter p(&pic);
+            QLinearGradient sky(0, 0, 0, 170);
+            sky.setColorAt(0, QColor(70, 130, 220));
+            sky.setColorAt(0.6, QColor(250, 200, 150));
+            sky.setColorAt(1, QColor(60, 110, 60));
+            p.fillRect(pic.rect(), sky);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 235, 120));
+            p.drawEllipse(QPointF(230, 45), 24, 24);
+            const QColor houses[] = {QColor(200, 60, 50), QColor(240, 240, 235), QColor(60, 60, 70), QColor(230, 150, 40), QColor(120, 70, 160)};
+            for (int i = 0; i < 5; ++i) {
+                p.setBrush(houses[i]);
+                p.drawRect(15 + i * 55, 90 - (i % 3) * 14, 44, 60 + (i % 3) * 14);
+                p.setBrush(QColor(255, 250, 200));
+                for (int k = 0; k < 3; ++k)
+                    p.drawRect(21 + i * 55 + k * 12, 100, 7, 9);
+            }
+        }
+        int n = 0;
+        auto save = [&](const QImage &img) { img.save(QString("%1/fi_%2.png").arg(outDir).arg(n++)); };
+        save(pic);
+        save(Filters::gaussianBlur(pic, 3.0, Filters::Edge::Repeat).image);
+        Filters::Noise noise;
+        noise.amount = 12;
+        save(Filters::addNoise(pic, noise));
+        noise.gaussian = noise.monochrome = true;
+        save(Filters::addNoise(pic, noise));
+        const QImage soft = Filters::gaussianBlur(pic, 1.2, Filters::Edge::Repeat).image;
+        save(soft);
+        Filters::Sharpen sh;
+        sh.amount = 200;
+        sh.radius = 1.5;
+        save(Filters::smartSharpen(soft, sh));
+        QImage sel(150, 170, QImage::Format_Grayscale8);
+        sel.fill(255);
+        save(Filters::inSelection(pic, Filters::gaussianBlur(pic, 5.0, Filters::Edge::Repeat).image, sel, QPoint(150, 0)));
+        // слой с прозрачностью: размытое выходит наружу
+        QImage layer(120, 80, QImage::Format_RGBA8888);
+        layer.fill(Qt::transparent);
+        {
+            QPainter p(&layer);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setBrush(QColor(230, 40, 60));
+            p.setPen(Qt::NoPen);
+            p.drawEllipse(QRectF(10, 10, 100, 60));
+        }
+        const Filters::Result glow = Filters::gaussianBlur(layer, 8.0);
+        save(Compositor::flatten({raster("bg", pic), raster("l", glow.image, QPoint(90, 40) + glow.offset)}, page));
     }
 
     // ---- Корректирующие слои: сам расчёт на цветах с известным ответом ----

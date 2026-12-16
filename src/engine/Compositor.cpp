@@ -115,6 +115,26 @@ void renderList(const std::vector<Layer> &layers, Band &dst) {
         }
         const quint32 seed = seedOf(base);
 
+        // Корректирующий слой: перекрашивает то, что уже сложено под ним; прозрачность того, что ниже, не меняется.
+        // Непрозрачность и маска — доля перекраски, наложение — как у слоя с перекрашенной копией того, что ниже.
+        if (base.kind == Layer::Kind::Adjustment) {
+            const Adjust::Applier fix(base.adjust);
+            for (int y = dst.y0; y < dst.y0 + dst.rows; ++y) {
+                Px *d = dst.row(y);
+                for (int x = 0; x < dst.w; ++x) {
+                    if (d[x].a <= 0)
+                        continue;
+                    const float k = base.opacity * maskAt(base, x, y);
+                    if (k <= 0)
+                        continue;
+                    const Blend::Rgb c = fix.apply({d[x].r, d[x].g, d[x].b});
+                    overClipped(d[x], {c.r, c.g, c.b, k}, base.blend, x, y, seed);
+                }
+            }
+            skip(); // слои с обтравкой по корректирующему слою не рисуются: ему нечем их ограничить
+            continue;
+        }
+
         // Сквозная группа без обтравки: её слои ложатся прямо на то, что под группой;
         // непрозрачность и маска группы — доля, на которую результат заменяет прежнее
         if (base.kind == Layer::Kind::Group && base.passThrough && !hasClipped) {
@@ -151,9 +171,26 @@ void renderList(const std::vector<Layer> &layers, Band &dst) {
             const Layer &cl = layers[c];
             if (!cl.visible || cl.opacity <= 0)
                 continue;
+            const quint32 cs = seedOf(cl);
+            if (cl.kind == Layer::Kind::Adjustment) {
+                // корректирующий слой с обтравкой: перекрашивает только слой, по которому обтравлен
+                const Adjust::Applier fix(cl.adjust);
+                for (int y = dst.y0; y < dst.y0 + dst.rows; ++y) {
+                    Px *d = buf.row(y);
+                    for (int x = 0; x < dst.w; ++x) {
+                        if (d[x].a <= 0)
+                            continue;
+                        const float k = cl.opacity * maskAt(cl, x, y);
+                        if (k <= 0)
+                            continue;
+                        const Blend::Rgb c = fix.apply({d[x].r, d[x].g, d[x].b});
+                        overClipped(d[x], {c.r, c.g, c.b, k}, cl.blend, x, y, cs);
+                    }
+                }
+                continue;
+            }
             Band cb(dst.y0, dst.rows, dst.w);
             content(cl, cb);
-            const quint32 cs = seedOf(cl);
             for (int y = dst.y0; y < dst.y0 + dst.rows; ++y) {
                 Px *d = buf.row(y);
                 const Px *s = cb.row(y);

@@ -116,6 +116,7 @@ qt_add_library(tbengine STATIC
     src/engine/Psd.h src/engine/Psd.cpp
     src/engine/Font.h src/engine/Font.cpp
     src/engine/Typeset.h src/engine/Typeset.cpp
+    src/engine/Adjust.h src/engine/Adjust.cpp
     src/engine/Effects.h src/engine/Effects.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах

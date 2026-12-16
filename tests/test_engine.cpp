@@ -7,6 +7,7 @@
 #include "engine/Font.h"
 #include "engine/Typeset.h"
 #include "engine/Effects.h"
+#include "engine/Adjust.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -3604,6 +3605,348 @@ private slots:
                     QCOMPARE(int(p.image.constScanLine(o.y() + 2399 + 5)[(o.x() + 800) * 4 + 3]), 255);
                 }
         }
+    }
+
+    // ---- Корректирующие слои: сам расчёт на цветах с известным ответом ----
+    void adjustMath() {
+        using P = Adjust::Params;
+        auto run = [](const P &p, int r, int g, int b) {
+            const Blend::Rgb c = Adjust::Applier(p).apply({r / 255.0f, g / 255.0f, b / 255.0f});
+            return QColor(int(std::lround(c.r * 255)), int(std::lround(c.g * 255)), int(std::lround(c.b * 255)));
+        };
+        // без настроек ни одна коррекция (кроме инверсии и чёрно-белого) цвет не меняет
+        for (P::Type type : {P::Type::Levels, P::Type::Curves, P::Type::HueSaturation, P::Type::ColorBalance, P::Type::BrightnessContrast}) {
+            P p;
+            p.type = type;
+            for (const QColor &c : {QColor(0, 0, 0), QColor(255, 255, 255), QColor(13, 200, 77), QColor(250, 3, 128), QColor(128, 128, 128)})
+                QCOMPARE(run(p, c.red(), c.green(), c.blue()), c);
+        }
+        // инверсия
+        {
+            P p;
+            p.type = P::Type::Invert;
+            QCOMPARE(run(p, 0, 100, 255), QColor(255, 155, 0));
+        }
+        // уровни: чёрная точка 50, белая 200 — растяжка; гамма 2 — середина светлее; выходные 20…220
+        {
+            P p;
+            p.type = P::Type::Levels;
+            p.levels[0].inBlack = 50;
+            p.levels[0].inWhite = 200;
+            QCOMPARE(run(p, 50, 125, 200), QColor(0, 128, 255));
+            QCOMPARE(run(p, 20, 230, 80), QColor(0, 255, 51));
+            p.levels[0] = {};
+            p.levels[0].gamma = 2.0;
+            QCOMPARE(run(p, 64, 64, 64).red(), int(std::lround(255 * std::sqrt(64 / 255.0))));
+            p.levels[0] = {};
+            p.levels[0].outBlack = 20;
+            p.levels[0].outWhite = 220;
+            QCOMPARE(run(p, 0, 255, 128), QColor(20, 220, int(std::lround(20 + 200 * 128 / 255.0))));
+            // отдельный канал: только красный
+            p.levels[0] = {};
+            p.levels[1].inWhite = 128;
+            QCOMPARE(run(p, 64, 64, 64), QColor(128, 64, 64));
+            // канал и общий вместе: сначала канал, потом общий
+            p.levels[0].outWhite = 128;
+            QCOMPARE(run(p, 64, 64, 64), QColor(64, 32, 32));
+        }
+        // кривые: линия проходит через свои точки, гладкая и без изломов; до первой и после последней точки — ровно
+        {
+            const auto t = Adjust::curveTable({QPointF(0, 0), QPointF(64, 40), QPointF(128, 150), QPointF(255, 255)});
+            QVERIFY(std::abs(t[64] - 40) < 0.01 && std::abs(t[128] - 150) < 0.01 && t[0] == 0 && t[255] == 255);
+            for (int v = 1; v < 255; ++v)
+                QVERIFY2(std::abs((t[size_t(v) + 1] - t[size_t(v)]) - (t[size_t(v)] - t[size_t(v) - 1])) < 0.6, qPrintable(QString::number(v))); // наклон меняется плавно
+            const auto flat = Adjust::curveTable({QPointF(40, 10), QPointF(200, 240)});
+            QCOMPARE(flat[0], 10.0f);
+            QCOMPARE(flat[39], 10.0f);
+            QCOMPARE(flat[201], 240.0f);
+            QVERIFY(std::abs(flat[120] - 125) < 0.01); // две точки — прямая
+            QCOMPARE(Adjust::curveTable({})[77], 77.0f);
+            const auto over = Adjust::curveTable({QPointF(0, 0), QPointF(30, 250), QPointF(60, 250), QPointF(255, 255)});
+            for (float v : over)
+                QVERIFY(v >= 0 && v <= 255); // линия не выходит за 0…255
+            P p;
+            p.type = P::Type::Curves;
+            p.curves[0] = {QPointF(0, 255), QPointF(255, 0)};
+            QCOMPARE(run(p, 0, 100, 255), QColor(255, 155, 0)); // перевёрнутая прямая — инверсия
+            p.curves[0].clear();
+            p.curves[3] = {QPointF(0, 0), QPointF(128, 200), QPointF(255, 255)};
+            const QColor c = run(p, 128, 128, 128);
+            QCOMPARE(c, QColor(128, 128, 200)); // только синий канал
+        }
+        // тон / насыщенность
+        {
+            P p;
+            p.type = P::Type::HueSaturation;
+            p.hue = 120;
+            QCOMPARE(run(p, 255, 0, 0), QColor(0, 255, 0));    // красный → зелёный
+            QCOMPARE(run(p, 200, 50, 50), QColor(50, 200, 50)); // самый яркий и самый тёмный каналы сохраняются
+            QCOMPARE(run(p, 90, 90, 90), QColor(90, 90, 90));  // серое остаётся серым
+            p.hue = -120;
+            QCOMPARE(run(p, 255, 0, 0), QColor(0, 0, 255));
+            p.hue = 0;
+            p.saturation = -100;
+            QCOMPARE(run(p, 200, 50, 50), QColor(125, 125, 125)); // обесцвечено: середина между ярким и тёмным каналом
+            p.saturation = -50;
+            QCOMPARE(run(p, 200, 50, 50), QColor(163, 88, 88));
+            p.saturation = 100;
+            const QColor s = run(p, 150, 100, 100);
+            QVERIFY(s.red() > 150 && s.green() < 100 && s.green() == s.blue());
+            QCOMPARE(run(p, 255, 0, 0), QColor(255, 0, 0));     // насыщеннее некуда
+            p.saturation = 0;
+            p.lightness = 50;
+            QCOMPARE(run(p, 0, 100, 200), QColor(128, 178, 228));
+            p.lightness = -50;
+            QCOMPARE(run(p, 0, 100, 200), QColor(0, 50, 100));
+            p.lightness = 0;
+            p.colorize = true;
+            p.hue = 240;
+            p.saturation = 100;
+            const QColor tinted = run(p, 128, 128, 128);
+            QVERIFY(tinted.blue() == 255 && tinted.red() == tinted.green() && tinted.red() < 10); // синий тон на средней светлоте
+            QCOMPARE(run(p, 0, 0, 0), QColor(0, 0, 0));
+            QCOMPARE(run(p, 255, 255, 255), QColor(255, 255, 255));
+        }
+        // чёрно-белое
+        {
+            P p;
+            p.type = P::Type::BlackWhite;
+            QCOMPARE(run(p, 255, 0, 0), QColor(102, 102, 102));   // красные 40%
+            QCOMPARE(run(p, 255, 255, 0), QColor(153, 153, 153)); // жёлтые 60%
+            QCOMPARE(run(p, 0, 255, 0), QColor(102, 102, 102));
+            QCOMPARE(run(p, 0, 255, 255), QColor(153, 153, 153));
+            QCOMPARE(run(p, 0, 0, 255), QColor(51, 51, 51));      // синие 20%
+            QCOMPARE(run(p, 255, 0, 255), QColor(204, 204, 204)); // пурпурные 80%
+            QCOMPARE(run(p, 77, 77, 77), QColor(77, 77, 77));     // серое не меняется
+            p.bwReds = 100;
+            QCOMPARE(run(p, 255, 0, 0), QColor(255, 255, 255));
+            QCOMPARE(run(p, 200, 100, 100), QColor(200, 200, 200));
+        }
+        // цветовой баланс: сдвиг в красный в средних тонах — красного больше, серое перестаёт быть серым; чёрное и белое почти не трогает
+        {
+            P p;
+            p.type = P::Type::ColorBalance;
+            p.balance[1] = {60, 0, 0};
+            const QColor mid = run(p, 128, 128, 128);
+            QVERIFY(mid.red() > mid.green() + 20 && mid.green() == mid.blue());
+            QVERIFY(std::abs((std::max({mid.red(), mid.green(), mid.blue()}) + std::min({mid.red(), mid.green(), mid.blue()})) / 2 - 128) <= 1); // светлота сохранена
+            QCOMPARE(run(p, 0, 0, 0), QColor(0, 0, 0));
+            QCOMPARE(run(p, 255, 255, 255), QColor(255, 255, 255));
+            p.preserveLuminosity = false;
+            const QColor raw = run(p, 128, 128, 128);
+            QVERIFY(raw.red() > 128 && raw.green() == 128 && raw.blue() == 128);
+            p.balance[1] = {0, 0, -60}; // к жёлтому: синего меньше
+            QVERIFY(run(p, 128, 128, 128).blue() < 128);
+        }
+        // яркость / контраст: края на месте; яркость поднимает середину, контраст разводит светлое и тёмное
+        {
+            P p;
+            p.type = P::Type::BrightnessContrast;
+            p.brightness = 60;
+            QCOMPARE(run(p, 0, 0, 0), QColor(0, 0, 0));
+            QCOMPARE(run(p, 255, 255, 255), QColor(255, 255, 255));
+            QVERIFY(run(p, 128, 128, 128).red() > 140);
+            p.brightness = -60;
+            QVERIFY(run(p, 128, 128, 128).red() < 116);
+            p.brightness = 0;
+            p.contrast = 80;
+            QVERIFY(run(p, 64, 64, 64).red() < 50 && run(p, 192, 192, 192).red() > 205);
+            QVERIFY(std::abs(run(p, 128, 128, 128).red() - 128) <= 1);
+            p.contrast = -50;
+            QVERIFY(run(p, 64, 64, 64).red() > 70 && run(p, 192, 192, 192).red() < 185);
+        }
+    }
+
+    // ---- Корректирующий слой в сборке страницы: всё, что ниже; маска; непрозрачность; обтравка; группа; наложение ----
+    void adjustLayers() {
+        const QSize page(60, 40);
+        auto adj = [](const QString &id, Adjust::Params::Type type) {
+            Layer l;
+            l.kind = Layer::Kind::Adjustment;
+            l.id = id;
+            l.adjust.type = type;
+            return l;
+        };
+        const Layer bg = raster("bg", solid(60, 40, QColor(200, 100, 0)));
+        const Layer box = raster("box", solid(20, 20, QColor(0, 0, 255)), QPoint(10, 10));
+        const Layer top = raster("top", solid(10, 10, QColor(10, 20, 30)), QPoint(45, 5));
+        Layer inv = adj("inv", Adjust::Params::Type::Invert);
+        // всё, что ниже, перекрашено; то, что выше, — нет
+        QImage img = Compositor::flatten({bg, box, inv, top}, page);
+        NEAR(at(img, 2, 2), 55, 155, 255, 255);
+        NEAR(at(img, 15, 15), 255, 255, 0, 255);
+        NEAR(at(img, 50, 10), 10, 20, 30, 255);
+        // пустое место под слоем остаётся пустым
+        img = Compositor::flatten({box, inv}, page);
+        QCOMPARE(at(img, 2, 2).alpha(), 0);
+        NEAR(at(img, 15, 15), 255, 255, 0, 255);
+        // полупрозрачное остаётся таким же полупрозрачным
+        Layer half = raster("half", solid(60, 40, QColor(200, 100, 0, 128)));
+        img = Compositor::flatten({half, inv}, page);
+        NEAR(at(img, 5, 5), 55, 155, 255, 128);
+        // непрозрачность 50% — половина пути
+        inv.opacity = 0.5f;
+        img = Compositor::flatten({bg, inv}, page);
+        NEAR(at(img, 2, 2), 128, 128, 128, 255);
+        inv.opacity = 1.0f;
+        // маска: белое — коррекция есть, чёрное — нет, вне маски — по её настройке
+        inv.mask = QImage(30, 40, QImage::Format_Grayscale8);
+        inv.mask.fill(255);
+        inv.maskOutside = 0;
+        img = Compositor::flatten({bg, inv}, page);
+        NEAR(at(img, 5, 5), 55, 155, 255, 255);
+        NEAR(at(img, 40, 5), 200, 100, 0, 255);
+        inv.mask = QImage();
+        // обтравка: перекрашен только слой под ним
+        inv.clip = true;
+        img = Compositor::flatten({bg, box, inv}, page);
+        NEAR(at(img, 2, 2), 200, 100, 0, 255);
+        NEAR(at(img, 15, 15), 255, 255, 0, 255);
+        inv.clip = false;
+        // внутри обычной группы — только слои группы; внутри сквозной — и то, что под группой
+        Layer g;
+        g.kind = Layer::Kind::Group;
+        g.id = "g";
+        g.children = {box, inv};
+        g.passThrough = false;
+        img = Compositor::flatten({bg, g}, page);
+        NEAR(at(img, 2, 2), 200, 100, 0, 255);
+        NEAR(at(img, 15, 15), 255, 255, 0, 255);
+        g.passThrough = true;
+        img = Compositor::flatten({bg, g}, page);
+        NEAR(at(img, 2, 2), 55, 155, 255, 255);
+        NEAR(at(img, 15, 15), 255, 255, 0, 255);
+        // наложение: как у слоя с перекрашенной копией нижнего. Инверсия с «Умножением»: цвет × (1 − цвет)
+        inv.blend = Mode::Multiply;
+        img = Compositor::flatten({bg, inv}, page);
+        NEAR(at(img, 2, 2), int(std::lround(200 * 55 / 255.0)), int(std::lround(100 * 155 / 255.0)), 0, 255);
+        inv.blend = Mode::Normal;
+        // спрятанный корректирующий слой ничего не делает
+        inv.visible = false;
+        QCOMPARE(Compositor::flatten({bg, inv}, page), Compositor::flatten({bg}, page));
+        inv.visible = true;
+        // два слоя подряд: инверсия дважды — как было
+        Layer inv2 = inv;
+        inv2.id = "inv2";
+        QCOMPARE(Compositor::flatten({bg, box, inv, inv2}, page), Compositor::flatten({bg, box}, page));
+        // уровни на всю страницу — то же, что посчитать каждую точку отдельно
+        Layer lv = adj("lv", Adjust::Params::Type::Levels);
+        lv.adjust.levels[0].inBlack = 40;
+        lv.adjust.levels[0].inWhite = 210;
+        lv.adjust.levels[0].gamma = 1.4;
+        img = Compositor::flatten({bg, box, lv}, page);
+        const Adjust::Applier ap(lv.adjust);
+        const Blend::Rgb want = ap.apply({200 / 255.0f, 100 / 255.0f, 0});
+        NEAR(at(img, 2, 2), int(std::lround(want.r * 255)), int(std::lround(want.g * 255)), int(std::lround(want.b * 255)), 255);
+        // скорость: страница 1200×1800, один корректирующий слой
+        const QSize big(1200, 1800);
+        QImage noise(big, QImage::Format_RGBA8888);
+        for (int y = 0; y < big.height(); ++y) {
+            uchar *row = noise.scanLine(y);
+            for (int x = 0; x < big.width(); ++x) {
+                row[x * 4] = uchar(x * 7 + y);
+                row[x * 4 + 1] = uchar(y * 5);
+                row[x * 4 + 2] = uchar(x + y * 3);
+                row[x * 4 + 3] = 255;
+            }
+        }
+        const Layer bigBg = raster("big", noise);
+        QElapsedTimer timer;
+        timer.start();
+        Compositor::flatten({bigBg}, big);
+        const qint64 plain = timer.elapsed();
+        QStringList times;
+        for (auto type : {Adjust::Params::Type::Levels, Adjust::Params::Type::HueSaturation, Adjust::Params::Type::ColorBalance, Adjust::Params::Type::BlackWhite}) {
+            Layer a = adj("a", type);
+            a.adjust.hue = 40;
+            a.adjust.saturation = 20;
+            a.adjust.balance[1] = {30, -10, 5};
+            timer.start();
+            Compositor::flatten({bigBg, a}, big);
+            times << QString::number(timer.elapsed() - plain);
+        }
+        qInfo().noquote() << QString("страница 1200×1800 без коррекции: %1 мс; корректирующий слой добавляет (уровни, тон/насыщенность, баланс, чёрно-белое): %2 мс").arg(plain).arg(times.join(", "));
+    }
+
+    // Картинка «корректирующие слои» для показа (только у разработчика)
+    void adjustDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO");
+        if (outDir.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QSize page(300, 170);
+        QImage pic(page, QImage::Format_RGBA8888);
+        {
+            QPainter p(&pic);
+            QLinearGradient sky(0, 0, 0, 170);
+            sky.setColorAt(0, QColor(70, 130, 220));
+            sky.setColorAt(0.6, QColor(250, 200, 150));
+            sky.setColorAt(1, QColor(60, 110, 60));
+            p.fillRect(pic.rect(), sky);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(255, 235, 120));
+            p.drawEllipse(QPointF(230, 45), 24, 24);
+            const QColor houses[] = {QColor(200, 60, 50), QColor(240, 240, 235), QColor(60, 60, 70), QColor(230, 150, 40), QColor(120, 70, 160)};
+            for (int i = 0; i < 5; ++i) {
+                p.setBrush(houses[i]);
+                p.drawRect(15 + i * 55, 90 - (i % 3) * 14, 44, 60 + (i % 3) * 14);
+            }
+            QLinearGradient gray(0, 0, 300, 0);
+            gray.setColorAt(0, Qt::black);
+            gray.setColorAt(1, Qt::white);
+            p.fillRect(0, 156, 300, 14, gray);
+        }
+        const Layer bg = raster("bg", pic);
+        using P = Adjust::Params;
+        auto save = [&](int n, const P &params, bool halfMask = false) {
+            Layer a;
+            a.kind = Layer::Kind::Adjustment;
+            a.id = "a";
+            a.adjust = params;
+            if (halfMask) {
+                a.mask = QImage(150, 170, QImage::Format_Grayscale8);
+                a.mask.fill(255);
+                a.maskPos = QPoint(150, 0);
+                a.maskOutside = 0;
+            }
+            Compositor::flatten({bg, a}, page).save(QString("%1/ad_%2.png").arg(outDir).arg(n));
+        };
+        pic.save(outDir + "/ad_0.png");
+        P p;
+        p.type = P::Type::Levels;
+        p.levels[0].inBlack = 30;
+        p.levels[0].inWhite = 200;
+        p.levels[0].gamma = 1.2;
+        save(1, p);
+        p = P();
+        p.type = P::Type::Curves;
+        p.curves[0] = {QPointF(0, 0), QPointF(70, 40), QPointF(180, 215), QPointF(255, 255)};
+        save(2, p);
+        p = P();
+        p.type = P::Type::HueSaturation;
+        p.hue = 60;
+        p.saturation = 30;
+        save(3, p);
+        p = P();
+        p.type = P::Type::ColorBalance;
+        p.balance[0] = {-30, 0, 40};
+        p.balance[2] = {40, 0, -30};
+        save(4, p);
+        p = P();
+        p.type = P::Type::BlackWhite;
+        save(5, p);
+        p = P();
+        p.type = P::Type::Invert;
+        save(6, p);
+        p = P();
+        p.type = P::Type::BrightnessContrast;
+        p.brightness = 40;
+        p.contrast = 50;
+        save(7, p);
+        p = P();
+        p.type = P::Type::BlackWhite;
+        save(8, p, true);
     }
 
     // ---- Острые углы обводки ----

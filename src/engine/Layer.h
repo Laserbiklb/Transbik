@@ -1,4 +1,5 @@
 #pragma once
+#include "Adjust.h"
 #include "Blend.h"
 #include "EffectStyle.h"
 #include <QImage>
@@ -9,7 +10,7 @@
 // Слой страницы. Страница — стопка слоёв снизу вверх (как в Photoshop): «Оригинал», «Чистка», картинки,
 // слои кистей, фразы, группы. Здесь — только то, что нужно, чтобы сложить слои в готовую картинку.
 struct Layer {
-    enum class Kind { Raster, Group };
+    enum class Kind { Raster, Group, Adjustment };
 
     Kind kind = Kind::Raster;
     QString id;
@@ -37,6 +38,10 @@ struct Layer {
     // (так по умолчанию в Photoshop); иначе группа сначала складывается сама, как одна картинка.
     std::vector<Layer> children;
     bool passThrough = true;
+
+    // Корректирующий слой (kind == Adjustment): меняет цвет всего, что ниже него в его группе; с обтравкой — одного слоя
+    // под собой. Своей картинки у него нет; маска, непрозрачность и наложение действуют как у обычного слоя.
+    Adjust::Params adjust;
 
     // Эффекты слоя (обводка, тень и остальное) и «Заливка». Считаются от формы слоя с учётом маски.
     Effects::Style effects;

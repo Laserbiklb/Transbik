@@ -56,6 +56,8 @@ public:
     // Положить на страницу пробные слои (наложения, маска, группа, обтравка) и сверить показанное на экране с эталоном
     Q_INVOKABLE void devDemoLayers(QQuickItem *pageView);
     Q_INVOKABLE void devCheckShown(QQuickItem *pageView);
+    // Отдалённая страница: показанное сверяется с качественным уменьшением эталона (среднее отличие и резкость)
+    Q_INVOKABLE void devCheckSharp(QQuickItem *pageView);
 #endif
 
 signals:

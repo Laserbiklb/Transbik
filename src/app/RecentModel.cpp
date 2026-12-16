@@ -227,6 +227,7 @@ QString RecentModel::openAt(int row) {
         return QStringLiteral("Папка не найдена");
     const RecentEntry e = m_store.entries()[row];
     if (e.id == m_openId) { // эта глава уже открыта — просто вернуться к ней
+        App::instance()->takeOpenMs(); // страница уже на экране — замер открытия здесь не идёт
         emit chapterOpened(e.id, e.path);
         return {};
     }

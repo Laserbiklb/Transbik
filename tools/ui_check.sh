@@ -15,6 +15,13 @@ echo "$out" | grep -q "shown-ok" || { echo "СБОЙ: показ слоёв не
 out=$(TRANSBIK_BAND_HEIGHT=400 "$D/shot.sh" "$T/shot_bands.png" layers-check "$T/home" 4500)
 echo "$out" | grep -q "shown-ok" || { echo "СБОЙ: показ полосами не совпал с эталоном"; echo "$out" | tail -3; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# Отдалённая страница: резкая и совпадает с качественным уменьшением эталона — одной картинкой и полосами
+for band in 0 400; do
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  out=$(TRANSBIK_BAND_HEIGHT=$band "$D/shot.sh" "$T/shot_sharp$band.png" sharp-check "$T/home" 5200)
+  [ "$(echo "$out" | grep -c "sharp-ok")" = 2 ] || { echo "СБОЙ: отдалённая страница (полоса $band)"; echo "$out" | tail -3; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+done
 # Окна запоминают размер и место: окно настроек после 1440×900 открывается таким же
 "$D/shot.sh" "$T/shot_keep.png" settings-keep "$T/home" 1500 >/dev/null
 python3 - "$T" <<'PY' || fail=1

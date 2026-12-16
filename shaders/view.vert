@@ -5,6 +5,7 @@ layout(location = 0) out vec2 v_uv;
 layout(std140, binding = 0) uniform buf {
     mat4 mvp;
     vec4 rect;   // x, y, ширина, высота в точках окна
+    float bias;
 } ub;
 void main() {
     v_uv = position;

@@ -228,6 +228,47 @@ void App::devCheckShown(QQuickItem *pageView) {
         qInfo().noquote() << QStringLiteral("Показ совпал с эталоном: сверено точек %1, отличие не больше %2 [shown-ok]").arg(n).arg(maxDiff);
 }
 
+void App::devCheckSharp(QQuickItem *pageView) {
+    auto *view = qobject_cast<PageView *>(pageView);
+    if (!view || !view->window() || view->pageSize().isEmpty())
+        return;
+    const double dpr = view->window()->effectiveDevicePixelRatio();
+    const ViewMath::View v = view->view();
+    const QImage shown = view->window()->grabWindow().convertToFormat(QImage::Format_RGBA8888);
+    const QImage full = Compositor::flatten(view->layers(), view->pageSize());
+    const QSize size(int(std::lround(full.width() * v.zoom)), int(std::lround(full.height() * v.zoom)));
+    const QImage ref = full.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+    const QPointF origin = view->mapToScene(QPointF(0, 0)) * dpr;
+    const int ox = int(origin.x()) + int(std::round(v.offset.x() * dpr)), oy = int(origin.y()) + int(std::round(v.offset.y() * dpr));
+    // Резкость — средняя разница соседних точек; отличие — средняя разница с эталонным уменьшением
+    double diff = 0, sharpShown = 0, sharpRef = 0;
+    qint64 n = 0;
+    for (int y = 60; y < ref.height() - 60; ++y)
+        for (int x = 8; x < ref.width() - 9; ++x) {
+            const int sx = x + ox, sy = y + oy;
+            if (sx < 0 || sy < 0 || sx + 1 >= shown.width() || sy >= shown.height())
+                continue;
+            const uchar *a = shown.constScanLine(sy) + sx * 4, *b = ref.constScanLine(y) + x * 4;
+            for (int c = 0; c < 3; ++c) {
+                diff += qAbs(a[c] - b[c]);
+                sharpShown += qAbs(a[c] - a[c + 4]);
+                sharpRef += qAbs(b[c] - b[c + 4]);
+            }
+            ++n;
+        }
+    if (n < 10000 || sharpRef <= 0) {
+        qWarning("Сверка резкости: страница не попала в окно");
+        return;
+    }
+    const double mad = diff / (n * 3), ratio = sharpShown / sharpRef;
+    const QString text = QStringLiteral("масштаб %1%, сверено точек %2, среднее отличие %3 из 255, резкость %4% от эталонного уменьшения")
+                             .arg(qRound(v.zoom * 100)).arg(n).arg(mad, 0, 'f', 2).arg(qRound(ratio * 100));
+    if (mad > 3.0 || ratio < 0.95)
+        qWarning().noquote() << "Отдалённая страница не совпала с эталоном:" << text;
+    else
+        qInfo().noquote() << "Отдалённая страница совпала с эталоном:" << text << "[sharp-ok]";
+}
+
 void App::devClickMax(QQuickWindow *window) {
 #ifdef Q_OS_WIN
     if (!window || !window->handle())

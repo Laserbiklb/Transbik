@@ -260,6 +260,21 @@ Window {
         }
     }
 
+    // Проверка резкости отдалённой страницы: пробные слои, масштаб 40% и 23%, сверка с качественным уменьшением
+    Timer {
+        id: devSharp
+        interval: 800; repeat: true
+        property int n: 0
+        onTriggered: {
+            if (n === 0) { App.devDemoLayers(chapterScreen.view); chapterScreen.panelsHidden = true }
+            if (n === 1) chapterScreen.view.setZoomPercent(40)
+            if (n === 2) App.devCheckSharp(chapterScreen.view)
+            if (n === 3) chapterScreen.view.setZoomPercent(23)
+            if (n === 4) App.devCheckSharp(chapterScreen.view)
+            if (++n > 4) stop()
+        }
+    }
+
     Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
 
     Component.onCompleted: {
@@ -267,13 +282,14 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "sharp-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "winstates") devStates.start()
+        if (App.devAction === "sharp-check") devSharp.start()
         if (App.devAction === "layers" || App.devAction === "layers-check") devLayers.start()
         if (App.devAction === "parked") settingsWindow.park()
         if (App.devAction === "tab") chapterScreen.panelsHidden = true

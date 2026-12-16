@@ -112,12 +112,17 @@ qt_add_library(tbengine STATIC
 )
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)
+# На Windows шейдеры собираются заранее (в готовый код Direct3D): первое открытие главы не ждёт их сборки
+if(WIN32)
+    set(TB_SHADER_PRECOMPILE PRECOMPILE)
+endif()
 qt_add_shaders(tbengine "tbengine_shaders"
     PREFIX "/"
     GLSL "330,300es"
     HLSL 50
     MSL 12
-    FILES shaders/full.vert shaders/blend.frag shaders/view.vert shaders/view.frag
+    ${TB_SHADER_PRECOMPILE}
+    FILES shaders/full.vert shaders/blend.frag shaders/view.vert shaders/view.frag shaders/resample.frag
 )
 if(MSVC)
     target_compile_options(tbengine PRIVATE /utf-8)

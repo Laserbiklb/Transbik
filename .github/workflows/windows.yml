@@ -57,6 +57,12 @@ jobs:
           start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action layers-check --dev-shot "%RUNNER_TEMP%\bands.png" --dev-ms 7000
           set TRANSBIK_BAND_HEIGHT=
           findstr /c:"shown-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" | find /c "shown-ok" | findstr /x "2" >nul || (echo Показ полосами не совпал с эталоном & type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" & exit /b 1)
+          rem ---- Отдалённая страница: резкость и совпадение с качественным уменьшением ----
+          del "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+          start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbdata\home" --dev-action sharp-check --dev-shot "%RUNNER_TEMP%\sharp.png" --dev-ms 7000
+          type "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log"
+          findstr /c:"sharp-ok" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" | find /c "sharp-ok" | findstr /x "2" >nul || (echo Отдалённая страница не совпала с эталоном & exit /b 1)
+          findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbdata\home\data\logs\transbik.log" >nul && (echo В журнале проверки резкости есть предупреждения & exit /b 1)
           rem ---- Теперь сама программа: без ключей для проверок ----
           cmake -S . -B build -DTRANSBIK_DEV=OFF || exit /b 1
           cmake --build build || exit /b 1

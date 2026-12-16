@@ -9,6 +9,7 @@
 #include "core/Settings.h"
 #include <QFontDatabase>
 #include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
@@ -50,6 +51,13 @@ int main(int argc, char *argv[]) {
     Log::init();
     CrashDumps::install();
     qInfo().noquote() << QStringLiteral("Transbik 2 %1 запускается · папка %2").arg(QStringLiteral(TRANSBIK_VERSION), QDir::toNativeSeparators(Paths::programDir()));
+
+    // Запас готовых шейдеров видеокарты Qt по умолчанию кладёт в профиль пользователя Windows.
+    // У нас всё своё — в папке программы: data/cache.
+    const QByteArray gpuCache = QDir::toNativeSeparators(QDir(Paths::cacheDir()).filePath(QStringLiteral("gpu.bin"))).toUtf8();
+    qputenv("QSG_RHI_PIPELINE_CACHE_SAVE", gpuCache);
+    if (QFileInfo::exists(QString::fromUtf8(gpuCache)))
+        qputenv("QSG_RHI_PIPELINE_CACHE_LOAD", gpuCache);
 
     Settings settings(Paths::settingsFile());
     settings.load();

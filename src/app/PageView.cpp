@@ -11,6 +11,13 @@ PageView::PageView(QQuickItem *parent) : QQuickRhiItem(parent) {
     setAlphaBlending(true);
     setClip(true);
     setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton);
+    // Масштаб перестал меняться — через мгновение страница пересчитывается точно под размер на экране
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(140);
+    connect(&m_settle, &QTimer::timeout, this, [this] {
+        m_settledZoom = m_view.zoom;
+        update();
+    });
     m_anim.setDuration(120);
     m_anim.setEasingCurve(QEasingCurve::OutCubic);
     m_anim.setStartValue(0.0);
@@ -22,6 +29,7 @@ PageView::PageView(QQuickItem *parent) : QQuickRhiItem(parent) {
         const double z = m_animFrom.zoom * std::pow(m_animTo.zoom / m_animFrom.zoom, t);
         const double k = std::abs(m_animTo.zoom - m_animFrom.zoom) < 1e-9 ? t : (z - m_animFrom.zoom) / (m_animTo.zoom - m_animFrom.zoom);
         m_view = {z, m_animFrom.offset + (m_animTo.offset - m_animFrom.offset) * k};
+        zoomTouched();
         emit viewChanged();
         update();
     });
@@ -76,8 +84,19 @@ void PageView::setSource(const QString &s) {
     }));
 }
 
+void PageView::zoomTouched() {
+    if (m_view.zoom == m_settledZoom)
+        return; // масштаб тот же (страницу только двигают) — точная картинка остаётся
+    m_settledZoom = -1;
+    if (m_view.zoom < 1.0)
+        m_settle.start();
+    else
+        m_settle.stop();
+}
+
 void PageView::apply(ViewMath::View v) {
     m_view = v;
+    zoomTouched();
     emit viewChanged();
     update();
 }
@@ -234,6 +253,15 @@ namespace {
 struct ViewUbo {
     float mvp[16];
     float rect[4];
+    float bias;
+    float pad[3];
+};
+struct ResampleUbo { // блок buf в shaders/resample.frag
+    float levelSize[2];
+    float step[2];
+    float startRow;
+    qint32 level;
+    float pad[2];
 };
 
 // Кусок слоя, попадающий в полосу страницы [y0, y0 + h): картинка обрезается, место пересчитывается
@@ -283,6 +311,9 @@ public:
             m_rhi = rhi();
             m_bands.clear();
             m_pipe.reset();
+            m_resamplePipe.reset();
+            m_resampleLayout.reset();
+            m_triBuf.reset();
             m_srbLayout.reset();
             m_vbuf.reset();
             for (auto &s : m_samplers)
@@ -310,6 +341,7 @@ public:
     void synchronize(QQuickRhiItem *rhiItem) override {
         auto *item = static_cast<PageView *>(rhiItem);
         m_view = item->view();
+        m_settledZoom = item->settledZoom();
         m_itemSize = item->size();
         m_dpr = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
         if (item->docStamp() != m_stamp) {
@@ -325,6 +357,12 @@ public:
         m_initial = nullptr;
         if (m_composed != m_stamp)
             compose(cb);
+        // Точная картинка для масштаба мельче 100%: когда масштаб остановился
+        const bool exact = m_view.zoom < 1.0 && m_settledZoom == m_view.zoom && !m_bands.empty();
+        if (exact)
+            for (Band &b : m_bands)
+                if (b.texture && (b.exactZoom != m_view.zoom || b.exactStamp != m_composed))
+                    resample(cb, b, u);
         const QSize out = renderTarget()->pixelSize();
         if (!m_pipe && !m_bands.empty())
             makePipeline();
@@ -340,19 +378,29 @@ public:
                 continue;
             ViewUbo ubo;
             memcpy(ubo.mvp, mvp.constData(), sizeof ubo.mvp);
+            const bool useExact = exact && b.exact && b.exactZoom == m_view.zoom && b.exactStamp == m_composed;
+            QRhiTexture *tex = useExact ? b.exact.get() : b.texture;
+            const int f = useExact ? 2 : filter; // точная картинка кладётся точка в точку
             ubo.rect[0] = float(ox);
-            ubo.rect[1] = float(oy + b.y0 * scale);
-            ubo.rect[2] = float(m_page.width() * scale);
-            ubo.rect[3] = float(b.h * scale);
+            if (useExact) {
+                ubo.rect[1] = float(oy + b.exactRow / k);
+                ubo.rect[2] = float(b.exact->pixelSize().width() / k);
+                ubo.rect[3] = float(b.exact->pixelSize().height() / k);
+            } else {
+                ubo.rect[1] = float(oy + b.y0 * scale);
+                ubo.rect[2] = float(m_page.width() * scale);
+                ubo.rect[3] = float(b.h * scale);
+            }
+            ubo.bias = !useExact && filter == 0 ? -0.5f : 0.0f;
             u->updateDynamicBuffer(b.ubo.get(), 0, sizeof ubo, &ubo);
-            if (b.boundTexture != b.texture || b.boundFilter != filter) {
+            if (b.boundTexture != tex || b.boundFilter != f) {
                 b.srb->setBindings({
                     QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, b.ubo.get()),
-                    QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, b.texture, m_samplers[filter].get()),
+                    QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, tex, m_samplers[f].get()),
                 });
                 b.srb->create();
-                b.boundTexture = b.texture;
-                b.boundFilter = filter;
+                b.boundTexture = tex;
+                b.boundFilter = f;
             }
         }
         cb->beginPass(renderTarget(), QColor(0, 0, 0, 0), {1.0f, 0}, u);
@@ -384,7 +432,104 @@ private:
         std::unique_ptr<QRhiShaderResourceBindings> srb;
         QRhiTexture *boundTexture = nullptr;
         int boundFilter = -1;
+        // Точная картинка полосы для масштаба мельче 100%
+        std::unique_ptr<QRhiTexture> exact;
+        std::unique_ptr<QRhiTextureRenderTarget> exactRt;
+        std::unique_ptr<QRhiRenderPassDescriptor> exactRp;
+        std::unique_ptr<QRhiBuffer> exactUbo;
+        std::unique_ptr<QRhiShaderResourceBindings> exactSrb;
+        double exactZoom = -1;
+        quint64 exactStamp = 0;
+        int exactRow = 0;   // с какой строки экрана (от верха страницы) начинается полоса
     };
+
+    void resample(QRhiCommandBuffer *cb, Band &b, QRhiResourceUpdateBatch *&u) {
+        const double z = m_view.zoom;
+        const int row0 = int(std::lround(b.y0 * z)), row1 = int(std::lround((b.y0 + b.h) * z));
+        const QSize size(qMax(1, int(std::lround(m_page.width() * z))), qMax(1, row1 - row0));
+        const QSize full = b.texture->pixelSize();
+        // Копия, которая не мельче нужного размера: уменьшать приходится меньше чем вдвое
+        int level = qMax(0, int(std::floor(std::log2(1.0 / z))));
+        const int maxLevel = int(std::floor(std::log2(double(qMax(full.width(), full.height())))));
+        level = qMin(level, maxLevel);
+        QSize ls(qMax(1, full.width() >> level), qMax(1, full.height() >> level));
+        while (level > 0 && (ls.width() < size.width() || ls.height() < size.height())) {
+            --level;
+            ls = QSize(qMax(1, full.width() >> level), qMax(1, full.height() >> level));
+        }
+        if (!b.exact || b.exact->pixelSize() != size) {
+            b.exact.reset(m_rhi->newTexture(QRhiTexture::RGBA8, size, 1, QRhiTexture::RenderTarget));
+            if (!b.exact->create()) { b.exact.reset(); return; }
+            QRhiTextureRenderTargetDescription d{QRhiColorAttachment(b.exact.get())};
+            b.exactRt.reset(m_rhi->newTextureRenderTarget(d));
+            b.exactRp.reset(b.exactRt->newCompatibleRenderPassDescriptor());
+            b.exactRt->setRenderPassDescriptor(b.exactRp.get());
+            b.exactRt->create();
+            b.boundTexture = nullptr;
+        }
+        if (!b.exactUbo) {
+            b.exactUbo.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ResampleUbo)));
+            b.exactUbo->create();
+            b.exactSrb.reset(m_rhi->newShaderResourceBindings());
+        }
+        if (!m_resamplePipe) {
+            QFile vf(QStringLiteral(":/shaders/full.vert.qsb")), ff(QStringLiteral(":/shaders/resample.frag.qsb"));
+            if (!vf.open(QIODevice::ReadOnly) || !ff.open(QIODevice::ReadOnly)) {
+                qWarning("Шейдер точного уменьшения не загрузился");
+                return;
+            }
+            static const float tri[] = {-1, -1, 3, -1, -1, 3};
+            m_triBuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof tri));
+            m_triBuf->create();
+            u->uploadStaticBuffer(m_triBuf.get(), tri);
+            m_resampleLayout.reset(m_rhi->newShaderResourceBindings());
+            m_resampleLayout->setBindings({
+                QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::FragmentStage, nullptr),
+                QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, nullptr, nullptr),
+            });
+            m_resampleLayout->create();
+            m_resamplePipe.reset(m_rhi->newGraphicsPipeline());
+            m_resamplePipe->setShaderStages({{QRhiShaderStage::Vertex, QShader::fromSerialized(vf.readAll())},
+                                             {QRhiShaderStage::Fragment, QShader::fromSerialized(ff.readAll())}});
+            QRhiVertexInputLayout il;
+            il.setBindings({{2 * sizeof(float)}});
+            il.setAttributes({{0, 0, QRhiVertexInputAttribute::Float2, 0}});
+            m_resamplePipe->setVertexInputLayout(il);
+            m_resamplePipe->setShaderResourceBindings(m_resampleLayout.get());
+            m_resamplePipe->setRenderPassDescriptor(b.exactRp.get());
+            if (!m_resamplePipe->create()) {
+                qWarning("Видеокарта не собрала шейдер точного уменьшения");
+                m_resamplePipe.reset();
+                return;
+            }
+        }
+        ResampleUbo ubo{};
+        ubo.levelSize[0] = float(ls.width());
+        ubo.levelSize[1] = float(ls.height());
+        // точка экрана → точка страницы (÷ масштаб) → точка копии (× размер копии ÷ размер полосы)
+        ubo.step[0] = float(double(ls.width()) / full.width() / z);
+        ubo.step[1] = float(double(ls.height()) / full.height() / z);
+        ubo.startRow = float(row0 - b.y0 * z); // сдвиг полосы: её первая строка экрана относительно её же начала
+        ubo.level = level;
+        u->updateDynamicBuffer(b.exactUbo.get(), 0, sizeof ubo, &ubo);
+        b.exactSrb->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::FragmentStage, b.exactUbo.get()),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, b.texture, m_samplers[0].get()),
+        });
+        b.exactSrb->create();
+        cb->beginPass(b.exactRt.get(), QColor(0, 0, 0, 0), {1.0f, 0}, u);
+        u = m_rhi->nextResourceUpdateBatch();
+        cb->setGraphicsPipeline(m_resamplePipe.get());
+        cb->setViewport(QRhiViewport(0, 0, float(size.width()), float(size.height())));
+        cb->setShaderResources(b.exactSrb.get());
+        const QRhiCommandBuffer::VertexInput vb(m_triBuf.get(), 0);
+        cb->setVertexInput(0, 1, &vb);
+        cb->draw(3);
+        cb->endPass();
+        b.exactZoom = z;
+        b.exactStamp = m_composed;
+        b.exactRow = row0;
+    }
 
     void compose(QRhiCommandBuffer *cb) {
         m_composed = m_stamp;
@@ -479,6 +624,10 @@ private:
     std::unique_ptr<QRhiShaderResourceBindings> m_srbLayout;
     std::unique_ptr<QRhiGraphicsPipeline> m_pipe;
     QVector<quint32> m_pipeRp;
+    std::unique_ptr<QRhiBuffer> m_triBuf;
+    std::unique_ptr<QRhiShaderResourceBindings> m_resampleLayout;
+    std::unique_ptr<QRhiGraphicsPipeline> m_resamplePipe;
+    double m_settledZoom = -1;
     QRhiResourceUpdateBatch *m_initial = nullptr;
 };
 

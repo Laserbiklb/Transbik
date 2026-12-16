@@ -6,6 +6,7 @@
 #include <QImage>
 #include "engine/Layer.h"
 #include <QQuickRhiItem>
+#include <QTimer>
 #include <QVariantAnimation>
 
 // Страница посередине — рисует видеокарта. Масштаб как в Photoshop: 100% — настоящий размер, точка в точку;
@@ -42,6 +43,8 @@ public:
     std::vector<Layer> layers() const;          // вся стопка: оригинал и слои поверх
     ViewMath::View view() const { return m_view; }
     quint64 docStamp() const { return m_docStamp; }
+    // Масштаб, на котором вид остановился: для него страница пересчитывается точно (резко). −1 — масштаб ещё меняется.
+    double settledZoom() const { return m_settledZoom; }
     QQuickRhiItemRenderer *createRenderer() override;
 
 signals:
@@ -81,6 +84,9 @@ private:
     ViewMath::View m_animFrom, m_animTo;
     QFutureWatcher<Loaded> m_loader;
     QElapsedTimer m_readTimer;
+    QTimer m_settle;
+    double m_settledZoom = -1;
+    void zoomTouched();
     friend class PageRenderer;
     std::atomic_bool m_freshFrame{false};   // новая страница отдана видеокарте — следующий кадр её покажет
     QMetaObject::Connection m_swapConn;

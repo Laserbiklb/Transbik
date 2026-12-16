@@ -1741,6 +1741,88 @@ private slots:
         QCOMPARE(outside, 0);
         QCOMPARE(tight, 0);
     }
+    // ---- Сдвоенные пузыри: половинки находятся, фраза делится между ними ----
+    void bubbleLobes() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        auto draw = [](auto paint) {
+            QImage img(420, 300, QImage::Format_Grayscale8);
+            img.fill(0);
+            QPainter p(&img);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            paint(p);
+            p.end();
+            Typeset::Mask m;
+            m.w = img.width();
+            m.h = img.height();
+            m.bits.resize(size_t(m.w) * m.h);
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+            return m;
+        };
+        const Typeset::Mask circles = draw([](QPainter &p) { p.drawEllipse(QPointF(120, 110), 95, 90); p.drawEllipse(QPointF(280, 190), 100, 95); });
+        const Typeset::Mask ellipses = draw([](QPainter &p) { p.drawEllipse(QPointF(140, 90), 125, 55); p.drawEllipse(QPointF(270, 175), 135, 60); });
+        const Typeset::Mask bridge = draw([](QPainter &p) { p.drawEllipse(QPointF(90, 90), 80, 70); p.drawEllipse(QPointF(320, 210), 85, 75); p.drawRect(150, 130, 120, 30); });
+        const Typeset::Mask tailed = draw([](QPainter &p) { p.drawEllipse(QPointF(210, 120), 170, 100); p.drawPolygon(QPolygonF{{180, 200}, {240, 205}, {150, 295}}); });
+        const Typeset::Mask box = draw([](QPainter &p) { p.drawRect(30, 30, 360, 240); });
+        const Typeset::Mask cloud = draw([](QPainter &p) {
+            p.drawEllipse(QPointF(210, 150), 150, 90);
+            for (int k = 0; k < 12; ++k)
+                p.drawEllipse(QPointF(210 + 150 * std::cos(k * 0.5236), 150 + 90 * std::sin(k * 0.5236)), 32, 32);
+        });
+        QCOMPARE(int(Typeset::splitLobes(circles).size()), 2);
+        QCOMPARE(int(Typeset::splitLobes(ellipses).size()), 2);
+        QCOMPARE(int(Typeset::splitLobes(bridge).size()), 2);
+        QCOMPARE(int(Typeset::splitLobes(tailed).size()), 1); // хвостик — не половинка
+        QCOMPARE(int(Typeset::splitLobes(box).size()), 1);
+        QCOMPARE(int(Typeset::splitLobes(cloud).size()), 1);  // бугорки «облака» — не половинки
+        // половинки не пересекаются и вместе дают весь пузырь; первая — верхняя левая
+        for (const Typeset::Mask *m : {&circles, &ellipses, &bridge}) {
+            const std::vector<Typeset::Mask> lobes = Typeset::splitLobes(*m);
+            for (size_t k = 0; k < m->bits.size(); ++k)
+                QCOMPARE(int(lobes[0].bits[k]) + int(lobes[1].bits[k]), int(m->bits[k]));
+            QVERIFY(lobes[0].at(100, 90) && lobes[1].at(300, 200));
+            // фраза из двух предложений: по предложению в половинку, буквы одного размера, текст внутри своей половинки
+            const QString text = "ТЫ ЭТО ВИДЕЛ? ВОТ ЭТО ДА!";
+            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(text, font, *m);
+            QCOMPARE(int(parts.size()), 2);
+            QCOMPARE(parts[0].text, QString("ТЫ ЭТО ВИДЕЛ?"));
+            QCOMPARE(parts[1].text, QString("ВОТ ЭТО ДА!"));
+            QCOMPARE(parts[0].layout.layout.font->size(), parts[1].layout.layout.font->size());
+            for (int i = 0; i < 2; ++i) {
+                QVERIFY(parts[i].layout.fits);
+                Typeset::Geom g;
+                g.cx = parts[i].layout.layout.center->x();
+                g.cy = parts[i].layout.layout.center->y();
+                g.w = g.h = 10;
+                g.cap = parts[i].layout.layout.cap;
+                const Typeset::Rendered r = Typeset::render(parts[i].text, font, g, Typeset::Style(), QPoint(0, 0), nullptr, true, false, {}, false, &parts[i].layout.layout);
+                for (int y = 0; y < r.layer.height(); ++y)
+                    for (int x = 0; x < r.layer.width(); ++x)
+                        if (r.layer.constScanLine(y)[x * 4 + 3] >= 128)
+                            QVERIFY(lobes[size_t(i)].at(x + r.left, y + r.top));
+            }
+            // одно слово не делится; то же самое при повторе
+            QCOMPARE(int(Typeset::layoutBubbleParts("НЕТ", font, *m).size()), 1);
+            const QList<Typeset::BubblePart> again = Typeset::layoutBubbleParts(text, font, *m);
+            QCOMPARE(again[0].layout.layout.lines, parts[0].layout.layout.lines);
+            // фраза со своим местом в оригинале ложится в ту половинку, где это место
+            Typeset::BubbleOptions o;
+            o.anchor = QPointF(300, 200);
+            const auto own = Typeset::layoutBubble("ПРИВЕТ!", font, *m, o);
+            QVERIFY(own && lobes[1].at(int(own->layout.center->x()), int(own->layout.center->y())));
+        }
+        // обычный пузырь — одна часть со всей фразой
+        const QList<Typeset::BubblePart> one = Typeset::layoutBubbleParts("ТЫ ЭТО ВИДЕЛ? ВОТ ЭТО ДА!", font, tailed);
+        QCOMPARE(int(one.size()), 1);
+        QElapsedTimer t;
+        t.start();
+        for (int k = 0; k < 10; ++k)
+            Typeset::splitLobes(circles);
+        qInfo().noquote() << QString("Поиск половинок пузыря: %1 мс").arg(t.nsecsElapsed() / 1e7, 0, 'f', 2);
+    }
+
     // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)
     void bubbleDemo() {
         const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
@@ -1774,13 +1856,13 @@ private slots:
             Typeset::Style st;
             st.fill = "#2f0002";
             const Typeset::Rendered oldR = Typeset::render(text, font, geom, st, QPoint(0, 0), &m, true);
-            const auto lay = Typeset::layoutBubble(text, font, m);
-            Typeset::Rendered newR;
-            if (lay) {
+            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(text, font, m);
+            QList<Typeset::Rendered> newR;
+            for (const Typeset::BubblePart &part : parts) {
                 Typeset::Geom g2 = geom;
-                g2.cx = lay->layout.center->x();
-                g2.cy = lay->layout.center->y();
-                newR = Typeset::render(text, font, g2, st, QPoint(0, 0), nullptr, true, false, {}, false, &lay->layout);
+                g2.cx = part.layout.layout.center->x();
+                g2.cy = part.layout.layout.center->y();
+                newR.append(Typeset::render(part.text, font, g2, st, QPoint(0, 0), nullptr, true, false, {}, false, &part.layout.layout));
             }
             // обрезаем по пузырю с полями
             int x0 = m.w, y0 = m.h, x1 = 0, y1 = 0;
@@ -1793,7 +1875,7 @@ private slots:
                         y1 = qMax(y1, y);
                     }
             const QRect box = QRect(QPoint(x0, y0), QPoint(x1, y1)).adjusted(-12, -12, 12, 12);
-            auto shot = [&](const Typeset::Rendered &r) {
+            auto shot = [&](const QList<Typeset::Rendered> &rs) {
                 QImage img(box.size(), QImage::Format_RGB32);
                 img.fill(QColor(150, 160, 180));
                 for (int y = 0; y < img.height(); ++y)
@@ -1802,16 +1884,16 @@ private slots:
                         if (mx >= 0 && my >= 0 && mx < m.w && my < m.h && m.at(mx, my))
                             img.setPixel(x, y, qRgb(255, 255, 255));
                     }
-                if (!r.layer.isNull()) {
-                    QPainter p(&img);
-                    p.drawImage(r.left - box.left(), r.top - box.top(), r.layer);
-                }
+                QPainter p(&img);
+                for (const Typeset::Rendered &r : rs)
+                    if (!r.layer.isNull())
+                        p.drawImage(r.left - box.left(), r.top - box.top(), r.layer);
                 return img;
             };
-            shot(oldR).save(QString("%1/%2_old.png").arg(outDir).arg(n));
+            shot({oldR}).save(QString("%1/%2_old.png").arg(outDir).arg(n));
             shot(newR).save(QString("%1/%2_new.png").arg(outDir).arg(n));
-            info.append(QJsonObject{{"n", n}, {"old", oldR.size}, {"new", lay ? lay->layout.font->size() : 0}, {"oldLines", int(oldR.lines.size())},
-                                    {"newLines", lay ? int(lay->layout.lines.size()) : 0}});
+            info.append(QJsonObject{{"n", n}, {"old", oldR.size}, {"new", parts.isEmpty() ? 0 : parts[0].layout.layout.font->size()}, {"oldLines", int(oldR.lines.size())},
+                                    {"newLines", int(parts.size())}});
             if (++n >= 24)
                 break;
         }

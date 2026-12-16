@@ -86,6 +86,8 @@ struct BubbleOptions {
     double stroke = 0;          // толщина обводки букв, точки (занимает место)
     double minAir = 1.0;        // воздух до края пузыря, в ширинах буквы (от 1 до 1,5)
     int maxSize = 400;
+    // где стоял текст оригинала: в сдвоенном пузыре фраза ляжет в ту половинку, где эта точка (или ближайшую)
+    std::optional<QPointF> anchor;
 };
 struct BubbleLayout {
     Layout layout;              // шрифт, строки, шаг, высота букв, центр
@@ -95,6 +97,13 @@ struct BubbleLayout {
     bool fits = true;           // false — фраза не помещается в пузырь по правилам (воздух уменьшен или текст выходит за край)
 };
 std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});
+// Сдвоенный (строенный) пузырь: «половинки», соединённые узкой перемычкой. Один обычный пузырь — одна часть.
+// Части идут в порядке чтения (сверху вниз, слева направо); каждая — маска размером со входную.
+std::vector<Mask> splitLobes(const Mask &bubble);
+// Фраза в пузыре из нескольких половинок: текст делится между ними по порядку чтения (сначала по концу предложения,
+// потом по запятой, иначе по вместимости), размер букв во всех половинках одинаковый. В обычном пузыре — одна часть.
+struct BubblePart { QString text; BubbleLayout layout; };
+QList<BubblePart> layoutBubbleParts(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});
 // Точное расстояние от каждой свободной точки до края свободного места (за границей маски — занято)
 std::vector<float> edgeDistance(const Mask &free);
 

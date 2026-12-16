@@ -1635,7 +1635,450 @@ Broken breakLines(const QList<Piece> &ps, const FontFace &font, const std::vecto
 
 static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QString &path, const Mask &bubble, const BubbleOptions &opt);
 
+static std::optional<BubbleLayout> layoutOne(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt);
+
+namespace {
+// Разрезать пузырь по «талии»: две глубокие вмятины контура напротив друг друга, короткий разрез между ними,
+// по обе стороны — большие части. Хвостик и бугорки «облака» так не режутся: отрезанная часть вышла бы маленькой.
+// (По одной только ширине это не поймать: у двух вытянутых пузырей, слипшихся боками, место стыка шире их самих.)
+std::optional<std::pair<Mask, Mask>> cutAtWaist(const Mask &m) {
+    const int W = m.w, H = m.h;
+    std::vector<QPoint> edge;
+    qint64 area = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            if (!m.at(x, y))
+                continue;
+            ++area;
+            if (x == 0 || y == 0 || x == W - 1 || y == H - 1 || !m.at(x - 1, y) || !m.at(x + 1, y) || !m.at(x, y - 1) || !m.at(x, y + 1))
+                edge.push_back(QPoint(x, y));
+        }
+    if (area < 400 || edge.size() < 20)
+        return std::nullopt;
+    // выпуклая оболочка контура
+    std::vector<QPoint> pts = edge;
+    std::sort(pts.begin(), pts.end(), [](QPoint a, QPoint b) { return a.x() != b.x() ? a.x() < b.x() : a.y() < b.y(); });
+    auto cross = [](QPoint o, QPoint a, QPoint b) { return qint64(a.x() - o.x()) * (b.y() - o.y()) - qint64(a.y() - o.y()) * (b.x() - o.x()); };
+    std::vector<QPoint> hull(pts.size() * 2);
+    size_t k = 0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        while (k >= 2 && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+            --k;
+        hull[k++] = pts[i];
+    }
+    for (size_t i = pts.size() - 1, t = k + 1; i-- > 0;) {
+        while (k >= t && cross(hull[k - 2], hull[k - 1], pts[i]) <= 0)
+            --k;
+        hull[k++] = pts[i];
+    }
+    hull.resize(k > 1 ? k - 1 : k);
+    if (hull.size() < 3)
+        return std::nullopt;
+    // глубина вмятины в каждой точке контура — расстояние до оболочки
+    auto depthOf = [&](QPoint p) {
+        double best = 1e18;
+        for (size_t i = 0; i < hull.size(); ++i) {
+            const QPointF a = hull[i], b = hull[(i + 1) % hull.size()];
+            const QPointF ab = b - a, ap = QPointF(p) - a;
+            const double len2 = ab.x() * ab.x() + ab.y() * ab.y();
+            const double t = len2 > 0 ? qBound(0.0, (ap.x() * ab.x() + ap.y() * ab.y()) / len2, 1.0) : 0.0;
+            best = qMin(best, std::hypot(ap.x() - t * ab.x(), ap.y() - t * ab.y()));
+        }
+        return best;
+    };
+    const double side = std::sqrt(double(area));
+    const double deep = qMax(3.0, 0.05 * side);
+    std::vector<int> mark(size_t(W) * H, -1); // номер точки контура с глубокой вмятиной
+    std::vector<double> depth(edge.size());
+    for (size_t i = 0; i < edge.size(); ++i) {
+        depth[i] = depthOf(edge[i]);
+        if (depth[i] >= deep)
+            mark[size_t(edge[i].y()) * W + edge[i].x()] = int(i);
+    }
+    // вмятины — связные куски контура с заметной глубиной; концы разреза ищем среди их точек (не чаще чем через одну-две)
+    struct Spot { QPoint p; int notch; };
+    std::vector<Spot> spots;
+    std::vector<char> seen(edge.size(), 0);
+    int nNotches = 0;
+    for (size_t i = 0; i < edge.size(); ++i) {
+        if (depth[i] < deep || seen[i])
+            continue;
+        std::vector<int> stack{int(i)}, members;
+        seen[i] = 1;
+        while (!stack.empty()) {
+            const int c = stack.back();
+            stack.pop_back();
+            members.push_back(c);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int nx = edge[size_t(c)].x() + dx, ny = edge[size_t(c)].y() + dy;
+                    if (nx < 0 || ny < 0 || nx >= W || ny >= H)
+                        continue;
+                    const int j = mark[size_t(ny) * W + nx];
+                    if (j >= 0 && !seen[size_t(j)]) {
+                        seen[size_t(j)] = 1;
+                        stack.push_back(j);
+                    }
+                }
+        }
+        std::sort(members.begin(), members.end()); // порядок не должен зависеть от обхода
+        const size_t stride = qMax<size_t>(1, members.size() / 200);
+        for (size_t q = 0; q < members.size(); q += stride)
+            spots.push_back({edge[size_t(members[q])], nNotches});
+        ++nNotches;
+    }
+    if (nNotches < 2 || nNotches > 24)
+        return std::nullopt;
+    auto linePoints = [](QPoint a, QPoint b) { // линия без диагональных щелей: заливка по четырём соседям через неё не пройдёт
+        std::vector<QPoint> out;
+        int x = a.x(), y = a.y();
+        const int dx = std::abs(b.x() - a.x()), dy = std::abs(b.y() - a.y()), sx = a.x() < b.x() ? 1 : -1, sy = a.y() < b.y() ? 1 : -1;
+        int err = dx - dy;
+        out.push_back(QPoint(x, y));
+        while (x != b.x() || y != b.y()) {
+            const int e2 = 2 * err;
+            if (e2 > -dy && e2 < dx) { // шаг по диагонали делаем в два приёма
+                err -= dy;
+                x += sx;
+                out.push_back(QPoint(x, y));
+                err += dx;
+                y += sy;
+            } else if (e2 > -dy) {
+                err -= dy;
+                x += sx;
+            } else {
+                err += dx;
+                y += sy;
+            }
+            out.push_back(QPoint(x, y));
+        }
+        return out;
+    };
+    struct Cut { double len = 1e18; std::vector<quint8> first; qint64 a = 0, b = 0; };
+    Cut best;
+    // пары точек из разных вмятин, от самого короткого разреза к длинным: первая годная пара и есть талия
+    struct Pair { double len; int i, j; };
+    std::vector<Pair> pairs;
+    for (size_t i = 0; i < spots.size(); ++i)
+        for (size_t j = i + 1; j < spots.size(); ++j) {
+            if (spots[i].notch == spots[j].notch)
+                continue;
+            const double len = std::hypot(spots[i].p.x() - spots[j].p.x(), spots[i].p.y() - spots[j].p.y());
+            if (len <= 0.9 * side)
+                pairs.push_back({len, int(i), int(j)});
+        }
+    std::stable_sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.len < b.len; });
+    std::vector<std::pair<QPoint, QPoint>> failed; // рядом с негодным разрезом (поперёк хвостика, например) снова не пробуем
+    const double skip = qMax(4.0, 0.04 * side);
+    int floods = 0;
+    for (const Pair &pr : pairs) {
+        if (!best.first.empty() || floods >= 300)
+            break;
+        const QPoint pi = spots[size_t(pr.i)].p, pj = spots[size_t(pr.j)].p;
+        const double len = pr.len;
+        bool known = false;
+        for (const auto &f : failed)
+            known = known || (std::hypot(f.first.x() - pi.x(), f.first.y() - pi.y()) < skip && std::hypot(f.second.x() - pj.x(), f.second.y() - pj.y()) < skip)
+                    || (std::hypot(f.first.x() - pj.x(), f.first.y() - pj.y()) < skip && std::hypot(f.second.x() - pi.x(), f.second.y() - pi.y()) < skip);
+        if (known)
+            continue;
+        {
+            // вмятина на картинке из точек редко кончается ровно одной точкой: продлеваем разрез за оба конца до края пузыря,
+            // иначе части остаются соединены щёлкой в одну точку
+            QPoint ends[2] = {pi, pj};
+            const double ux = (pj.x() - pi.x()) / qMax(1.0, len), uy = (pj.y() - pi.y()) / qMax(1.0, len);
+            for (int e = 0; e < 2; ++e) {
+                const double sgn = e ? 1.0 : -1.0;
+                for (int step = 1; step <= qMax(6, int(0.25 * len)); ++step) {
+                    const QPoint q(int(std::lround((e ? pj : pi).x() + sgn * ux * step)), int(std::lround((e ? pj : pi).y() + sgn * uy * step)));
+                    if (q.x() < 0 || q.y() < 0 || q.x() >= W || q.y() >= H || !m.at(q.x(), q.y()))
+                        break;
+                    ends[e] = q;
+                }
+            }
+            const std::vector<QPoint> line = linePoints(ends[0], ends[1]);
+            bool inside = true;
+            for (const QPoint &p : line)
+                inside = inside && m.at(p.x(), p.y());
+            if (!inside) {
+                failed.push_back({pi, pj});
+                continue;
+            }
+            std::vector<quint8> part(size_t(W) * H, 0); // 1 — первая часть, 2 — разрез
+            for (const QPoint &p : line)
+                part[size_t(p.y()) * W + p.x()] = 2;
+            // заливка первой части от любой свободной точки вне разреза
+            int seed = -1;
+            for (int q = 0; q < W * H && seed < 0; ++q)
+                if (m.bits[size_t(q)] && !part[size_t(q)])
+                    seed = q;
+            if (seed < 0)
+                continue;
+            ++floods;
+            std::vector<int> stack{seed};
+            part[size_t(seed)] = 1;
+            qint64 a = 0;
+            while (!stack.empty()) {
+                const int c = stack.back();
+                stack.pop_back();
+                ++a;
+                const int cx = c % W, cy = c / W;
+                const int nb[4][2] = {{cx - 1, cy}, {cx + 1, cy}, {cx, cy - 1}, {cx, cy + 1}};
+                for (const auto &n : nb) {
+                    if (n[0] < 0 || n[1] < 0 || n[0] >= W || n[1] >= H)
+                        continue;
+                    const size_t at = size_t(n[1]) * W + n[0];
+                    if (m.bits[at] && !part[at]) {
+                        part[at] = 1;
+                        stack.push_back(int(at));
+                    }
+                }
+            }
+            const qint64 b = area - a - qint64(line.size());
+            // обе части большие, и разрез заметно уже каждой из них
+            if (a < 0.2 * area || b < 0.2 * area || len > 0.95 * std::sqrt(double(qMin(a, b)))) {
+                failed.push_back({pi, pj});
+                continue;
+            }
+            best.len = len;
+            best.first = std::move(part);
+            best.a = a;
+            best.b = b;
+        }
+    }
+    if (best.first.empty())
+        return std::nullopt;
+    Mask one, two;
+    one.w = two.w = W;
+    one.h = two.h = H;
+    one.bits.assign(size_t(W) * H, 0);
+    two.bits.assign(size_t(W) * H, 0);
+    for (size_t q = 0; q < best.first.size(); ++q) {
+        if (!m.bits[q])
+            continue;
+        if (best.first[q] == 1)
+            one.bits[q] = 1;
+        else
+            two.bits[q] = 1; // сам разрез отдаём второй части
+    }
+    return std::make_pair(std::move(one), std::move(two));
+}
+}
+
+std::vector<Mask> splitLobes(const Mask &bubble) {
+    std::vector<Mask> out;
+    if (bubble.empty())
+        return out;
+    out.push_back(bubble);
+    // режем по талии, пока режется (не больше четырёх частей)
+    for (size_t i = 0; i < out.size() && out.size() < 4;) {
+        if (auto cut = cutAtWaist(out[i])) {
+            out[i] = std::move(cut->first);
+            out.push_back(std::move(cut->second));
+        } else {
+            ++i;
+        }
+    }
+    if (out.size() < 2)
+        return out;
+    // порядок чтения: сверху вниз; если части почти на одной высоте — слева направо
+    struct Mid { double x = 0, y = 0, n = 0; };
+    std::vector<std::pair<Mid, Mask>> parts;
+    double total = 0;
+    for (Mask &m : out) {
+        Mid c;
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                if (m.at(x, y)) {
+                    c.x += x;
+                    c.y += y;
+                    c.n += 1;
+                }
+        c.x /= c.n;
+        c.y /= c.n;
+        total += c.n;
+        parts.emplace_back(c, std::move(m));
+    }
+    const double span = std::sqrt(total / double(parts.size()));
+    std::stable_sort(parts.begin(), parts.end(), [&](const auto &a, const auto &b) {
+        if (std::abs(a.first.y - b.first.y) > 0.35 * span)
+            return a.first.y < b.first.y;
+        return a.first.x < b.first.x;
+    });
+    out.clear();
+    for (auto &p : parts)
+        out.push_back(std::move(p.second));
+    return out;
+}
+
 std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+    if (opt.anchor) {
+        // фраза со своим местом в оригинале: в сдвоенном пузыре — только её половинка
+        const std::vector<Mask> lobes = splitLobes(whole);
+        if (lobes.size() > 1) {
+            size_t best = 0;
+            double bestD = 1e18;
+            for (size_t i = 0; i < lobes.size(); ++i)
+                for (int y = 0; y < lobes[i].h; ++y)
+                    for (int x = 0; x < lobes[i].w; ++x)
+                        if (lobes[i].at(x, y)) {
+                            const double d = std::hypot(x - opt.anchor->x(), y - opt.anchor->y());
+                            if (d < bestD) {
+                                bestD = d;
+                                best = i;
+                            }
+                        }
+            return layoutOne(text, path, lobes[best], opt);
+        }
+    }
+    return layoutOne(text, path, whole, opt);
+}
+
+QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+    QList<BubblePart> out;
+    const QStringList words = splitWs(text);
+    auto single = [&]() {
+        if (auto one = layoutOne(text, path, whole, opt))
+            out.append({words.join(QLatin1Char(' ')), *one});
+        return out;
+    };
+    if (words.size() < 2 || opt.anchor)
+        return single();
+    const std::vector<Mask> lobes = splitLobes(whole);
+    const int k = int(lobes.size());
+    if (k < 2 || words.size() < k)
+        return single();
+    // вместимость половинок — по площади; буквы — без пробелов
+    std::vector<double> area;
+    double areaSum = 0;
+    for (const Mask &m : lobes) {
+        double a = 0;
+        for (quint8 b : m.bits)
+            a += b;
+        area.push_back(a);
+        areaSum += a;
+    }
+    std::vector<int> cum{0}; // букв в первых j словах
+    for (const QString &w : words)
+        cum.push_back(cum.back() + int(w.size()));
+    const int total = cum.back();
+    // места разреза между половинкой i и i+1: около доли по вместимости, плюс ближайшие конец предложения и запятая
+    std::vector<std::vector<int>> cuts;
+    double share = 0;
+    for (int i = 0; i + 1 < k; ++i) {
+        share += area[size_t(i)] / areaSum;
+        const double want = share * total;
+        int near = 1;
+        for (int j = 1; j < words.size(); ++j)
+            if (std::abs(cum[size_t(j)] - want) < std::abs(cum[size_t(near)] - want))
+                near = j;
+        std::vector<int> c{near, near - 1, near + 1};
+        for (const QString &marks : {QStringLiteral(".!?…"), QStringLiteral(",:;—")}) {
+            int bestJ = -1;
+            for (int j = 1; j < words.size(); ++j)
+                if (marks.contains(words[j - 1].back()) && std::abs(cum[size_t(j)] - want) <= 0.4 * total
+                    && (bestJ < 0 || std::abs(cum[size_t(j)] - want) < std::abs(cum[size_t(bestJ)] - want)))
+                    bestJ = j;
+            if (bestJ > 0)
+                c.push_back(bestJ);
+        }
+        std::vector<int> uniq;
+        for (int j : c)
+            if (j >= 1 && j < words.size() && std::find(uniq.begin(), uniq.end(), j) == uniq.end())
+                uniq.push_back(j);
+        cuts.push_back(uniq);
+    }
+    struct Try { std::vector<int> at; QList<BubblePart> parts; double score = -1e18; bool fits = false; };
+    std::optional<Try> best;
+    QHash<QString, std::optional<BubbleLayout>> memo; // одна и та же половинка с тем же куском считается один раз
+    auto partLayout = [&](int lobe, int from, int to, int maxSize) {
+        const QString key = QStringLiteral("%1|%2|%3|%4").arg(lobe).arg(from).arg(to).arg(maxSize);
+        auto it = memo.find(key);
+        if (it == memo.end()) {
+            BubbleOptions o = opt;
+            o.maxSize = maxSize;
+            it = memo.insert(key, layoutOne(words.mid(from, to - from).join(QLatin1Char(' ')), path, lobes[size_t(lobe)], o));
+        }
+        return it.value();
+    };
+    std::vector<int> pick(size_t(k) - 1, 0);
+    while (true) {
+        std::vector<int> at{0};
+        bool ordered = true;
+        for (int i = 0; i + 1 < k; ++i) {
+            const int j = cuts[size_t(i)][size_t(pick[size_t(i)])];
+            ordered = ordered && j > at.back();
+            at.push_back(j);
+        }
+        at.push_back(int(words.size()));
+        if (ordered) {
+            int size = opt.maxSize;
+            bool ok = true;
+            for (int i = 0; i < k && ok; ++i) {
+                const auto lay = partLayout(i, at[size_t(i)], at[size_t(i) + 1], opt.maxSize);
+                ok = lay.has_value();
+                if (ok)
+                    size = qMin(size, lay->layout.font->size());
+            }
+            // одинаковый размер букв во всех половинках — по самой тесной; повторяем, пока размеры не сойдутся
+            for (int round = 0; ok && round < 6; ++round) {
+                int low = size;
+                for (int i = 0; i < k && ok; ++i) {
+                    const auto lay = partLayout(i, at[size_t(i)], at[size_t(i) + 1], size);
+                    ok = lay.has_value();
+                    if (ok)
+                        low = qMin(low, lay->layout.font->size());
+                }
+                if (low == size)
+                    break;
+                size = low;
+            }
+            if (ok) {
+                Try t;
+                t.at = at;
+                t.fits = true;
+                double pen = 0;
+                for (int i = 0; i < k && ok; ++i) {
+                    const auto lay = partLayout(i, at[size_t(i)], at[size_t(i) + 1], size);
+                    ok = lay.has_value() && lay->layout.font->size() == size;
+                    if (!ok)
+                        break;
+                    t.fits = t.fits && lay->fits;
+                    pen += lay->penalty;
+                    t.parts.append({words.mid(at[size_t(i)], at[size_t(i) + 1] - at[size_t(i)]).join(QLatin1Char(' ')), *lay});
+                    if (i + 1 < k) {
+                        const QString &last = words[at[size_t(i) + 1] - 1];
+                        if (QStringLiteral(".!?…").contains(last.back()))
+                            pen -= 0.25; // разрез по концу предложения — лучший
+                        else if (QStringLiteral(",:;—").contains(last.back()))
+                            pen -= 0.12;
+                        else if (isFunctionWord(last))
+                            pen += 0.15; // предлог или союз в конце половинки
+                    }
+                }
+                if (ok) {
+                    t.score = std::log(double(size)) - pen - (t.fits ? 0.0 : 1.0);
+                    if (!best || t.score > best->score + 1e-12)
+                        best = t;
+                }
+            }
+        }
+        // следующий набор разрезов
+        int i = 0;
+        for (; i + 1 < k; ++i) {
+            if (++pick[size_t(i)] < int(cuts[size_t(i)].size()))
+                break;
+            pick[size_t(i)] = 0;
+        }
+        if (i + 1 >= k)
+            break;
+    }
+    if (!best)
+        return single();
+    return best->parts;
+}
+
+static std::optional<BubbleLayout> layoutOne(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     if (splitWs(text).isEmpty() || whole.empty())
         return std::nullopt;
     // работаем только с прямоугольником вокруг пузыря: страница большая, пузырь маленький
@@ -1880,6 +2323,15 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &text, const QSt
                     lo = mid + 1;
                 } else {
                     hi = mid - 1;
+                }
+            }
+            // «влезает» не всегда строго убывает с размером (округление до точек): пробуем чуть крупнее найденного
+            for (int up = 1; got && up <= 2; ++up) {
+                if (got->size + up > top)
+                    break;
+                if (auto c = tryAt(got->size + up, n, cy, hyph, opt.spacing)) {
+                    got = c;
+                    up = 0;
                 }
             }
             if (got && (!best || got->size > best->size))

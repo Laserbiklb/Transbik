@@ -2116,6 +2116,48 @@ private slots:
         QVERIFY(second.style[8] & Typeset::kStyleItalic);
     }
 
+    // ---- Надпись поверх рисунка: внутри рамки оригинального текста, выравнивание как в оригинале ----
+    void frameLayout() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        const QString text = "ПЯТЬ ЛЕТ СПУСТЯ, ГДЕ-ТО НА ОКРАИНЕ ГОРОДА...";
+        const QPointF center(300, 220);
+        const QSizeF size(260, 120);
+        for (double angle : {0.0, -12.0})
+            for (int align : {0, -1, 1}) {
+                Typeset::BubbleOptions o;
+                o.angle = angle;
+                const auto lay = Typeset::layoutFrame(text, font, center, size, align, o);
+                QVERIFY(lay && lay->fits);
+                const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+                // краска — внутри рамки (в системе рамки), с запасом в одну точку на сглаживание
+                const double rad = angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
+                double minU = 1e9, maxU = -1e9, minV = 1e9, maxV = -1e9;
+                QList<double> rowLeft, rowRight;
+                for (int y = 0; y < r.layer.height(); ++y)
+                    for (int x = 0; x < r.layer.width(); ++x) {
+                        if (r.layer.constScanLine(y)[x * 4 + 3] < 128)
+                            continue;
+                        const double px = x + r.left - center.x(), py = y + r.top - center.y();
+                        const double u = px * co - py * si, v = px * si + py * co; // обратно в систему рамки
+                        minU = qMin(minU, u);
+                        maxU = qMax(maxU, u);
+                        minV = qMin(minV, v);
+                        maxV = qMax(maxV, v);
+                    }
+                QVERIFY2(minU >= -size.width() / 2 - 1.5 && maxU <= size.width() / 2 + 1.5 && minV >= -size.height() / 2 - 1.5 && maxV <= size.height() / 2 + 1.5,
+                         qPrintable(QString("угол %1, выравнивание %2: краска %3..%4 × %5..%6").arg(angle).arg(align).arg(minU).arg(maxU).arg(minV).arg(maxV)));
+                // прижато к своему краю рамки (буквы начинаются не дальше трёх точек от него)
+                if (align < 0)
+                    QVERIFY2(minU <= -size.width() / 2 + 4, qPrintable(QString("слева зазор %1").arg(minU + size.width() / 2)));
+                if (align > 0)
+                    QVERIFY2(maxU >= size.width() / 2 - 4, qPrintable(QString("справа зазор %1").arg(size.width() / 2 - maxU)));
+                // буквы крупные: блок занимает заметную часть рамки
+                QVERIFY((maxU - minU) > 0.75 * size.width() || (maxV - minV) > 0.75 * size.height());
+                if (angle == 0.0 && align == 0)
+                    qInfo().noquote() << "надпись в рамке 260×120: размер" << lay->layout.font->size() << lay->layout.lines.join(" / ");
+            }
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -2431,6 +2473,51 @@ private slots:
                 s2.save(QString("%1/style_%2.png").arg(outDir).arg(n++));
                 qInfo().noquote() << name << angle << "размер" << lay->layout.font->size();
             }
+    }
+
+    // Картинка «надпись поверх рисунка» для показа (только у разработчика)
+    void frameDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilyComic.ttf";
+        struct Case { QString text; QSizeF size; int align; double angle; };
+        const QList<Case> cases{{"ПЯТЬ ЛЕТ СПУСТЯ, ГДЕ-ТО НА ОКРАИНЕ ГОРОДА...", QSizeF(300, 90), -1, 0},
+                                {"ПЯТЬ ЛЕТ СПУСТЯ, ГДЕ-ТО НА ОКРАИНЕ ГОРОДА...", QSizeF(300, 90), 0, 0},
+                                {"ПЯТЬ ЛЕТ СПУСТЯ, ГДЕ-ТО НА ОКРАИНЕ ГОРОДА...", QSizeF(300, 90), 1, 0},
+                                {"БА-БАХ!", QSizeF(260, 110), 0, 18},
+                                {"ТЕМ ВРЕМЕНЕМ НА ДРУГОМ КОНЦЕ СВЕТА", QSizeF(170, 150), -1, 0},
+                                {"А ПОТОМ ВСЁ ВДРУГ СТИХЛО", QSizeF(280, 70), 0, -8}};
+        for (int n = 0; n < cases.size(); ++n) {
+            const Case &c = cases[n];
+            QImage shot(380, 240, QImage::Format_RGB32);
+            // «рисунок»: полосатый фон, чтобы было видно, что перевод закрывает только место оригинала
+            for (int y = 0; y < shot.height(); ++y)
+                for (int x = 0; x < shot.width(); ++x)
+                    shot.setPixel(x, y, ((x + y) / 14) % 2 ? qRgb(232, 214, 170) : qRgb(222, 200, 150));
+            const QPointF center(190, 120);
+            Typeset::BubbleOptions o;
+            o.angle = c.angle;
+            o.stroke = 3;
+            const auto lay = Typeset::layoutFrame(c.text, font, center, c.size, c.align, o);
+            QVERIFY(lay);
+            Typeset::Style st;
+            st.fill = "#2f0002";
+            st.stroke = "#ffffff";
+            st.strokeW = 3;
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, st);
+            QPainter p(&shot);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.drawImage(r.left, r.top, r.layer);
+            p.translate(center);
+            p.rotate(-c.angle);
+            p.setPen(QPen(QColor(30, 110, 220), 1, Qt::DashLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(-c.size.width() / 2, -c.size.height() / 2, c.size.width(), c.size.height()));
+            p.end();
+            shot.save(QString("%1/frame_%2.png").arg(outDir).arg(n));
+        }
     }
 
     // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)

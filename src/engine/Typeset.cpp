@@ -2788,6 +2788,47 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         out.runs.append(runsOf(pick->hyph, pick->br.at[i], pick->br.at[i + 1]));
     return out;
 }
+std::optional<BubbleLayout> layoutFrame(const QString &text, const QString &path, QPointF center, QSizeF size, int align, const BubbleOptions &optIn) {
+    const int w = qMax(1, int(std::floor(size.width()))), h = qMax(1, int(std::floor(size.height())));
+    // рамка — прямоугольник «всё свободно»; воздуха до края нет: оригинальный текст сам занимал рамку целиком
+    Mask box;
+    box.w = w;
+    box.h = h;
+    box.bits.assign(size_t(w) * h, 1);
+    BubbleOptions opt = optIn;
+    opt.minAir = 0.0;
+    const double angle = opt.angle;
+    opt.angle = 0; // раскладываем в системе текста, наклон добавляем в конце
+    opt.anchor.reset();
+    auto lay = layoutOne(text, path, box, opt);
+    if (!lay)
+        return lay;
+    // самая широкая строка — чтобы прижать блок к краю рамки при выравнивании влево или вправо
+    double bw = 0;
+    for (int i = 0; i < lay->layout.lines.size(); ++i) {
+        double lw = 0;
+        if (i < lay->runs.size())
+            for (const BubbleLayout::Run &r : lay->runs[i])
+                lw += runWidthOf(r, path, lay->layout.font->size(), lay->layout.cap);
+        else
+            lw = lay->layout.font->length(lay->layout.lines[i]);
+        bw = qMax(bw, lw);
+    }
+    double x = lay->layout.center->x(), y = lay->layout.center->y();
+    // обводка букв тоже остаётся внутри рамки
+    if (align < 0)
+        x = bw / 2.0 + opt.stroke;
+    else if (align > 0)
+        x = w - bw / 2.0 - opt.stroke;
+    lay->align = align < 0 ? -1 : align > 0 ? 1 : 0;
+    // из системы рамки (её середина — center) на страницу, с наклоном против часовой стрелки
+    const double dx = x - (w - 1) / 2.0, dy = y - (h - 1) / 2.0;
+    const double rad = angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
+    lay->layout.center = QPointF(center.x() + dx * co + dy * si, center.y() - dx * si + dy * co);
+    lay->angle = std::abs(angle) >= 0.05 ? angle : 0.0;
+    return lay;
+}
+
 Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &st, QPoint origin) {
     Rendered out;
     const Layout &lay = bl.layout;
@@ -2857,7 +2898,8 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
     auto pass = [&](bool strokePass) {
         const int stroke = strokePass ? sw : 0;
         for (int i = 0; i < rows.size(); ++i) {
-            double x = -widths[size_t(i)] / 2.0;                 // от центра блока, в системе текста
+            // от центра блока, в системе текста: по центру, либо прижато к левому или правому краю блока
+            double x = bl.align < 0 ? -bw / 2.0 : bl.align > 0 ? bw / 2.0 - widths[size_t(i)] : -widths[size_t(i)] / 2.0;
             const double y = -bh / 2.0 + i * pitch + cap;        // базовая линия строки
             for (const auto &r : rows[i]) {
                 const double w = runWidth(r);

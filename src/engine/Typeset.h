@@ -103,6 +103,7 @@ struct BubbleLayout {
     QList<QList<Run>> runs;
     QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
     double angle = 0;           // наклон текста (как в BubbleOptions)
+    int align = 0;              // строки в блоке: 0 — по центру, −1 — по левому краю, 1 — по правому
 };
 // Оформление куска текста (биты)
 constexpr quint8 kStyleBold = 1, kStyleItalic = 2, kStyleUnder = 4, kStyleStrike = 8;
@@ -112,6 +113,11 @@ constexpr quint8 kStyleWave = 16;
 struct StyledText { QString text; QList<quint8> style; QList<qint16> color; /* номер своего цвета у каждого знака, −1 — нет */ };
 StyledText decodeStyled(const QString &marked, bool boldAll = false);
 QString encodeStyled(const QString &text, const QList<quint8> &style, const QList<qint16> &color = {});
+// Надпись поверх рисунка (без пузыря): «край» — рамка, которую занимал текст оригинала, перевод не закрывает рисунок
+// больше оригинала. center — середина рамки на странице, size — её ширина и высота (вдоль и поперёк строк),
+// angle — наклон текста, align — выравнивание строк, как в оригинале. Буквы — как можно крупнее внутри рамки.
+std::optional<BubbleLayout> layoutFrame(const QString &text, const QString &fontPath, QPointF center, QSizeF size, int align = 0,
+                                        const BubbleOptions &options = {});
 // Нарисовать фразу по новой раскладке: жирные куски — жирным файлом шрифта (если он есть), иначе утолщением
 Rendered renderBubble(const BubbleLayout &layout, const QString &fontPath, const Style &style, QPoint origin = QPoint(0, 0));
 std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});

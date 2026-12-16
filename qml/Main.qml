@@ -126,7 +126,10 @@ Window {
         }
     }
 
-    SettingsWindow { id: settingsWindow; transientParent: win; mainWindow: win }
+    // Окно настроек — самостоятельное окно со своей кнопкой на панели задач: сворачивается, как обычное.
+    // (Окно, «привязанное» к главному, Windows сворачивает в обрезанную полоску в углу экрана.)
+    SettingsWindow { id: settingsWindow; mainWindow: win }
+    onClosing: settingsWindow.close()   // закрыли программу — закрываются и настройки
 
     RelinkDialog {
         id: relinkDialog
@@ -180,6 +183,8 @@ Window {
         ["из полного экрана (Esc)", () => win.toggleFullScreen(), () => win.visibility === Window.Windowed],
         ["открыть настройки", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
         ["раздел «Вид и окно»", () => settingsWindow.openSection("view"), () => settingsWindow.visible],
+        ["свернуть настройки", () => settingsWindow.showMinimized(), () => settingsWindow.visibility === Window.Minimized],
+        ["вернуть настройки", () => settingsWindow.showNormal(), () => settingsWindow.visibility === Window.Windowed],
         ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],
         ["развернуть после настроек", () => win.showMaximized(), () => win.visibility === Window.Maximized],
         ["полный экран из развёрнутого", () => win.toggleFullScreen(), () => win.visibility === Window.FullScreen],
@@ -188,8 +193,11 @@ Window {
         ["настройки второй раз", () => settingsWindow.openSection("save"), () => settingsWindow.visible],
         ["закрыть настройки", () => settingsWindow.close(), () => !settingsWindow.visible],
         ["кнопка «Развернуть»", () => App.devClickMax(win), () => win.visibility === Window.Maximized],
-        ["кнопка «Свернуть в окно»", () => App.devClickMax(win), () => win.visibility === Window.Windowed]
+        ["кнопка «Свернуть в окно»", () => App.devClickMax(win), () => win.visibility === Window.Windowed],
+        ["настройки перед закрытием программы", () => settingsWindow.openSection("save"), () => settingsWindow.visible]
     ]
+    // Последний шаг проверки: закрыть главное окно при открытых настройках — программа должна закрыться целиком
+    Timer { id: devStuck; interval: 3000; onTriggered: { console.warn("Проверка окна: программа не закрылась вместе с главным окном"); Qt.quit() } }
     Timer {
         id: devStates
         interval: 500; repeat: true
@@ -199,7 +207,7 @@ Window {
             if (!acted) { App.devLog("шаг: " + st[0]); st[1](); acted = true; return }
             if (!st[2]()) console.warn("Проверка окна: не получилось — " + st[0])
             acted = false
-            if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена [window-check-ok]"); Qt.quit() }
+            if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена [window-check-ok]"); devStuck.start(); win.close() }
         }
     }
 

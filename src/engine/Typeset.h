@@ -39,6 +39,22 @@ struct Layout {
     std::optional<QPointF> center;
 };
 
+// ---- Текст перевода: пометки оформления и подготовка под шрифт ----
+// Служебные метки (в текст на странице не попадают): начало и конец жирного, курсива, подчёркнутого, зачёркнутого;
+// конец своего цвета (начало — 0xE100 + номер цвета), конец правки букв (начало — 0xE200 + номер правки)
+constexpr char16_t kBoldOn = 0xE000, kBoldOff = 0xE001, kItalicOn = 0xE002, kItalicOff = 0xE003, kUnderOn = 0xE004, kUnderOff = 0xE005,
+                   kStrikeOn = 0xE006, kStrikeOff = 0xE007, kColorOff = 0xE0FF, kLetterOff = 0xE0FE;
+bool isMark(QChar ch);
+// Текст без пометок пользователя — каким он будет на странице
+QString plain(const QString &text);
+struct LetterFix { double sizePercent = 100, angle = 0, shiftPx = 0; bool operator==(const LetterFix &) const = default; };
+struct Marked { QString text; QStringList colors; QList<LetterFix> letters; };
+// **жирный**, //курсив//, __подчёркнутый__, {s}зачёркнутый{/s}, {#ff3300}цвет{/}, {=120%,-8°,4px}буквы{/=} → служебные метки
+Marked markStyles(const QString &text);
+struct Prepared { QString text; QStringList missing; };
+// Подогнать текст под шрифт: регистр, замена знаков, которых нет в шрифте; переносы по Enter сохраняются
+Prepared prepareText(const QString &text, const QString &fontPath, bool upper);
+
 // Кирпичики (открыты для автотестов)
 QList<int> hyphenPoints(const QString &word);
 struct Piece { QString text; bool space = false; bool soft = false; };

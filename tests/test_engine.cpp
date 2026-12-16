@@ -331,6 +331,70 @@ GoldenResult runGolden(const QString &dir, const QString &fontDir) {
     }
     return res;
 }
+// Эталон подготовки текста и пометок (tools/old_text_gen.py)
+GoldenResult runTextGolden(const QString &file, const QString &fontDir, const QString &ownDir) {
+    GoldenResult res;
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly)) {
+        res.bad = 1;
+        res.notes << "нет файла " + file;
+        return res;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+    auto note = [&](const QString &what) {
+        ++res.bad;
+        if (res.notes.size() < 8)
+            res.notes << what;
+    };
+    for (const QJsonValue &v : root["marks"].toArray()) {
+        const QJsonObject c = v.toObject();
+        const Typeset::Marked m = Typeset::markStyles(c["text"].toString());
+        ++res.checked;
+        QStringList colors;
+        for (const QJsonValue &x : c["colors"].toArray())
+            colors << x.toString();
+        bool ok = m.text == c["marked"].toString() && m.colors == colors && m.letters.size() == c["letters"].toArray().size()
+                  && Typeset::plain(c["text"].toString()) == c["plain"].toString();
+        for (int k = 0; ok && k < m.letters.size(); ++k) {
+            const QJsonArray l = c["letters"].toArray()[k].toArray();
+            ok = m.letters[k].sizePercent == l[0].toDouble() && m.letters[k].angle == l[1].toDouble() && m.letters[k].shiftPx == l[2].toDouble();
+        }
+        if (!ok)
+            note("пометки: «" + c["text"].toString() + "»");
+    }
+    for (const QJsonValue &v : root["glyphs"].toArray()) {
+        const QJsonObject c = v.toObject();
+        const QString path = (c["own"].toBool() ? ownDir : fontDir) + "/" + c["font"].toString();
+        if (!QFile::exists(path)) {
+            ++res.skipped;
+            continue;
+        }
+        const auto font = fontAt(path, 48);
+        const QJsonObject has = c["has"].toObject();
+        for (auto it = has.begin(); it != has.end(); ++it) {
+            ++res.checked;
+            const QList<uint> u = it.key().toUcs4();
+            if (font->draws(u.first()) != it.value().toBool())
+                note(QString("%1: знак «%2» (U+%3): у нас %4").arg(c["font"].toString(), it.key()).arg(u.first(), 4, 16, QLatin1Char('0')).arg(font->draws(u.first()) ? "есть" : "нет"));
+        }
+    }
+    for (const QJsonValue &v : root["prepare"].toArray()) {
+        const QJsonObject c = v.toObject();
+        const QString path = (c["own"].toBool() ? ownDir : fontDir) + "/" + c["font"].toString();
+        if (!QFile::exists(path)) {
+            ++res.skipped;
+            continue;
+        }
+        const Typeset::Prepared p = Typeset::prepareText(c["text"].toString(), path, c["upper"].toBool());
+        QStringList missing;
+        for (const QJsonValue &x : c["missing"].toArray())
+            missing << x.toString();
+        ++res.checked;
+        if (p.text != c["out"].toString() || p.missing != missing)
+            note(QString("%1 %2: «%3» → «%4», у старого «%5»").arg(c["font"].toString(), c["upper"].toBool() ? "заглавными" : "как есть", c["text"].toString(), p.text, c["out"].toString()));
+    }
+    return res;
+}
 QImage decoded(const QByteArray &d) {
     QImage img;
     img.loadFromData(d);
@@ -1380,6 +1444,21 @@ private slots:
             const GoldenResult r = runGolden(dir, fonts);
             qInfo().noquote() << QString("Раскладка (%1): сверено %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(r.checked).arg(r.bad).arg(r.skipped);
             QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        }
+    }
+    void textPrepareLikeOldTransbik() {
+        const QString own = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts");
+        const GoldenResult r = runTextGolden(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/text.json"), own, own);
+        qInfo().noquote() << QString("Подготовка текста и пометки (Inter): сверено %1, не совпало %2, пропущено %3").arg(r.checked).arg(r.bad).arg(r.skipped);
+        QVERIFY2(r.bad == 0, qPrintable(r.notes.join("\n")));
+        QVERIFY(r.checked > 100 && r.skipped == 0);
+        const QString dirs = qEnvironmentVariable("TRANSBIK_GOLDEN_LOCAL"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        for (const QString &dir : dirs.split(';', Qt::SkipEmptyParts)) {
+            if (fonts.isEmpty() || !QFile::exists(dir + "/text.json"))
+                continue;
+            const GoldenResult l = runTextGolden(dir + "/text.json", fonts, own);
+            qInfo().noquote() << QString("Подготовка текста и пометки (%1): сверено %2, не совпало %3, пропущено %4").arg(QFileInfo(dir).fileName()).arg(l.checked).arg(l.bad).arg(l.skipped);
+            QVERIFY2(l.bad == 0, qPrintable(l.notes.join("\n")));
         }
     }
 };

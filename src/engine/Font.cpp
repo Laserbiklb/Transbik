@@ -66,6 +66,15 @@ bool FontFace::hasGlyph(char32_t ch) const {
     return FT_Get_Char_Index(d->face, ch) != 0;
 }
 
+bool FontFace::draws(char32_t ch) const {
+    if (QChar::isSpace(ch))
+        return true;
+    if (!hasGlyph(ch))
+        return false;
+    // знак в шрифте числится, но пустой (нулевой ширины) — старый код считал, что его нет
+    return bbox(QString::fromUcs4(&ch, 1)).width() > 0;
+}
+
 namespace {
 struct Glyph {
     FT_UInt index;

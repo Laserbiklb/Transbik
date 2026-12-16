@@ -18,6 +18,8 @@ public:
     // Рамка текста от базовой линии — как font.getbbox(text, anchor="ls"): слева, сверху, справа, снизу
     QRect bbox(const QString &text) const;
     bool hasGlyph(char32_t ch) const;
+    // Нарисуется ли знак этим шрифтом — как has_glyph у старого кода (пробел считается нарисованным)
+    bool draws(char32_t ch) const;
 
 private:
     FontFace() = default;

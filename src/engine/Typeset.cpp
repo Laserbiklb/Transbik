@@ -1,4 +1,5 @@
 #include "Typeset.h"
+#include <QHash>
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
@@ -13,7 +14,11 @@ const QString kVowels = QStringLiteral("аеёиоуыэюя");
 // Округление как в Python: половинки — к чётному
 int pyRound(double v) { return int(std::nearbyint(v)); }
 int fontSize(double size) { return qMax(6, pyRound(size)); }
-QStringList splitWs(const QString &text) { return text.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts); }
+// Как str.split() в Python: пробелом считается любой пробельный знак Юникода (и неразрывный пробел тоже)
+QStringList splitWs(const QString &text) {
+    static const QRegularExpression re(QStringLiteral("\\s+"), QRegularExpression::UseUnicodePropertiesOption);
+    return text.split(re, Qt::SkipEmptyParts);
+}
 
 // re.findall(r"[^-]+-+|[^-]+|-+", wd)
 QStringList hyphenParts(const QString &wd) {
@@ -136,6 +141,140 @@ double percentile25(std::vector<double> v) {
 }
 
 bool isAlpha(QChar c) { return c.isLetter(); }
+}
+
+bool isMark(QChar ch) {
+    const char16_t u = ch.unicode();
+    return (u >= kBoldOn && u <= kStrikeOff) || u == kColorOff || u == kLetterOff || (u >= 0xE100 && u <= 0xE2FF);
+}
+
+namespace {
+const QRegularExpression &userMark() {
+    static const QRegularExpression re(QStringLiteral("(\\*\\*|//|__|\\{s\\}|\\{/s\\}|\\{#[0-9a-fA-F]{6}\\}|\\{/\\}|\\{=[-0-9.,%°px]{2,40}\\}|\\{/=\\})"));
+    return re;
+}
+// re.split с захватом: куски текста вперемежку с самими пометками
+QStringList splitMarks(const QString &text) {
+    QStringList out;
+    qsizetype last = 0;
+    auto it = userMark().globalMatch(text);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out << text.mid(last, m.capturedStart() - last) << m.captured(0);
+        last = m.capturedEnd();
+    }
+    out << text.mid(last);
+    return out;
+}
+}
+
+QString plain(const QString &text) {
+    QString t = text;
+    return t.remove(userMark());
+}
+
+Marked markStyles(const QString &text) {
+    static const QString num = QStringLiteral("-?\\d+(?:[.,]\\d+)?");
+    static const QRegularExpression letter(QRegularExpression::anchoredPattern(
+        QStringLiteral("\\{=(?:(") + num + QStringLiteral(")%)?,?(?:(") + num + QStringLiteral(")°)?,?(?:(") + num + QStringLiteral(")px)?\\}")));
+    static const QRegularExpression color(QRegularExpression::anchoredPattern(QStringLiteral("\\{#[0-9a-fA-F]{6}\\}")));
+    Marked out;
+    bool bold = false, italic = false, under = false;
+    for (const QString &part : splitMarks(text)) {
+        if (part == QLatin1String("**")) {
+            bold = !bold;
+            out.text += QChar(bold ? kBoldOn : kBoldOff);
+        } else if (part == QLatin1String("//")) {
+            italic = !italic;
+            out.text += QChar(italic ? kItalicOn : kItalicOff);
+        } else if (part == QLatin1String("__")) {
+            under = !under;
+            out.text += QChar(under ? kUnderOn : kUnderOff);
+        } else if (part == QLatin1String("{s}")) {
+            out.text += QChar(kStrikeOn);
+        } else if (part == QLatin1String("{/s}")) {
+            out.text += QChar(kStrikeOff);
+        } else if (part.startsWith(QLatin1String("{#")) && color.match(part).hasMatch()) {
+            const QString c = QLatin1Char('#') + part.mid(2, 6).toLower();
+            if (!out.colors.contains(c))
+                out.colors << c;
+            out.text += QChar(char16_t(0xE100 + qMin(int(out.colors.indexOf(c)), 0xFF)));
+        } else if (part == QLatin1String("{/}")) {
+            out.text += QChar(kColorOff);
+        } else if (part == QLatin1String("{/=}")) {
+            out.text += QChar(kLetterOff);
+        } else {
+            const auto m = part.startsWith(QLatin1String("{=")) ? letter.match(part) : QRegularExpressionMatch();
+            if (m.hasMatch() && (!m.captured(1).isEmpty() || !m.captured(2).isEmpty() || !m.captured(3).isEmpty())) {
+                auto val = [&](int g, double def) { return m.captured(g).isEmpty() ? def : QString(m.captured(g)).replace(QLatin1Char(','), QLatin1Char('.')).toDouble(); };
+                const LetterFix v{qMax(20.0, qMin(400.0, val(1, 100.0))), qMax(-180.0, qMin(180.0, val(2, 0.0))), qMax(-500.0, qMin(500.0, val(3, 0.0)))};
+                if (!out.letters.contains(v))
+                    out.letters << v;
+                out.text += QChar(char16_t(0xE200 + qMin(int(out.letters.indexOf(v)), 0xFF)));
+            } else {
+                out.text += part;
+            }
+        }
+    }
+    return out;
+}
+
+Prepared prepareText(const QString &textIn, const QString &path, bool upper) {
+    static const QHash<QChar, QString> subs{{u'«', "\""}, {u'»', "\""}, {u'„', "\""}, {u'“', "\""}, {u'”', "\""}, {u'’', "'"}, {u'‘', "'"},
+                                            {u'—', "-"}, {u'–', "-"}, {u'…', "..."}, {u'ё', "е"}, {u'Ё', "Е"}, {QChar(0x00A0), " "}};
+    static const QString tildes = QStringLiteral("~～〜∼˜");
+    QStringList rows;
+    for (const QString &r : QString(textIn).remove(QLatin1Char('\r')).split(QLatin1Char('\n')))
+        rows << splitWs(r).join(QLatin1Char(' '));
+    while (!rows.isEmpty() && rows.first().isEmpty())
+        rows.removeFirst();
+    while (!rows.isEmpty() && rows.last().isEmpty())
+        rows.removeLast();
+    QStringList keep;
+    for (const QString &r : std::as_const(rows)) // несколько пустых строк подряд — один промежуток
+        if (!r.isEmpty() || (!keep.isEmpty() && !keep.last().isEmpty()))
+            keep << r;
+    QString text = keep.join(QLatin1Char('\n'));
+    if (upper)
+        text = text.toUpper();
+    Prepared out;
+    const auto font = fontAt(path, 48);
+    auto has = [&](char32_t c) { return font && font->draws(c); };
+    auto hasAll = [&](const QString &t) {
+        const QList<uint> us = t.toUcs4();
+        bool ok = !us.isEmpty();
+        for (uint x : us)
+            ok = ok && has(x);
+        return ok;
+    };
+    const QList<uint> ucs = text.toUcs4();
+    for (uint u : ucs) {
+        const char32_t c32 = u;
+        const QString ch = QString::fromUcs4(&c32, 1);
+        if (u == '\n' || (ch.size() == 1 && isMark(ch[0])) || has(u)) {
+            out.text += ch;
+            continue;
+        }
+        const QString alt = ch.size() == 1 ? subs.value(ch[0]) : QString();
+        bool altOk = !alt.isEmpty();
+        for (QChar a : alt)
+            altOk = altOk && has(a.unicode());
+        const QString up = ch.toUpper(), lo = ch.toLower();
+        if (altOk) {
+            out.text += alt;
+        } else if (up != ch && hasAll(up)) {  // «ﬁ» заглавными — «FI»: знаков может стать больше одного
+            out.text += up;
+        } else if (lo != ch && hasAll(lo)) {
+            out.text += lo;
+        } else if (tildes.contains(ch)) {
+            out.text += QLatin1Char('~'); // волнистой черты в шрифте нет — дорисуем её сами
+        } else {
+            if (!out.missing.contains(ch))
+                out.missing << ch;
+            out.text += ch;
+        }
+    }
+    return out;
 }
 
 QList<int> hyphenPoints(const QString &word) {

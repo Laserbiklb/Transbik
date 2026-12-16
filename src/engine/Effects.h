@@ -4,6 +4,7 @@
 #include "Layer.h"
 #include <QByteArray>
 #include <QHash>
+#include <memory>
 #include <vector>
 #include <QColor>
 #include <QImage>
@@ -35,10 +36,17 @@ public:
     void nextRound();
     int size() const { return int(m_items.size()); }
     int computed() const { return m_computed; } // сколько раз эффекты считались заново (для проверок)
+    int fieldsComputed() const { return m_fieldsComputed; } // сколько раз считались расстояния до края формы
+    // для самого расчёта эффектов: расстояния до края формы слоя (не зависят от настроек эффектов)
+    std::shared_ptr<void> field(const QByteArray &key);
+    void keepField(const QByteArray &key, std::shared_ptr<void> data, bool isField = true);
 private:
     friend Layer expand(const Layer &, const Style &, Cache *);
     struct Item { QList<Piece> pieces; quint64 used = 0; };
     QHash<QByteArray, Item> m_items;
+    struct FieldItem { std::shared_ptr<void> data; quint64 used = 0; };
+    QHash<QByteArray, FieldItem> m_fields;
+    int m_fieldsComputed = 0;
     quint64 m_round = 0;
     int m_computed = 0;
 };
@@ -52,6 +60,9 @@ bool anyEffects(const std::vector<Layer> &layers);
 // Вся стопка: каждый слой с эффектами (Layer::effects) заменён группой обычных слоёв. Слои с обтравкой по слою
 // с эффектами ложатся на сами буквы — под обводкой, над тенью. Так стопку видят сборщик страницы, видеокарта и PSD.
 std::vector<Layer> expandAll(const std::vector<Layer> &layers, Cache *cache = nullptr);
+
+// Только для проверок: считать расстояния до края плитками такого размера (0 — как обычно: плитками только большие картинки)
+void setFieldTileForTests(int tile);
 
 // Отпечаток настроек эффектов: одинаковые настройки — одинаковый отпечаток
 QByteArray fingerprint(const Style &style);

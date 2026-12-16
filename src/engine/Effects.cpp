@@ -1,5 +1,8 @@
 #include "Effects.h"
 #include <QRectF>
+#include <QThread>
+#include <QtConcurrent>
+#include <atomic>
 #include <QDataStream>
 #include <QIODevice>
 #include <QHash>
@@ -8,6 +11,7 @@
 #include <QPainterPath>
 #include <QPainter>
 #include <algorithm>
+#include <deque>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -48,142 +52,315 @@ bool Style::isEmpty() const {
 namespace {
 const int kSub = 3; // форма считается на сетке втрое мельче точек: край обводки выходит гладким
 
-// Квадрат расстояния до ближайшей точки множества (способ Фельценсвальба — Хуттенлохера): по столбцам, потом по строкам
+// Работа по строкам в несколько потоков: строки делятся на куски, каждый кусок считает свой поток.
+// Результат от числа потоков не зависит: каждая строка считается сама по себе.
+// cells — сколько всего точек в работе: мелкую работу делить на потоки дороже, чем сделать сразу.
+// minChunk — меньше скольких строк одному потоку не давать (у плиток строка — целый ряд плиток, там 1).
+template <typename F> void parallelRows(int rows, F &&work, qint64 cells = 1000000, int minChunk = 16) {
+    const int threads = std::max(1, QThread::idealThreadCount());
+    if (threads == 1 || rows < minChunk * 4 || cells < 200000) {
+        work(0, rows);
+        return;
+    }
+    const int chunk = std::max(minChunk, (rows + threads * 2 - 1) / (threads * 2));
+    QList<int> starts;
+    for (int y = 0; y < rows; y += chunk)
+        starts << y;
+    QtConcurrent::blockingMap(starts, [&](int y0) { work(y0, std::min(rows, y0 + chunk)); });
+}
+
+// Расстояние до ближайшей точки множества (способ Фельценсвальба — Хуттенлохера: сначала по столбцам, потом по строкам).
 // site — для каждой точки номер ближайшей точки множества (чтобы уточнить расстояние по ней)
-std::vector<float> distanceToSet(const std::vector<quint8> &set, int w, int h, std::vector<int> &site) {
+std::vector<float> distanceToSet(const std::vector<quint8> &set, int w, int h, std::vector<int> &site, bool threads) {
     const float INF = 1e20f;
-    std::vector<float> d(size_t(w) * h);
-    const int n = std::max(w, h);
-    const size_t nn = static_cast<size_t>(n);
-    std::vector<float> f(nn, 0.0f), z(nn + 1, 0.0f), out(nn, 0.0f);
-    std::vector<int> v(nn, 0), from(nn, 0);
-    std::vector<int> colSite(size_t(w) * h, -1); // ближайшая по столбцу: её строка
-    site.assign(size_t(w) * h, -1);
-    auto pass = [&](int len) {
-        int k = 0;
-        v[0] = 0;
-        z[0] = -INF;
-        z[1] = INF;
-        for (int q = 1; q < len; ++q) {
-            float s;
-            while (true) {
-                const int p = v[size_t(k)];
-                s = ((f[size_t(q)] + float(q) * q) - (f[size_t(p)] + float(p) * p)) / (2.0f * q - 2.0f * p);
-                if (s <= z[size_t(k)] && k > 0)
-                    --k;
-                else
-                    break;
-            }
-            ++k;
-            v[size_t(k)] = q;
-            z[size_t(k)] = s;
-            z[size_t(k) + 1] = INF;
+    const size_t sw = size_t(w);
+    std::vector<float> d(sw * h);
+    std::vector<int> colSite(sw * h, -1); // ближайшая по столбцу: её строка
+    site.assign(sw * h, -1);
+    // По столбцам: ближайшая точка множества сверху и снизу — двумя проходами по строкам (при равенстве — верхняя)
+    std::vector<int> last(sw, -1);
+    for (int y = 0; y < h; ++y) {
+        const quint8 *s = set.data() + size_t(y) * sw;
+        int *c = colSite.data() + size_t(y) * sw;
+        for (size_t x = 0; x < sw; ++x) {
+            if (s[x])
+                last[x] = y;
+            c[x] = last[x];
         }
-        k = 0;
-        for (int q = 0; q < len; ++q) {
-            while (z[size_t(k) + 1] < float(q))
+    }
+    std::fill(last.begin(), last.end(), -1);
+    for (int y = h - 1; y >= 0; --y) {
+        const quint8 *s = set.data() + size_t(y) * sw;
+        int *c = colSite.data() + size_t(y) * sw;
+        float *dr = d.data() + size_t(y) * sw;
+        for (size_t x = 0; x < sw; ++x) {
+            if (s[x])
+                last[x] = y;
+            const int up = c[x], dn = last[x];
+            const int pick = up < 0 ? dn : dn < 0 ? up : (y - up) <= (dn - y) ? up : dn;
+            c[x] = pick;
+            dr[x] = pick < 0 ? INF : float(y - pick) * float(y - pick);
+        }
+    }
+    // По строкам: нижняя огибающая парабол; строки независимы — считаются в несколько потоков
+    auto rowsWork = [&](int y0, int y1) {
+        std::vector<float> f(sw), z(sw + 1), out(sw);
+        std::vector<int> v(sw), from(sw);
+        for (int y = y0; y < y1; ++y) {
+            float *dr = d.data() + size_t(y) * sw;
+            std::copy(dr, dr + sw, f.begin());
+            int k = 0;
+            v[0] = 0;
+            z[0] = -INF;
+            z[1] = INF;
+            for (int q = 1; q < w; ++q) {
+                float s;
+                while (true) {
+                    const int p = v[size_t(k)];
+                    s = ((f[size_t(q)] + float(q) * q) - (f[size_t(p)] + float(p) * p)) / (2.0f * q - 2.0f * p);
+                    if (s <= z[size_t(k)] && k > 0)
+                        --k;
+                    else
+                        break;
+                }
                 ++k;
-            const int p = v[size_t(k)];
-            out[size_t(q)] = float(q - p) * (q - p) + f[size_t(p)];
-            from[size_t(q)] = p;
+                v[size_t(k)] = q;
+                z[size_t(k)] = s;
+                z[size_t(k) + 1] = INF;
+            }
+            k = 0;
+            const int *cs = colSite.data() + size_t(y) * sw;
+            int *st = site.data() + size_t(y) * sw;
+            for (int q = 0; q < w; ++q) {
+                while (z[size_t(k) + 1] < float(q))
+                    ++k;
+                const int p = v[size_t(k)];
+                dr[q] = std::sqrt(float(q - p) * (q - p) + f[size_t(p)]);
+                const int sy = cs[p];
+                st[q] = sy < 0 ? -1 : sy * w + p;
+            }
         }
     };
-    for (int x = 0; x < w; ++x) {
-        for (int y = 0; y < h; ++y)
-            f[size_t(y)] = set[size_t(y) * w + x] ? 0.0f : INF;
-        pass(h);
-        for (int y = 0; y < h; ++y) {
-            d[size_t(y) * w + x] = out[size_t(y)];
-            colSite[size_t(y) * w + x] = out[size_t(y)] < INF / 2 ? from[size_t(y)] : -1;
-        }
-    }
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x)
-            f[size_t(x)] = d[size_t(y) * w + x];
-        pass(w);
-        for (int x = 0; x < w; ++x) {
-            d[size_t(y) * w + x] = std::sqrt(out[size_t(x)]);
-            const int sx = from[size_t(x)], sy = colSite[size_t(y) * w + sx];
-            site[size_t(y) * w + x] = sy < 0 ? -1 : sy * w + sx;
-        }
-    }
+    if (threads)
+        parallelRows(h, rowsWork);
+    else
+        rowsWork(0, h);
     return d;
 }
 
-// Расстояние до края формы на мелкой сетке (kSub × kSub на точку), в точках. Внутри — меньше нуля.
-struct Field {
-    int w = 0, h = 0;            // размер в точках
-    std::vector<float> sd;       // на мелкой сетке: (w·kSub) × (h·kSub)
+// Расстояния для окна win (в точках картинки a размером w × h): мелкая сетка окна, построчно.
+// Непрозрачность на краю окна берётся настоящая, из соседних точек картинки; за краем самой картинки — пусто.
+struct Window {
+    std::vector<float> sd;
+    bool any = false, all = true; // есть ли в окне форма; всё ли окно — форма
 };
 
-Field fieldOf(const std::vector<float> &a, int w, int h) {
-    Field f;
-    f.w = w;
-    f.h = h;
-    const int W = w * kSub, H = h * kSub;
-    std::vector<quint8> in(size_t(W) * H), outSet(size_t(W) * H);
-    std::vector<float> val(size_t(W) * H);
+Window fieldWindow(const std::vector<float> &a, int w, int h, QRect win, bool threads) {
+    Window f;
+    const int W = win.width() * kSub, H = win.height() * kSub;
+    const int X0 = win.left() * kSub, Y0 = win.top() * kSub; // угол окна на мелкой сетке всей картинки
+    const size_t sW = size_t(W);
+    std::vector<quint8> in(sW * H), outSet(sW * H);
+    std::vector<float> val(sW * H);
     // непрозрачность между точками — плавно (по четырём соседним), форма — там, где она больше половины
-    auto at = [&](int x, int y) { return x < 0 || y < 0 || x >= w || y >= h ? 0.0f : a[size_t(y) * w + x]; };
-    bool any = false, all = true;
-    for (int Y = 0; Y < H; ++Y) {
-        const float sy = (Y + 0.5f) / kSub - 0.5f;
-        const int y0 = int(std::floor(sy));
-        const float ty = sy - y0;
-        for (int X = 0; X < W; ++X) {
-            const float sx = (X + 0.5f) / kSub - 0.5f;
-            const int x0 = int(std::floor(sx));
-            const float tx = sx - x0;
-            const float v = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
-            const bool inside = v >= 0.5f;
-            val[size_t(Y) * W + X] = v;
-            in[size_t(Y) * W + X] = inside;
-            outSet[size_t(Y) * W + X] = !inside;
-            any = any || inside;
-            all = all && inside;
+    std::vector<int> x0s(sW);
+    std::vector<float> txs(sW);
+    // Место мелкой точки между центрами обычных точек считается в целых числах: так оно не зависит от того,
+    // где форма лежит в картинке, и одна и та же форма всегда даёт одни и те же эффекты.
+    auto place = [](int fine, int &cell, float &frac) {
+        const int num = 2 * fine + 1 - kSub, den = 2 * kSub; // (fine + 0,5) / kSub − 0,5 = num / den
+        cell = num >= 0 ? num / den : -((-num + den - 1) / den);
+        frac = float(num - cell * den) / float(den);
+    };
+    for (int X = 0; X < W; ++X)
+        place(X + X0, x0s[size_t(X)], txs[size_t(X)]);
+    std::atomic<bool> any{false}, all{true};
+    auto rowsWork = [&](int Ya, int Yb) {
+        bool anyHere = false, allHere = true;
+        for (int Y = Ya; Y < Yb; ++Y) {
+            int y0;
+            float ty;
+            place(Y + Y0, y0, ty);
+            const float *r0 = y0 >= 0 && y0 < h ? a.data() + size_t(y0) * w : nullptr;
+            const float *r1 = y0 + 1 >= 0 && y0 + 1 < h ? a.data() + size_t(y0 + 1) * w : nullptr;
+            float *vr = val.data() + size_t(Y) * sW;
+            quint8 *ir = in.data() + size_t(Y) * sW, *orow = outSet.data() + size_t(Y) * sW;
+            for (int X = 0; X < W; ++X) {
+                const int x0 = x0s[size_t(X)], x1 = x0 + 1;
+                const float tx = txs[size_t(X)];
+                const bool in0 = x0 >= 0 && x0 < w, in1 = x1 >= 0 && x1 < w;
+                const float a00 = r0 && in0 ? r0[x0] : 0.0f, a10 = r0 && in1 ? r0[x1] : 0.0f;
+                const float a01 = r1 && in0 ? r1[x0] : 0.0f, a11 = r1 && in1 ? r1[x1] : 0.0f;
+                const float v = (a00 * (1 - tx) + a10 * tx) * (1 - ty) + (a01 * (1 - tx) + a11 * tx) * ty;
+                const bool inside = v >= 0.5f;
+                vr[X] = v;
+                ir[X] = inside;
+                orow[X] = !inside;
+                anyHere = anyHere || inside;
+                allHere = allHere && inside;
+            }
         }
-    }
-    f.sd.assign(size_t(W) * H, 1e9f);
-    if (!any)
-        return f;
+        if (anyHere)
+            any = true;
+        if (!allHere)
+            all = false;
+    };
+    if (threads)
+        parallelRows(H, rowsWork);
+    else
+        rowsWork(0, H);
+    f.any = any;
+    f.all = all;
+    if (!f.any || f.all)
+        return f; // всё окно пустое или всё — форма: края в нём нет
+    f.sd.resize(sW * H);
     std::vector<int> siteIn, siteOut;
-    const std::vector<float> dOut = distanceToSet(in, W, H, siteIn);
-    std::vector<float> dIn;
-    if (!all)
-        dIn = distanceToSet(outSet, W, H, siteOut);
+    const std::vector<float> dOut = distanceToSet(in, W, H, siteIn, threads);
+    const std::vector<float> dIn = distanceToSet(outSet, W, H, siteOut, threads);
     // Край проходит не ровно посередине между соседними мелкими точками: насколько ближайшая точка формы отстоит
     // от края, видно по её непрозрачности (0,5 — на самом краю) и по тому, как быстро непрозрачность меняется рядом
     auto toEdge = [&](int k) {
         const int X = k % W, Y = k / W;
-        auto v = [&](int x, int y) { return val[size_t(std::clamp(y, 0, H - 1)) * W + size_t(std::clamp(x, 0, W - 1))]; };
+        auto v = [&](int x, int y) { return val[size_t(std::clamp(y, 0, H - 1)) * sW + size_t(std::clamp(x, 0, W - 1))]; };
         const float gx = (v(X + 1, Y) - v(X - 1, Y)) / 2.0f, gy = (v(X, Y + 1) - v(X, Y - 1)) / 2.0f;
         const float g = std::sqrt(gx * gx + gy * gy);
         const float off = g > 1e-4f ? std::abs(val[size_t(k)] - 0.5f) / g : 0.5f;
         return std::min(off, 1.0f); // в мелких точках
     };
-    for (size_t k = 0; k < f.sd.size(); ++k) {
-        if (in[k])
-            f.sd[k] = all || siteOut[k] < 0 ? -1e9f : -(dIn[k] - toEdge(siteOut[k])) / kSub;
+    auto finish = [&](int Ya, int Yb) {
+        for (size_t k = size_t(Ya) * sW; k < size_t(Yb) * sW; ++k) {
+            if (in[k])
+                f.sd[k] = siteOut[k] < 0 ? -1e9f : -(dIn[k] - toEdge(siteOut[k])) / kSub;
+            else
+                f.sd[k] = siteIn[k] < 0 ? 1e9f : (dOut[k] - toEdge(siteIn[k])) / kSub;
+        }
+    };
+    if (threads)
+        parallelRows(H, finish);
+    else
+        finish(0, H);
+    return f;
+}
+
+// Расстояние до края формы на мелкой сетке (kSub × kSub на точку), в точках. Внутри — меньше нуля.
+// Хранится плитками: плитка, в которой и рядом с которой края нет, не хранится вовсе (она вся «далеко снаружи» или
+// «далеко внутри»). Небольшая форма — одна плитка на всё. Большая картинка считается плитками по 128 точек с запасом
+// вокруг каждой: расстояния верны до этого запаса, дальше эффектам они и не нужны.
+struct Field {
+    int w = 0, h = 0;            // размер в точках
+    int pad = 0;                 // запас вокруг картинки слоя, с которым поле посчитано, точки
+    int tile = 0, cols = 0, rows = 0;
+    std::vector<std::vector<float>> data; // у плитки с краем — её мелкая сетка построчно; иначе пусто
+    std::vector<float> flat;              // у плитки без края — одно число на всю плитку
+    QRect tileRect(int i) const {
+        const int x = (i % cols) * tile, y = (i / cols) * tile;
+        return QRect(x, y, std::min(tile, w - x), std::min(tile, h - y));
+    }
+    // значение в мелкой точке (X, Y)
+    float at(int X, int Y) const {
+        const int px = X / kSub, py = Y / kSub, i = (py / tile) * cols + px / tile;
+        if (data[size_t(i)].empty())
+            return flat[size_t(i)];
+        const QRect r = tileRect(i);
+        return data[size_t(i)][size_t(Y - r.top() * kSub) * (size_t(r.width()) * kSub) + size_t(X - r.left() * kSub)];
+    }
+};
+
+int g_tileForTests = 0;
+
+// halo — до какого расстояния (в точках) поле должно быть верным, когда оно считается плитками
+Field fieldOf(const std::vector<float> &a, int w, int h, int halo = 0) {
+    Field f;
+    f.w = w;
+    f.h = h;
+    const bool tiled = g_tileForTests > 0 || qint64(w) * h > 600000;
+    f.tile = !tiled ? std::max(w, h) : g_tileForTests > 0 ? g_tileForTests : 128;
+    f.cols = (w + f.tile - 1) / f.tile;
+    f.rows = (h + f.tile - 1) / f.tile;
+    const int n = f.cols * f.rows;
+    f.data.resize(size_t(n));
+    f.flat.assign(size_t(n), 1e9f);
+    auto one = [&](int i) {
+        const QRect t = f.tileRect(i);
+        const QRect win = tiled ? t.adjusted(-halo, -halo, halo, halo).intersected(QRect(0, 0, w, h)) : t;
+        Window wd = fieldWindow(a, w, h, win, !tiled);
+        if (!wd.any || wd.all) {
+            f.flat[size_t(i)] = wd.all && wd.any ? -1e9f : 1e9f;
+            return;
+        }
+        if (win == t) {
+            f.data[size_t(i)] = std::move(wd.sd);
+            return;
+        }
+        // из окна с запасом берём саму плитку; если край от неё дальше запаса — хранить нечего
+        const size_t tw = size_t(t.width()) * kSub, th = size_t(t.height()) * kSub, ww = size_t(win.width()) * kSub;
+        const size_t ox = size_t(t.left() - win.left()) * kSub, oy = size_t(t.top() - win.top()) * kSub;
+        std::vector<float> part(tw * th);
+        float lo = 1e9f, hi = -1e9f;
+        for (size_t y = 0; y < th; ++y) {
+            const float *src = wd.sd.data() + (y + oy) * ww + ox;
+            std::copy(src, src + tw, part.begin() + qsizetype(y * tw));
+            for (size_t x = 0; x < tw; ++x) {
+                lo = std::min(lo, src[x]);
+                hi = std::max(hi, src[x]);
+            }
+        }
+        if (lo >= float(halo))
+            f.flat[size_t(i)] = 1e9f;
+        else if (hi <= -float(halo))
+            f.flat[size_t(i)] = -1e9f;
         else
-            f.sd[k] = siteIn[k] < 0 ? 1e9f : (dOut[k] - toEdge(siteIn[k])) / kSub;
+            f.data[size_t(i)] = std::move(part);
+    };
+    if (tiled && n > 1 && QThread::idealThreadCount() > 1) {
+        QList<int> ids;
+        for (int i = 0; i < n; ++i)
+            ids << i;
+        QtConcurrent::blockingMap(ids, one);
+    } else {
+        for (int i = 0; i < n; ++i)
+            one(i);
     }
     return f;
 }
 
 // Какая доля каждой точки лежит не дальше t от края формы (t > 0 — шире формы, t < 0 — уже). Край сглажен.
-std::vector<float> coverage(const Field &f, float t) {
-    std::vector<float> c(size_t(f.w) * f.h);
-    const int W = f.w * kSub;
-    for (int y = 0; y < f.h; ++y)
-        for (int x = 0; x < f.w; ++x) {
-            float sum = 0;
-            for (int j = 0; j < kSub; ++j)
-                for (int i = 0; i < kSub; ++i) {
-                    const float v = 0.5f + (t - f.sd[size_t(y * kSub + j) * W + size_t(x * kSub + i)]) * kSub;
-                    sum += v < 0 ? 0 : v > 1 ? 1 : v;
-                }
-            c[size_t(y) * f.w + x] = sum / (kSub * kSub);
+// Поле может быть посчитано с бóльшим запасом вокруг картинки, чем нужно сейчас: off — на сколько точек отступить
+// от его угла, w × h — размер нужной части.
+std::vector<float> coverage(const Field &f, float t, int off, int w, int h) {
+    std::vector<float> c(size_t(w) * h);
+    // плитки не пересекаются — считаются в несколько потоков (строками плиток)
+    parallelRows(f.rows, [&](int r0, int r1) {
+    for (int i = r0 * f.cols; i < r1 * f.cols; ++i) {
+        const QRect tr = f.tileRect(i);
+        const QRect part = tr.translated(-off, -off).intersected(QRect(0, 0, w, h)); // в точках нужной части
+        if (part.isEmpty())
+            continue;
+        const std::vector<float> &d = f.data[size_t(i)];
+        if (d.empty()) {
+            if (f.flat[size_t(i)] < 0) // далеко внутри формы — закрашено целиком; далеко снаружи — пусто (уже ноль)
+                for (int y = part.top(); y <= part.bottom(); ++y)
+                    std::fill_n(c.begin() + qsizetype(size_t(y) * w + size_t(part.left())), part.width(), 1.0f);
+            continue;
         }
+        const size_t tw = size_t(tr.width()) * kSub;
+        for (int y = part.top(); y <= part.bottom(); ++y) {
+            const float *rows[kSub];
+            for (int j = 0; j < kSub; ++j)
+                rows[j] = d.data() + size_t((y + off - tr.top()) * kSub + j) * tw + size_t(part.left() + off - tr.left()) * kSub;
+            float *out = c.data() + size_t(y) * w + size_t(part.left());
+            for (int x = 0; x < part.width(); ++x) {
+                float sum = 0;
+                for (int j = 0; j < kSub; ++j)
+                    for (int k = 0; k < kSub; ++k) {
+                        const float v = 0.5f + (t - rows[j][x * kSub + k]) * kSub;
+                        sum += v < 0 ? 0 : v > 1 ? 1 : v;
+                    }
+                out[x] = sum / (kSub * kSub);
+            }
+        }
+    }
+    }, qint64(w) * h, 1);
     return c;
 }
 
@@ -192,21 +369,24 @@ void boxPass(std::vector<float> &a, int w, int h, int r, bool horizontal) {
     if (r <= 0)
         return;
     const int len = horizontal ? w : h, lines = horizontal ? h : w;
-    std::vector<float> line(static_cast<size_t>(len));
     const float k = 1.0f / (2 * r + 1);
-    for (int l = 0; l < lines; ++l) {
-        auto ref = [&](int i) -> float & { return horizontal ? a[size_t(l) * w + i] : a[size_t(i) * w + l]; };
-        for (int i = 0; i < len; ++i)
-            line[size_t(i)] = ref(i);
-        double acc = 0;
-        for (int i = -r; i <= r; ++i)
-            acc += i >= 0 && i < len ? line[size_t(i)] : 0.0f;
-        for (int i = 0; i < len; ++i) {
-            ref(i) = float(acc * k);
-            const int add = i + r + 1, sub = i - r;
-            acc += (add < len ? line[size_t(add)] : 0.0f) - (sub >= 0 ? line[size_t(sub)] : 0.0f);
+    // строки (или столбцы) независимы — считаются в несколько потоков
+    parallelRows(lines, [&](int l0, int l1) {
+        std::vector<float> line(static_cast<size_t>(len));
+        for (int l = l0; l < l1; ++l) {
+            auto ref = [&](int i) -> float & { return horizontal ? a[size_t(l) * w + i] : a[size_t(i) * w + l]; };
+            for (int i = 0; i < len; ++i)
+                line[size_t(i)] = ref(i);
+            double acc = 0;
+            for (int i = -r; i <= r; ++i)
+                acc += i >= 0 && i < len ? line[size_t(i)] : 0.0f;
+            for (int i = 0; i < len; ++i) {
+                ref(i) = float(acc * k);
+                const int add = i + r + 1, sub = i - r;
+                acc += (add < len ? line[size_t(add)] : 0.0f) - (sub >= 0 ? line[size_t(sub)] : 0.0f);
+            }
         }
-    }
+    }, qint64(w) * h);
 }
 void gaussian(std::vector<float> &a, int w, int h, double sigma) {
     if (sigma < 0.3)
@@ -232,27 +412,47 @@ std::vector<float> shifted(const std::vector<float> &a, int w, int h, double dx,
     std::vector<float> o(a.size());
     const int ix = int(std::floor(dx)), iy = int(std::floor(dy));
     const float fx = float(dx - ix), fy = float(dy - iy);
-    auto at = [&](int x, int y) { return x < 0 || y < 0 || x >= w || y >= h ? 0.0f : a[size_t(y) * w + x]; };
-    for (int y = 0; y < h; ++y)
+    parallelRows(h, [&](int ya, int yb) {
+    for (int y = ya; y < yb; ++y) {
+        const int sy = y - iy;
+        const float *r0 = sy >= 0 && sy < h ? a.data() + size_t(sy) * w : nullptr;
+        const float *r1 = sy - 1 >= 0 && sy - 1 < h ? a.data() + size_t(sy - 1) * w : nullptr;
+        float *out = o.data() + size_t(y) * w;
         for (int x = 0; x < w; ++x) {
-            const int sx = x - ix, sy = y - iy;
-            o[size_t(y) * w + x] = (at(sx, sy) * (1 - fx) + at(sx - 1, sy) * fx) * (1 - fy) + (at(sx, sy - 1) * (1 - fx) + at(sx - 1, sy - 1) * fx) * fy;
+            const int sx = x - ix;
+            const bool in0 = sx >= 0 && sx < w, in1 = sx - 1 >= 0 && sx - 1 < w;
+            const float v00 = r0 && in0 ? r0[sx] : 0.0f, v10 = r0 && in1 ? r0[sx - 1] : 0.0f;
+            const float v01 = r1 && in0 ? r1[sx] : 0.0f, v11 = r1 && in1 ? r1[sx - 1] : 0.0f;
+            out[x] = (v00 * (1 - fx) + v10 * fx) * (1 - fy) + (v01 * (1 - fx) + v11 * fx) * fy;
         }
+    }
+    }, qint64(w) * h);
     return o;
 }
 
 QImage solid(const std::vector<float> &alpha, int w, int h, QColor color) {
     QImage img(w, h, QImage::Format_RGBA8888);
-    for (int y = 0; y < h; ++y) {
-        uchar *row = img.scanLine(y);
+    const uchar r = uchar(color.red()), g = uchar(color.green()), b = uchar(color.blue());
+    const float af = color.alphaF();
+    uchar *bits = img.bits();
+    const qsizetype stride = img.bytesPerLine();
+    parallelRows(h, [&](int ya, int yb) {
+    for (int y = ya; y < yb; ++y) {
+        uchar *row = bits + stride * y;
+        const float *src = alpha.data() + size_t(y) * w;
         for (int x = 0; x < w; ++x) {
-            const float v = alpha[size_t(y) * w + x];
-            row[x * 4] = uchar(color.red());
-            row[x * 4 + 1] = uchar(color.green());
-            row[x * 4 + 2] = uchar(color.blue());
-            row[x * 4 + 3] = uchar(std::lround((v < 0 ? 0 : v > 1 ? 1 : v) * color.alphaF() * 255.0f));
+            const float v = src[x];
+            const float scaled = (v < 0 ? 0 : v > 1 ? 1 : v) * af * 255.0f;
+            int level = int(scaled); // округление до ближайшего, половина — вверх
+            if (scaled - float(level) >= 0.5f)
+                ++level;
+            row[x * 4] = r;
+            row[x * 4 + 1] = g;
+            row[x * 4 + 2] = b;
+            row[x * 4 + 3] = uchar(level);
         }
     }
+    }, qint64(w) * h);
     return img;
 }
 
@@ -508,8 +708,9 @@ float smoothNoise(double x, double y, double cell, quint32 seed) {
 
 // Потёртость: какая доля краски остаётся в каждой точке (1 — вся, 0 — стёрта). box — рамка букв (от неё размер пятен).
 // Картинка w × h может быть шире букв (с запасом под обводку): ox, oy — где в ней начало картинки букв.
+// crop — где эта картинка букв лежит в картинке слоя: мелкий рисунок привязан к слою и не «плывёт», когда форма меняется.
 // Рисунок привязан к буквам, поэтому на буквах и на обводке он один и тот же, без шва.
-std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box, int ox, int oy) {
+std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box, int ox, int oy, QPoint crop) {
     std::vector<float> keep(size_t(w) * h, 1.0f);
     const double s = std::clamp(e.strength, 0.0, 1.0);
     if (s <= 0)
@@ -522,7 +723,7 @@ std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box, int ox, i
         const double level = 0.18 + 0.42 * s;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
-                const int nx = x - ox, ny = y - oy;
+                const int nx = x - ox + crop.x(), ny = y - oy + crop.y();
                 const float n = 0.55f * smoothNoise(nx, ny, cell, e.seed) + 0.30f * smoothNoise(nx, ny, cell / 2.3, e.seed + 101) + 0.15f * smoothNoise(nx, ny, cell / 5.1, e.seed + 202);
                 keep[size_t(y) * w + x] = std::clamp(float((n - level) * 14.0 + 0.5), 0.0f, 1.0f);
             }
@@ -532,7 +733,8 @@ std::vector<float> wearKeep(const Effect &e, int w, int h, QRectF box, int ox, i
         // зерно: мелкие точки — часть по одной точке, часть комочками по две-три
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
-                const float fine = hash01(x - ox, y - oy, e.seed), clump = smoothNoise(x - ox, y - oy, 2.2, e.seed + 77);
+                const int nx = x - ox + crop.x(), ny = y - oy + crop.y();
+                const float fine = hash01(nx, ny, e.seed), clump = smoothNoise(nx, ny, 2.2, e.seed + 77);
                 const float n = 0.6f * fine + 0.4f * clump;
                 keep[size_t(y) * w + x] = std::clamp(float((n - (0.08 + 0.5 * s)) * 6.0 + 0.5), 0.0f, 1.0f);
             }
@@ -586,9 +788,14 @@ QString nameOf(const Effect &e) {
 }
 }
 
+void setFieldTileForTests(int tile) { g_tileForTests = tile; }
+
 std::vector<float> signedDistance(const std::vector<float> &alpha, int w, int h) {
-    const Field f = fieldOf(alpha, w, h);
-    std::vector<float> out(size_t(w) * h);
+    // одним окном на всю картинку: расстояния верны на любом удалении
+    const Window f = fieldWindow(alpha, w, h, QRect(0, 0, w, h), true);
+    std::vector<float> out(size_t(w) * h, f.any ? -1e9f : 1e9f);
+    if (f.sd.empty())
+        return out;
     const int W = w * kSub;
     for (int y = 0; y < h; ++y)
         for (int x = 0; x < w; ++x)
@@ -596,11 +803,50 @@ std::vector<float> signedDistance(const std::vector<float> &alpha, int w, int h)
     return out;
 }
 
+namespace {
+QList<Piece> renderWith(const QImage &imageIn, QPoint pos, const Style &style, Cache *cache, const QByteArray &shapeKey);
+}
+
 QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
+    return renderWith(imageIn, pos, style, nullptr, {});
+}
+
+namespace {
+QList<Piece> renderWith(const QImage &imageIn, QPoint pos, const Style &style, Cache *cache, const QByteArray &shapeKey) {
     QList<Piece> pieces;
     if (imageIn.isNull())
         return pieces;
-    const QImage image = imageIn.format() == QImage::Format_RGBA8888 ? imageIn : imageIn.convertToFormat(QImage::Format_RGBA8888);
+    QImage image = imageIn.format() == QImage::Format_RGBA8888 ? imageIn : imageIn.convertToFormat(QImage::Format_RGBA8888);
+    // Работаем только с видимой частью слоя: у слоя кистей размером со страницу и парой мазков эффекты считаются
+    // по мазкам, а не по всей странице. crop — где видимая часть лежит в картинке слоя.
+    QPoint crop;
+    {
+        int x0 = image.width(), y0 = image.height(), x1 = -1, y1 = -1;
+        for (int y = 0; y < image.height(); ++y) {
+            const uchar *row = image.constScanLine(y);
+            int first = -1, last = -1;
+            for (int x = 0; x < image.width(); ++x)
+                if (row[x * 4 + 3]) {
+                    if (first < 0)
+                        first = x;
+                    last = x;
+                }
+            if (first < 0)
+                continue;
+            x0 = std::min(x0, first);
+            x1 = std::max(x1, last);
+            y0 = std::min(y0, y);
+            y1 = y;
+        }
+        if (x1 < 0)
+            return pieces; // слой пустой: ни букв, ни эффектов
+        const QRect box(QPoint(x0, y0), QPoint(x1, y1));
+        if (box != image.rect()) {
+            image = image.copy(box);
+            crop = box.topLeft();
+            pos += crop;
+        }
+    }
     // первая обводка: на сколько она выступает за край букв (от этого края начинается вторая обводка)
     const Effect *stroke1 = nullptr, *overlay = nullptr, *gradient = nullptr, *pattern = nullptr, *satin = nullptr, *innerGlow = nullptr, *innerShadow = nullptr,
                  *bevel = nullptr, *wear = nullptr;
@@ -659,33 +905,98 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         for (int x = 0; x < image.width(); ++x)
             a[size_t(y + pad) * w + size_t(x + pad)] = row[x * 4 + 3] / 255.0f;
     }
-    Field field;
-    if (needField)
-        field = fieldOf(a, w, h);
+    // Расстояния до края формы зависят только от самой формы, а не от настроек эффектов. С памятью готового они считаются
+    // один раз на форму (с запасом вокруг, округлённым вверх до 16 точек) — тогда правка толщины обводки их не пересчитывает.
+    std::shared_ptr<const Field> fieldKeep;
+    if (needField) {
+        const int fieldPad = cache ? (pad + 15) / 16 * 16 : pad;
+        // до какого расстояния от края поле должно быть верным: самая далёкая обводка, тень (это уже в запасе pad),
+        // обводка внутрь и тиснение
+        int halo = std::max({pad, stroke1 ? int(std::ceil(stroke1->size)) + 2 : 0, bevel ? int(std::ceil(bevel->size)) + 2 : 0});
+        if (cache)
+            halo = (halo + 15) / 16 * 16;
+        QByteArray key;
+        if (cache) {
+            const bool tiled = g_tileForTests > 0 || qint64(image.width() + 2 * fieldPad) * (image.height() + 2 * fieldPad) > 600000;
+            key = shapeKey + QByteArray::number(fieldPad) + (tiled ? "/" + QByteArray::number(halo) : QByteArray());
+            fieldKeep = std::static_pointer_cast<const Field>(cache->field(key));
+        }
+        if (!fieldKeep) {
+            auto made = std::make_shared<Field>();
+            if (fieldPad == pad) {
+                *made = fieldOf(a, w, h, halo);
+            } else {
+                const int fw = image.width() + 2 * fieldPad, fh = image.height() + 2 * fieldPad;
+                std::vector<float> wide(size_t(fw) * fh, 0.0f);
+                for (int y = 0; y < image.height(); ++y) {
+                    const uchar *row = image.constScanLine(y);
+                    for (int x = 0; x < image.width(); ++x)
+                        wide[size_t(y + fieldPad) * fw + size_t(x + fieldPad)] = row[x * 4 + 3] / 255.0f;
+                }
+                *made = fieldOf(wide, fw, fh, halo);
+            }
+            made->pad = fieldPad;
+            fieldKeep = made;
+            if (cache)
+                cache->keepField(key, std::const_pointer_cast<Field>(made));
+        }
+    }
+    static const Field kNoField;
+    const Field &field = fieldKeep ? *fieldKeep : kNoField;
+    const int fieldOff = field.pad - pad; // на сколько поле шире нужного
     // форма, расширенная на t точек; при t = 0 — сама форма, точь-в-точь как у букв (чтобы края совпадали)
-    auto grown = [&](double t) { return t == 0 ? a : coverage(field, float(t)); };
-    // то же с острыми углами: контур формы строится один раз, при первой надобности
+    auto grown = [&](double t) { return t == 0 ? a : coverage(field, float(t), fieldOff, w, h); };
+    // То же с острыми углами. Контур формы строится один раз на форму (всегда с запасом в одну точку вокруг картинки,
+    // чтобы результат не зависел от того, какой запас нужен эффектам), потом только сдвигается на место.
     QPainterPath outline;
     bool outlined = false;
-    auto grownFor = [&](double t, bool sharp) {
-        if (!sharp || t == 0)
-            return grown(t);
+    // одна и та же расширенная форма нужна нескольким эффектам (край первой обводки — и ей, и второй, и объёму): считаем один раз
+    std::deque<std::pair<std::pair<double, bool>, std::vector<float>>> grownMemo; // очередь: ссылки на запомненное не портятся, когда добавляется новое
+    auto grownFor = [&](double t, bool sharp) -> const std::vector<float> & {
+        if (t == 0)
+            return a;
+        for (const auto &m : grownMemo)
+            if (m.first.first == t && m.first.second == sharp)
+                return m.second;
+        if (!sharp) {
+            grownMemo.push_back({{t, sharp}, grown(t)});
+            return grownMemo.back().second;
+        }
         if (!outlined) {
-            outline.setFillRule(Qt::OddEvenFill);
-            for (const QPolygonF &loop : traceContours(a, w, h)) {
-                outline.addPolygon(simplified(loop, 0.3));
-                outline.closeSubpath();
+            std::shared_ptr<const QPainterPath> base;
+            const QByteArray key = shapeKey + "outline";
+            if (cache)
+                base = std::static_pointer_cast<const QPainterPath>(cache->field(key));
+            if (!base) {
+                const int tw = image.width() + 2, th = image.height() + 2;
+                std::vector<float> tight(size_t(tw) * th, 0.0f);
+                for (int y = 0; y < image.height(); ++y) {
+                    const uchar *row = image.constScanLine(y);
+                    for (int x = 0; x < image.width(); ++x)
+                        tight[size_t(y + 1) * tw + size_t(x + 1)] = row[x * 4 + 3] / 255.0f;
+                }
+                auto made = std::make_shared<QPainterPath>();
+                made->setFillRule(Qt::OddEvenFill);
+                for (const QPolygonF &loop : traceContours(tight, tw, th)) {
+                    made->addPolygon(simplified(loop, 0.3));
+                    made->closeSubpath();
+                }
+                base = made;
+                if (cache)
+                    cache->keepField(key, made, false);
             }
+            outline = base->translated(pad - 1, pad - 1);
             outlined = true;
         }
-        return grownSharp(outline, w, h, t);
+        grownMemo.push_back({{t, sharp}, grownSharp(outline, w, h, t)});
+        return grownMemo.back().second;
     };
     const bool sharp1 = stroke1 && stroke1->miter;
 
     // потёртость: одна карта «сколько краски осталось» на буквы и на первую обводку (картинка с запасом вокруг)
     std::vector<float> worn;
     if (wear)
-        worn = wearKeep(*wear, w, h, opaqueBox(a, w, h).translated(-pad, -pad), pad, pad);
+        worn = wearKeep(*wear, w, h, opaqueBox(a, w, h).translated(-pad, -pad), pad, pad, crop);
 
     // --- вокруг букв: снизу вверх, то есть с конца списка ---
     for (int i = int(style.effects.size()) - 1; i >= 0; --i) {
@@ -698,7 +1009,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
                 continue;
             // бока: буквы (вместе с первой обводкой) протянуты в сторону от света на глубину — берём самое плотное по пути
             const double rad = e.angle * 3.14159265358979323846 / 180.0, ux = -std::cos(rad), uy = std::sin(rad);
-            const std::vector<float> base = grownFor(out1, sharp1);
+            const std::vector<float> &base = grownFor(out1, sharp1);
             m = base;
             const int steps = int(std::ceil(e.depth * 2.0)); // шаг в полточки: бока без «лесенки»
             for (int k = 1; k <= steps; ++k) {
@@ -711,7 +1022,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
             if (e.size <= 0)
                 continue;
             // полоса от внешнего края первой обводки наружу
-            const std::vector<float> outer = grownFor(out1 + e.size, e.miter), inner = grownFor(out1, sharp1);
+            const std::vector<float> &outer = grownFor(out1 + e.size, e.miter), &inner = grownFor(out1, sharp1);
             m.resize(a.size());
             for (size_t k = 0; k < m.size(); ++k)
                 m[k] = std::max(0.0f, outer[k] - inner[k]);
@@ -730,7 +1041,12 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     }
 
     // --- сами буквы: картинка слоя, при наложении цвета — перекрашенная ---
-    {
+    const bool plainFill = style.fillOpacity >= 1.0 && !overlay && !gradient && !pattern && !satin && !innerGlow && !innerShadow && !bevel && !wear;
+    if (plainFill) {
+        // на самих буквах эффектов нет: кусок — сама картинка слоя, без копии (и видеокарте не нужно загружать её заново)
+        if (std::any_of(a.begin(), a.end(), [](float v) { return v > 0; }))
+            pieces.append({image, pos, Blend::Mode::Normal, 1.0, QStringLiteral("fill")});
+    } else {
         QImage fill = image.copy();
         // рамка видимой части букв в точках самой картинки (без запаса вокруг)
         const QRectF box = opaqueBox(a, w, h).translated(-pad, -pad);
@@ -835,11 +1151,10 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
         if (bevel && (bevel->opacity > 0 || bevel->opacity2 > 0)) {
             // тиснение: «высота» букв растёт от края внутрь на ширину размера, дальше — ровная площадка.
             // По наклону этой горки к свету считаем, где грань светлее ровного места, а где темнее.
-            const int W3 = w * kSub;
             std::vector<float> height(a.size());
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
-                    const float sd = field.sd[size_t(y * kSub + kSub / 2) * W3 + size_t(x * kSub + kSub / 2)];
+                    const float sd = field.at((x + fieldOff) * kSub + kSub / 2, (y + fieldOff) * kSub + kSub / 2);
                     height[size_t(y) * w + x] = std::clamp(float(-sd / bevel->size), 0.0f, 1.0f);
                 }
             gaussian(height, w, h, std::max(0.7, bevel->soften)); // сглаживаем рёбра горки (и ступеньки счёта)
@@ -889,7 +1204,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     // --- первая обводка: поверх букв ---
     if (stroke1 && stroke1->opacity > 0) {
         const double t1 = out1, t0 = out1 - stroke1->size;
-        const std::vector<float> outer = grownFor(t1, sharp1), inner = grownFor(t0, sharp1);
+        const std::vector<float> &outer = grownFor(t1, sharp1), &inner = grownFor(t0, sharp1);
         std::vector<float> m(a.size());
         for (size_t k = 0; k < m.size(); ++k)
             m[k] = std::max(0.0f, outer[k] - inner[k]);
@@ -918,6 +1233,7 @@ QList<Piece> render(const QImage &imageIn, QPoint pos, const Style &style) {
     }
     return pieces;
 }
+}
 
 QByteArray fingerprint(const Style &style) {
     QByteArray out;
@@ -945,6 +1261,22 @@ void Cache::nextRound() {
     ++m_round;
     for (auto it = m_items.begin(); it != m_items.end();)
         it = m_round - it->used > 30 ? m_items.erase(it) : std::next(it);
+    // расстояния до края нужны, только пока у слоя правят эффекты: не понадобились 30 сборок — забыты
+    for (auto it = m_fields.begin(); it != m_fields.end();)
+        it = m_round - it->used > 30 ? m_fields.erase(it) : std::next(it);
+}
+
+std::shared_ptr<void> Cache::field(const QByteArray &key) {
+    const auto it = m_fields.find(key);
+    if (it == m_fields.end())
+        return {};
+    it->used = m_round;
+    return it->data;
+}
+
+void Cache::keepField(const QByteArray &key, std::shared_ptr<void> data, bool isField) {
+    m_fields.insert(key, {std::move(data), m_round});
+    m_fieldsComputed += isField;
 }
 
 namespace {
@@ -960,13 +1292,14 @@ Layer expand(const Layer &layer, const Style &style, Cache *cache) {
     if (layer.kind != Layer::Kind::Raster || style.isEmpty() || layer.image.isNull())
         return layer;
     QList<Piece> pieces;
-    QByteArray key;
+    QByteArray key, shapeKey;
     if (cache) {
         // куски хранятся от угла картинки слоя: слой можно двигать, не пересчитывая эффекты
         QDataStream s(&key, QIODevice::WriteOnly);
         s << qint64(layer.image.cacheKey());
         if (layer.hasMask())
             s << qint64(layer.mask.cacheKey()) << (layer.maskPos - layer.pos) << layer.maskOutside;
+        shapeKey = key;
         key += fingerprint(style);
         if (auto it = cache->m_items.find(key); it != cache->m_items.end()) {
             it->used = cache->m_round;
@@ -987,7 +1320,7 @@ Layer expand(const Layer &layer, const Style &style, Cache *cache) {
                 }
             }
         }
-        pieces = render(shape, QPoint(0, 0), style);
+        pieces = renderWith(shape, QPoint(0, 0), style, cache, shapeKey);
         if (cache) {
             cache->m_items.insert(key, {pieces, cache->m_round});
             ++cache->m_computed;

@@ -37,6 +37,20 @@ Layer raster(const QString &id, QImage img, QPoint pos = {}) {
     l.pos = pos;
     return l;
 }
+// Кусок эффектов на пустом листе размером с картинку слоя (кусок занимает только видимую часть слоя)
+QImage onCanvas(const Effects::Piece &p, QSize size) {
+    QImage out(size, QImage::Format_RGBA8888);
+    out.fill(Qt::transparent);
+    for (int y = 0; y < p.image.height(); ++y) {
+        const int ty = y + p.pos.y();
+        if (ty < 0 || ty >= size.height())
+            continue;
+        const int x0 = qMax(0, -p.pos.x()), x1 = qMin(p.image.width(), size.width() - p.pos.x());
+        if (x1 > x0)
+            memcpy(out.scanLine(ty) + size_t(x0 + p.pos.x()) * 4, p.image.constScanLine(y) + size_t(x0) * 4, size_t(x1 - x0) * 4);
+    }
+    return out;
+}
 QColor at(const QImage &img, int x, int y) { return img.pixelColor(x, y); }
 bool near(QColor a, int r, int g, int b, int al, int tol = 1) {
     return qAbs(a.red() - r) <= tol && qAbs(a.green() - g) <= tol && qAbs(a.blue() - b) <= tol && qAbs(a.alpha() - al) <= tol;
@@ -2582,7 +2596,7 @@ private slots:
             st.effects << e;
             for (const Effects::Piece &p : Effects::render(img, QPoint(0, 0), st))
                 if (p.what == "fill")
-                    return p.image;
+                    return onCanvas(p, img.size());
             return QImage();
         };
         auto grad = [](G::Kind kind, double angle) {
@@ -2662,11 +2676,11 @@ private slots:
             pat.pattern = QImage(2, 2, QImage::Format_RGBA8888);
             pat.pattern.fill(QColor(255, 0, 255));
             st.effects << pat << g << color;
-            QCOMPARE(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30), QColor(10, 200, 30));
+            QCOMPARE(onCanvas(Effects::render(img, QPoint(0, 0), st)[0], img.size()).pixelColor(60, 30), QColor(10, 200, 30));
             st.effects[2].on = false;
-            QVERIFY(std::abs(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30).red() - 128) <= 3); // виден градиент
+            QVERIFY(std::abs(onCanvas(Effects::render(img, QPoint(0, 0), st)[0], img.size()).pixelColor(60, 30).red() - 128) <= 3); // виден градиент
             st.effects[1].on = false;
-            QCOMPARE(Effects::render(img, QPoint(0, 0), st)[0].image.pixelColor(60, 30), QColor(255, 0, 255));       // виден узор
+            QCOMPARE(onCanvas(Effects::render(img, QPoint(0, 0), st)[0], img.size()).pixelColor(60, 30), QColor(255, 0, 255));       // виден узор
         }
         // узор: плитка 2×2 «шахматка» повторяется от левого верхнего угла букв; масштаб 3 — клетки по 3 точки
         {
@@ -2733,7 +2747,7 @@ private slots:
             st.effects << e;
             for (const Effects::Piece &p : Effects::render(img, QPoint(0, 0), st))
                 if (p.what == "fill")
-                    return p.image;
+                    return onCanvas(p, img.size());
             return QImage();
         };
         auto force = [](const QImage &f, int x, int y) { return 1.0 - f.constScanLine(y)[x * 4] / 255.0; };
@@ -2819,7 +2833,7 @@ private slots:
             color.type = E::Type::ColorOverlay;
             color.color = QColor(0, 0, 255);
             st.effects << color << glow << shadow; // порядок в списке на это не влияет
-            const QImage f = Effects::render(img, QPoint(0, 0), st)[0].image;
+            const QImage f = onCanvas(Effects::render(img, QPoint(0, 0), st)[0], img.size());
             QCOMPARE(f.pixelColor(60 + 36, 60), QColor(255, 0, 0)); // 4 точки от края: тень
             QCOMPARE(f.pixelColor(60 + 28, 60), QColor(0, 255, 0)); // 12 точек: свечение
             QCOMPARE(f.pixelColor(60, 60), QColor(0, 0, 255));      // середина: цвет
@@ -2844,7 +2858,7 @@ private slots:
         auto fillOf = [&](const E &e) {
             for (const Effects::Piece &p : piecesOf(e))
                 if (p.what == "fill")
-                    return p.image;
+                    return onCanvas(p, img.size());
             return QImage();
         };
         auto gray = [](const QImage &f, int x, int y) { return int(f.constScanLine(y)[x * 4]); };
@@ -3326,6 +3340,19 @@ private slots:
             }
             QCOMPARE(Compositor::flatten(b, page), Compositor::flatten({bg, moved}, page));
             Layer changed = fx;
+            QCOMPARE(cache.fieldsComputed(), 1);
+            for (int step = 1; step <= 12; ++step) { // «тянем ползунок» толщины обводки
+                cache.nextRound();
+                changed.effects.effects[8].size = fx.effects.effects[8].size + step * 0.5;
+                const std::vector<Layer> live = Effects::expandAll({bg, changed}, &cache);
+                QCOMPARE(Compositor::flatten(live, page), Compositor::flatten(Effects::expandAll({bg, changed}), page)); // с памятью и без — одно и то же
+            }
+            QCOMPARE(cache.computed(), 13);
+            QVERIFY2(cache.fieldsComputed() <= 2, qPrintable(QString::number(cache.fieldsComputed()))); // расстояния до края заново не считались (разве что запас вырос)
+            cache = Effects::Cache();
+            cache.nextRound();
+            Effects::expandAll({bg, fx}, &cache);
+            changed = fx;
             changed.effects.effects[8].size += 1;
             Effects::expandAll({bg, changed}, &cache);
             QCOMPARE(cache.computed(), 2);
@@ -3347,6 +3374,235 @@ private slots:
             for (int i = 0; i < 40; ++i)
                 cache.nextRound();
             QCOMPARE(cache.size(), 0);
+        }
+    }
+
+    // ---- Скорость эффектов: надпись обычного размера, три набора — от простого к тяжёлому ----
+    void effectsSpeed() {
+        using E = Effects::Effect;
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        const auto lay = Typeset::layoutFrame("БА-БАХ!", font, QPointF(200, 95), QSizeF(310, 110));
+        QVERIFY(lay);
+        const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+        auto make = [](E::Type type, double size) {
+            E e;
+            e.type = type;
+            e.size = size;
+            return e;
+        };
+        E s1 = make(E::Type::Stroke, 6), s2 = make(E::Type::Stroke, 5), sh = make(E::Type::DropShadow, 8), gl = make(E::Type::OuterGlow, 12),
+          is = make(E::Type::InnerShadow, 5), bv = make(E::Type::Bevel, 5), gr = make(E::Type::GradientOverlay, 0), sm = s1, sm2 = s2;
+        s2.second = sm2.second = true;
+        sm.miter = sm2.miter = true;
+        sh.dx = 5;
+        sh.dy = 6;
+        sh.spread = 0.2;
+        gl.spread = 0.1;
+        is.dx = is.dy = 2;
+        gr.gradient.stops = {{0.0, QColor(255, 230, 60)}, {1.0, QColor(240, 90, 20)}};
+        struct Case { const char *name; QList<E> effects; bool operator==(const Case &o) const { return name == o.name; } };
+        const QList<Case> cases{{"одна обводка", {s1}}, {"две обводки и тень", {s1, s2, sh}}, {"две острые обводки и тень", {sm, sm2, sh}},
+                                {"тяжёлый набор (7 эффектов)", {gr, is, bv, s1, s2, sh, gl}}};
+        for (const Case &c : cases) {
+            Effects::Style st;
+            st.effects = c.effects;
+            QList<Effects::Piece> pieces;
+            QElapsedTimer timer;
+            qint64 best = std::numeric_limits<qint64>::max();
+            for (int i = 0; i < 5; ++i) {
+                timer.start();
+                pieces = Effects::render(r.layer, QPoint(0, 0), st);
+                best = std::min(best, timer.nsecsElapsed());
+            }
+            // отпечаток — по готовой картинке на пёстром фоне: он не зависит от того, как эффекты нарезаны на куски
+            QCryptographicHash h(QCryptographicHash::Sha1);
+            {
+                const QSize page(r.layer.width() + 80, r.layer.height() + 80);
+                QImage back(page, QImage::Format_RGBA8888);
+                for (int y = 0; y < page.height(); ++y)
+                    for (int x = 0; x < page.width(); ++x)
+                        back.setPixelColor(x, y, QColor((x * 5) % 256, (y * 7) % 256, (x + y) % 256));
+                Layer text = raster("t", r.layer, QPoint(40, 40));
+                const QImage flat = Compositor::flatten({raster("bg", back), Effects::expand(text, st)}, page);
+                for (int y = 0; y < flat.height(); ++y)
+                    h.addData(QByteArrayView(reinterpret_cast<const char *>(flat.constScanLine(y)), flat.width() * 4));
+                if (qEnvironmentVariableIsSet("TB_FX_DUMP"))
+                    flat.save(QString("%1/fx_%2.png").arg(qEnvironmentVariable("TB_FX_DUMP")).arg(cases.indexOf(c)));
+            }
+            qInfo().noquote() << QString("%1: %2 мс (слой %3×%4), отпечаток %5").arg(QString::fromUtf8(c.name)).arg(best / 1e6, 0, 'f', 1)
+                                     .arg(r.layer.width()).arg(r.layer.height()).arg(QString::fromLatin1(h.result().toHex().left(12)));
+            QVERIFY(!pieces.isEmpty());
+            // «Тянем ползунок»: меняется размер первого эффекта с размером, остальное то же; расстояния до края уже посчитаны
+            Effects::Cache cache;
+            Layer layer = raster("t", r.layer);
+            layer.effects = st;
+            cache.nextRound();
+            Effects::expandAll({layer}, &cache);
+            int which = 0;
+            while (which < st.effects.size() - 1 && st.effects[which].size <= 0)
+                ++which;
+            qint64 worst = 0, sum = 0;
+            const int steps = 20;
+            for (int i = 1; i <= steps; ++i) {
+                layer.effects.effects[which].size = st.effects[which].size + 0.1 * i;
+                cache.nextRound();
+                timer.start();
+                Effects::expandAll({layer}, &cache);
+                const qint64 ns = timer.nsecsElapsed();
+                worst = std::max(worst, ns);
+                sum += ns;
+            }
+            QCOMPARE(cache.computed(), steps + 1);
+            qInfo().noquote() << QString("    при правке ползунком: в среднем %1 мс, самое долгое %2 мс").arg(sum / 1e6 / steps, 0, 'f', 1).arg(worst / 1e6, 0, 'f', 1);
+        }
+    }
+
+    // ---- Эффекты на больших слоях: плитки, обрезка по видимой части; результат не зависит от места формы в слое ----
+    void effectsTilesAndCrop() {
+        using E = Effects::Effect;
+        // форма с острыми и круглыми частями, дыркой и полупрозрачным краем
+        auto shapeOn = [](QSize size, QPoint at) {
+            QImage img(size, QImage::Format_RGBA8888);
+            img.fill(Qt::transparent);
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.translate(at);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(240, 180, 30));
+            p.drawEllipse(QPointF(70, 60), 55.3, 41.7);
+            p.setBrush(QColor(40, 120, 220));
+            p.drawPolygon(QPolygonF({QPointF(110, 20), QPointF(236.5, 48), QPointF(150, 131.2), QPointF(120.4, 70)}));
+            p.setCompositionMode(QPainter::CompositionMode_Clear);
+            p.drawEllipse(QPointF(70, 60), 18, 14);
+            return img;
+        };
+        auto make = [](E::Type type, double size) {
+            E e;
+            e.type = type;
+            e.size = size;
+            return e;
+        };
+        E s1 = make(E::Type::Stroke, 9), s2 = make(E::Type::Stroke, 7), sh = make(E::Type::DropShadow, 10), gl = make(E::Type::OuterGlow, 14),
+          is = make(E::Type::InnerShadow, 6), ig = make(E::Type::InnerGlow, 9), bv = make(E::Type::Bevel, 12), vol = make(E::Type::Volume, 0), wr = make(E::Type::Wear, 0);
+        s1.position = E::Position::Center;
+        s1.color = QColor(30, 0, 60);
+        s2.second = true;
+        s2.color = Qt::white;
+        sh.dx = 7;
+        sh.dy = 9;
+        sh.spread = 0.4;
+        gl.spread = 0.3;
+        gl.color = QColor(255, 250, 150);
+        is.spread = 0.5;
+        ig.spread = 0.6;
+        ig.color = QColor(200, 255, 255);
+        vol.depth = 6;
+        E inner = make(E::Type::Stroke, 14);
+        inner.position = E::Position::Inside;
+        const QList<QList<E>> sets{{bv, is, ig, s1, s2, sh, gl}, {inner, vol, sh}, {wr, s1, s2}};
+        const QSize page(420, 300);
+        QImage back(page, QImage::Format_RGBA8888);
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                back.setPixelColor(x, y, QColor((x * 3) % 256, (y * 5) % 256, (x + 2 * y) % 256));
+        const Layer bg = raster("bg", back);
+        auto pageOf = [&](const QImage &img, QPoint pos, const QList<E> &set, Effects::Cache *cache = nullptr) {
+            Layer l = raster("shape", img, pos);
+            l.effects.effects = set;
+            return Compositor::flatten(cache ? Effects::expandAll({bg, l}, cache) : std::vector<Layer>{bg, l}, page);
+        };
+        for (int n = 0; n < sets.size(); ++n) {
+            const QList<E> &set = sets[n];
+            // тесная картинка формы; та же форма посреди большого пустого слоя; сдвинутая на некратное число точек
+            const QImage ref = pageOf(shapeOn(QSize(240, 135), QPoint(0, 0)), QPoint(90, 80), set);
+            // (у потёртости рисунок привязан к слою, а не к форме: при другом месте формы в слое он и должен быть другим)
+            if (n != 2) {
+                QCOMPARE(pageOf(shapeOn(QSize(700, 500), QPoint(203, 157)), QPoint(90 - 203, 80 - 157), set), ref);
+                QCOMPARE(pageOf(shapeOn(QSize(301, 199), QPoint(31, 22)), QPoint(90 - 31, 80 - 22), set), ref);
+            } else {
+                // потёртость: та же форма на том же месте слоя, но слой больше (пустые поля справа и снизу) — то же самое
+                QCOMPARE(pageOf(shapeOn(QSize(700, 500), QPoint(0, 0)), QPoint(90, 80), set), ref);
+            }
+            // с памятью готового (запас вокруг другой) — то же
+            Effects::Cache cache;
+            cache.nextRound();
+            QCOMPARE(pageOf(shapeOn(QSize(240, 135), QPoint(0, 0)), QPoint(90, 80), set, &cache), ref);
+            // плитками любого размера — то же, что одним куском
+            for (int tile : {16, 37, 64, 128}) {
+                Effects::setFieldTileForTests(tile);
+                const QImage tiled = pageOf(shapeOn(QSize(240, 135), QPoint(0, 0)), QPoint(90, 80), set);
+                Effects::Cache c2;
+                c2.nextRound();
+                const QImage tiledCached = pageOf(shapeOn(QSize(240, 135), QPoint(0, 0)), QPoint(90, 80), set, &c2);
+                Effects::setFieldTileForTests(0);
+                QVERIFY2(tiled == ref, qPrintable(QString("набор %1, плитка %2: не то же, что одним куском").arg(n).arg(tile)));
+                QVERIFY2(tiledCached == ref, qPrintable(QString("набор %1, плитка %2, с памятью: не то же").arg(n).arg(tile)));
+            }
+        }
+        // пустой слой с эффектами — ничего не рисует и не падает
+        {
+            QImage empty(50, 40, QImage::Format_RGBA8888);
+            empty.fill(Qt::transparent);
+            QCOMPARE(pageOf(empty, QPoint(10, 10), sets[0]), back);
+        }
+        // Скорость на больших слоях (1600×2400): слой кистей с парой мазков и сплошная картинка во весь слой
+        {
+            const QSize big(1600, 2400);
+            QImage paint(big, QImage::Format_RGBA8888);
+            paint.fill(Qt::transparent);
+            {
+                QPainter p(&paint);
+                p.setRenderHint(QPainter::Antialiasing);
+                p.setPen(QPen(QColor(220, 30, 30), 14, Qt::SolidLine, Qt::RoundCap));
+                p.drawLine(QPointF(700, 1100), QPointF(980, 1190));
+                p.drawLine(QPointF(720, 1260), QPointF(940, 1040));
+            }
+            QImage solidPic(big, QImage::Format_RGBA8888);
+            solidPic.fill(QColor(90, 160, 90));
+            Effects::Style st;
+            st.effects << s2 << sh;
+            st.effects.prepend(make(E::Type::Stroke, 9));
+            QElapsedTimer timer;
+            timer.start();
+            const QList<Effects::Piece> few = Effects::render(paint, QPoint(0, 0), st);
+            const double fewMs = timer.nsecsElapsed() / 1e6;
+            qint64 fewPx = 0;
+            for (const Effects::Piece &p : few)
+                fewPx = std::max(fewPx, qint64(p.image.width()) * p.image.height());
+            timer.start();
+            const QList<Effects::Piece> full = Effects::render(solidPic, QPoint(0, 0), st);
+            const double fullMs = timer.nsecsElapsed() / 1e6;
+            qInfo().noquote() << QString("слой 1600×2400, две обводки и тень: пара мазков — %1 мс (куски до %2 тыс. точек); сплошная картинка — %3 мс")
+                                     .arg(fewMs, 0, 'f', 1).arg(fewPx / 1000).arg(fullMs, 0, 'f', 0);
+            QVERIFY(fewPx < 400 * 400);  // куски — по мазкам, а не со всю страницу
+            {
+                // правка ползунком на сплошной картинке: расстояния до края уже есть
+                Effects::Cache cache;
+                Layer l = raster("pic", solidPic);
+                l.effects = st;
+                cache.nextRound();
+                Effects::expandAll({l}, &cache);
+                double sum = 0;
+                for (int i = 1; i <= 5; ++i) {
+                    l.effects.effects[0].size = 9 + 0.2 * i;
+                    cache.nextRound();
+                    timer.start();
+                    Effects::expandAll({l}, &cache);
+                    sum += timer.nsecsElapsed() / 1e6;
+                }
+                QCOMPARE(cache.fieldsComputed(), 1);
+                qInfo().noquote() << QString("    сплошная картинка 1600×2400 при правке ползунком: в среднем %1 мс").arg(sum / 5, 0, 'f', 0);
+            }
+            QCOMPARE(full.size(), 4);
+            // у сплошной картинки обводка — ровная рамка: проверяем толщину и угол
+            for (const Effects::Piece &p : full)
+                if (p.what == "stroke") {
+                    const QPoint o = -p.pos; // угол картинки в куске
+                    QCOMPARE(int(p.image.constScanLine(o.y() + 1200)[(o.x() - 5) * 4 + 3]), 255);
+                    QCOMPARE(int(p.image.constScanLine(o.y() + 1200)[(o.x() - 10) * 4 + 3]), 0);
+                    QCOMPARE(int(p.image.constScanLine(o.y() + 1200)[(o.x() + 3) * 4 + 3]), 0);
+                    QCOMPARE(int(p.image.constScanLine(o.y() + 2399 + 5)[(o.x() + 800) * 4 + 3]), 255);
+                }
         }
     }
 

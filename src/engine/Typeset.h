@@ -89,6 +89,7 @@ struct BubbleOptions {
     // где стоял текст оригинала: в сдвоенном пузыре фраза ляжет в ту половинку, где эта точка (или ближайшую)
     std::optional<QPointF> anchor;
     bool boldAll = false;       // вся фраза жирная
+    double angle = 0;           // наклон текста, градусы против часовой стрелки: строки идут вдоль наклона
 };
 struct BubbleLayout {
     Layout layout;              // шрифт, строки, шаг, высота букв, центр
@@ -100,6 +101,7 @@ struct BubbleLayout {
     struct Run { QString text; quint8 style = 0; };
     QList<QList<Run>> runs;
     QString boldPath;           // жирный файл той же семьи шрифта; пусто — жирный рисуется утолщением букв
+    double angle = 0;           // наклон текста (как в BubbleOptions)
 };
 // Оформление куска текста (биты)
 constexpr quint8 kStyleBold = 1, kStyleItalic = 2, kStyleUnder = 4, kStyleStrike = 8;

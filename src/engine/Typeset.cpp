@@ -2275,7 +2275,39 @@ static std::optional<BubbleLayout> layoutOne(const QString &text, const QString 
     for (int y = 0; y < m.h; ++y)
         for (int x = 0; x < m.w; ++x)
             m.bits[size_t(y) * m.w + x] = whole.at(x + x0, y + y0);
+    // Наклонный текст: поворачиваем пузырь «навстречу», раскладываем в нём строки как обычные горизонтальные,
+    // а место блока потом возвращаем на страницу. Так строки идут вдоль наклона и не вылезают за край.
+    const bool tilted = std::abs(opt.angle) >= 0.05;
+    const double rad = opt.angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
+    const double mx = (m.w - 1) / 2.0, my = (m.h - 1) / 2.0; // центр прямоугольника пузыря
+    double tx = 0, ty = 0;                                    // центр повёрнутой картинки
+    if (tilted) {
+        const int side = int(std::ceil(std::hypot(m.w, m.h))) + 2;
+        Mask t;
+        t.w = t.h = side;
+        t.bits.assign(size_t(side) * side, 0);
+        tx = ty = (side - 1) / 2.0;
+        for (int v = 0; v < side; ++v)
+            for (int u = 0; u < side; ++u) {
+                // точка (u, v) системы текста → точка пузыря на странице
+                const double du = u - tx, dv = v - ty;
+                const int px = int(std::lround(mx + du * co + dv * si)), py = int(std::lround(my - du * si + dv * co));
+                if (px >= 0 && py >= 0 && px < m.w && py < m.h)
+                    t.bits[size_t(v) * side + u] = m.bits[size_t(py) * m.w + px];
+            }
+        m = std::move(t);
+    }
+    auto back = [&](std::optional<BubbleLayout> &lay) {
+        if (!lay)
+            return;
+        lay->angle = tilted ? opt.angle : 0.0;
+        if (tilted) {
+            const double du = lay->layout.center->x() - tx, dv = lay->layout.center->y() - ty;
+            lay->layout.center = QPointF(mx + du * co + dv * si, my - du * si + dv * co);
+        }
+    };
     auto out = layoutBubbleIn(text, path, m, opt);
+    back(out);
     for (int grow = 0; !out && grow < 5; ++grow) {
         // совсем не помещается (фраза длинная, пузырь крошечный): кладём по прямоугольнику пузыря, с каждым кругом шире,
         // и помечаем, что текст не поместился, — программа покажет это человеку
@@ -2290,6 +2322,7 @@ static std::optional<BubbleLayout> layoutOne(const QString &text, const QString 
         if (out) {
             out->layout.center = *out->layout.center - QPointF(padX, padY);
             out->fits = false;
+            back(out);
         }
     }
     if (out)
@@ -2702,23 +2735,31 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
     }
     const double bh = pitch * (rows.size() - 1) + cap;
     const int pad = sw + (anyFaux ? thick : 0) + int(size * 0.6) + 6;
-    // слой стоит на целых точках страницы, дробная часть места уходит в положение букв внутри слоя
-    const double pageLeft = origin.x() + lay.center->x() - bw / 2.0 - pad, pageTop = origin.y() + lay.center->y() - bh / 2.0 - pad;
+    const bool tilted = std::abs(bl.angle) >= 0.05;
+    const double rad = bl.angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
+    // слой стоит на целых точках страницы, дробная часть места уходит в положение букв внутри слоя;
+    // у наклонного текста слой — квадрат вокруг центра блока, куда блок помещается при любом угле
+    const double halfW = tilted ? std::hypot(bw, bh) / 2.0 : bw / 2.0, halfH = tilted ? halfW : bh / 2.0;
+    const double pageLeft = origin.x() + lay.center->x() - halfW - pad, pageTop = origin.y() + lay.center->y() - halfH - pad;
     out.left = int(std::floor(pageLeft));
     out.top = int(std::floor(pageTop));
-    const double fx = pageLeft - out.left, fy = pageTop - out.top;
-    QImage layer(int(std::ceil(bw)) + 2 * pad + 2, int(std::ceil(bh)) + 2 * pad + 2, QImage::Format_RGBA8888);
+    const double cxL = origin.x() + lay.center->x() - out.left, cyL = origin.y() + lay.center->y() - out.top; // центр блока внутри слоя
+    QImage layer(int(std::ceil(2 * halfW)) + 2 * pad + 2, int(std::ceil(2 * halfH)) + 2 * pad + 2, QImage::Format_RGBA8888);
     layer.fill(Qt::transparent);
     auto pass = [&](const QColor &color, int stroke) {
         for (int i = 0; i < rows.size(); ++i) {
-            double x = pad + fx + (bw - widths[size_t(i)]) / 2.0;
-            const double baseY = pad + fy + i * pitch + cap;
+            double x = -widths[size_t(i)] / 2.0;                 // от центра блока, в системе текста
+            const double y = -bh / 2.0 + i * pitch + cap;        // базовая линия строки
             for (const auto &r : rows[i]) {
                 const bool bold = r.style & kStyleBold;
                 const bool fauxBold = bold && !boldFont;
                 const FontFace &face = bold && boldFont ? *boldFont : *font;
-                if (!r.text.trimmed().isEmpty())
-                    drawText(layer, QPointF(x + (fauxBold ? thick : 0), baseY), r.text, face, color, QStringLiteral("ls"), stroke + (fauxBold ? thick : 0));
+                if (!r.text.trimmed().isEmpty()) {
+                    const double rx = x + (fauxBold ? thick : 0);
+                    // точка начала куска: из системы текста на страницу (поворот против часовой стрелки)
+                    const QPointF at = tilted ? QPointF(cxL + rx * co + y * si, cyL - rx * si + y * co) : QPointF(cxL + rx, cyL + y);
+                    drawText(layer, at, r.text, face, color, QStringLiteral("ls"), stroke + (fauxBold ? thick : 0), tilted ? bl.angle : 0.0);
+                }
                 x += runWidth(r);
             }
         }

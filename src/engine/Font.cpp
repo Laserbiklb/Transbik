@@ -10,7 +10,9 @@
 #include FT_TRUETYPE_TABLES_H
 #include <QDir>
 #include <QFileInfo>
+#include <climits>
 #include <cmath>
+#include <cstring>
 
 namespace {
 // Округление 26.6 → точки, как макрос PIXEL в Pillow
@@ -273,11 +275,113 @@ FontFace::TextMask FontFace::mask(const QString &text, double stroke, const QStr
     return out;
 }
 
-void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke) {
+FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, double stroke, double startX, double startY) const {
+    // Ровно четверть оборота (90°, 180°, 270°): обычная прямая строка, повёрнутая перестановкой точек, — это без потерь
+    // и буквы остаются подогнанными под точки экрана, как в прямом тексте
+    const double quarters = angle / 90.0;
+    if (std::abs(quarters - std::round(quarters)) < 1e-4) {
+        TextMask m = mask(text, stroke, QStringLiteral("ls"), 0, 0);
+        const int turns = ((int(std::lround(quarters)) % 4) + 4) % 4;
+        for (int t = 0; t < turns && !m.image.isNull(); ++t) {
+            // против часовой стрелки: точка (x, y) от привязки переходит в (y, −x)
+            TextMask r;
+            const int w = m.image.width(), h = m.image.height();
+            r.image = QImage(h, w, QImage::Format_Grayscale8);
+            for (int y = 0; y < h; ++y) {
+                const uchar *src = m.image.constScanLine(y);
+                for (int x = 0; x < w; ++x)
+                    r.image.scanLine(w - 1 - x)[y] = src[x];
+            }
+            r.offsetX = m.offsetY;
+            r.offsetY = -(m.offsetX + w - 1);
+            m = r;
+        }
+        return m;
+    }
+    QMutexLocker lock(&g_ft);
+    TextMask out;
+    FT_Face face = d->face;
+    const QList<Glyph> glyphs = layoutBasic(face, d->kerning, text);
+    if (glyphs.isEmpty())
+        return out;
+    const double rad = angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
+    FT_Matrix matrix;
+    matrix.xx = FT_Fixed(std::lround(co * 65536.0));
+    matrix.xy = FT_Fixed(std::lround(-si * 65536.0));
+    matrix.yx = FT_Fixed(std::lround(si * 65536.0));
+    matrix.yy = FT_Fixed(std::lround(co * 65536.0));
+    FT_Stroker stroker = nullptr;
+    if (stroke != 0) {
+        if (FT_Stroker_New(library(), &stroker))
+            return out;
+        FT_Stroker_Set(stroker, FT_Fixed(std::round(stroke * 64)), FT_STROKER_LINECAP_ROUND, FT_STROKER_LINEJOIN_ROUND, 0);
+    }
+    struct Bit { QImage image; long left, top; };
+    std::vector<Bit> bits;
+    long pen = 0, xMin = LONG_MAX, yMin = LONG_MAX, xMax = LONG_MIN, yMax = LONG_MIN;
+    for (const Glyph &g : glyphs) {
+        // контур без подгонки под точки экрана: подгонка рассчитана на прямую строку и на повёрнутой искажает буквы
+        FT_Glyph glyph = nullptr;
+        if (!FT_Load_Glyph(face, g.index, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING) && !FT_Get_Glyph(face->glyph, &glyph)) {
+            bool ok = glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+            if (ok && stroker)
+                ok = !FT_Glyph_StrokeBorder(&glyph, stroker, 0, 1);
+            if (ok) {
+                FT_Vector delta;
+                delta.x = FT_Pos(std::lround(pen * co + startX * 64.0));
+                delta.y = FT_Pos(std::lround(pen * si - startY * 64.0));
+                ok = !FT_Glyph_Transform(glyph, &matrix, &delta) && !FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, nullptr, 1);
+            }
+            if (ok) {
+                const FT_BitmapGlyph bg = FT_BitmapGlyph(glyph);
+                if (bg->bitmap.buffer && bg->bitmap.pixel_mode == FT_PIXEL_MODE_GRAY && bg->bitmap.width > 0 && bg->bitmap.rows > 0) {
+                    Bit b;
+                    b.image = QImage(int(bg->bitmap.width), int(bg->bitmap.rows), QImage::Format_Grayscale8);
+                    for (unsigned int y = 0; y < bg->bitmap.rows; ++y)
+                        memcpy(b.image.scanLine(int(y)), bg->bitmap.buffer + qsizetype(y) * bg->bitmap.pitch, bg->bitmap.width);
+                    b.left = bg->left;
+                    b.top = -bg->top;
+                    xMin = qMin(xMin, b.left);
+                    yMin = qMin(yMin, b.top);
+                    xMax = qMax(xMax, b.left + long(bg->bitmap.width));
+                    yMax = qMax(yMax, b.top + long(bg->bitmap.rows));
+                    bits.push_back(std::move(b));
+                }
+            }
+            if (glyph)
+                FT_Done_Glyph(glyph);
+        }
+        pen += g.advance;
+    }
+    if (stroker)
+        FT_Stroker_Done(stroker);
+    if (bits.empty())
+        return out;
+    out.offsetX = int(xMin);
+    out.offsetY = int(yMin);
+    out.image = QImage(int(xMax - xMin), int(yMax - yMin), QImage::Format_Grayscale8);
+    out.image.fill(0);
+    for (const Bit &b : bits)
+        for (int y = 0; y < b.image.height(); ++y) {
+            const uchar *source = b.image.constScanLine(y);
+            uchar *target = out.image.scanLine(int(b.top - yMin) + y) + (b.left - xMin);
+            for (int x = 0; x < b.image.width(); ++x) {
+                const unsigned int a = source[x];
+                if (a > 0) {
+                    const unsigned int tmp = target[x] * (255 - a) + 128; // соседние буквы накладываются как полупрозрачные
+                    const unsigned int v = a + (((tmp >> 8) + tmp) >> 8);
+                    target[x] = target[x] > 0 ? uchar(v < 256 ? v : 255) : uchar(a);
+                }
+            }
+        }
+    return out;
+}
+
+void drawText(QImage &img, QPointF at, const QString &text, const FontFace &font, QColor inkColor, const QString &anchor, int stroke, double angle) {
     Q_ASSERT(img.format() == QImage::Format_RGBA8888);
     double ix, iy;
     const double fx = std::modf(at.x(), &ix), fy = std::modf(at.y(), &iy);
-    const FontFace::TextMask m = font.mask(text, stroke, anchor, fx, fy);
+    const FontFace::TextMask m = angle != 0 ? font.maskRotated(text, angle, stroke, fx, fy) : font.mask(text, stroke, anchor, fx, fy);
     if (m.image.isNull() || m.image.width() == 0 || m.image.height() == 0)
         return;
     const int dx = int(ix) + m.offsetX, dy = int(iy) + m.offsetY;

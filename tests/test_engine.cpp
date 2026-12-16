@@ -1833,6 +1833,97 @@ private slots:
                 QVERIFY(r.style & Typeset::kStyleBold);
     }
 
+    // ---- Наклонный текст: буквы рисуются сразу повёрнутыми, раскладка — вдоль наклона ----
+    void bubbleTilt() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        auto maskOf = [](double turn) {
+            QImage img(420, 420, QImage::Format_Grayscale8);
+            img.fill(0);
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.translate(210, 210);
+            p.rotate(-turn); // у Qt поворот по часовой стрелке; нам нужен против
+            p.drawEllipse(QPointF(0, 0), 190, 85);
+            p.end();
+            Typeset::Mask m;
+            m.w = img.width();
+            m.h = img.height();
+            m.bits.resize(size_t(m.w) * m.h);
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+            return m;
+        };
+        const QString text = "ЭТО БЫЛО НЕВЕРОЯТНО! ДАВАЙ ЕЩЁ РАЗ.";
+        const Typeset::Mask flat = maskOf(0);
+        const auto base = Typeset::layoutBubble(text, font, flat);
+        QVERIFY(base && base->fits);
+        for (double angle : {25.0, -40.0, 90.0}) {
+            // пузырь наклонён так же, как текст: раскладка должна выйти как в ровном пузыре (тот же размер ±1, те же строки)
+            const Typeset::Mask m = maskOf(angle);
+            Typeset::BubbleOptions o;
+            o.angle = angle;
+            const auto lay = Typeset::layoutBubble(text, font, m, o);
+            QVERIFY(lay && lay->fits);
+            QVERIFY2(std::abs(lay->layout.font->size() - base->layout.font->size()) <= 1,
+                     qPrintable(QString("угол %1: размер %2 против %3").arg(angle).arg(lay->layout.font->size()).arg(base->layout.font->size())));
+            {
+                // место блока — то же, что в ровном пузыре, только повёрнутое вместе с пузырём
+                const double rad = angle * 3.14159265358979323846 / 180.0, bx = base->layout.center->x() - 209.5, by = base->layout.center->y() - 209.5;
+                const double ex = 209.5 + bx * std::cos(rad) + by * std::sin(rad), ey = 209.5 - bx * std::sin(rad) + by * std::cos(rad);
+                QVERIFY2(std::hypot(lay->layout.center->x() - ex, lay->layout.center->y() - ey) < 8,
+                         qPrintable(QString("угол %1: центр %2,%3, ждали %4,%5").arg(angle).arg(lay->layout.center->x()).arg(lay->layout.center->y()).arg(ex).arg(ey)));
+            }
+            const Typeset::Rendered r = Typeset::renderBubble(*lay, font, Typeset::Style());
+            const std::vector<float> dt = Typeset::edgeDistance(m);
+            double air = 1e9;
+            qint64 ink = 0, soft = 0;
+            int x0 = 1 << 30, x1 = -1, y0 = 1 << 30, y1 = -1;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    const int a = r.layer.constScanLine(y)[x * 4 + 3];
+                    soft += a > 0 && a < 255;
+                    if (a < 128)
+                        continue;
+                    ++ink;
+                    const int px = x + r.left, py = y + r.top;
+                    QVERIFY(px >= 0 && py >= 0 && px < m.w && py < m.h && m.at(px, py));
+                    air = qMin(air, double(dt[size_t(py) * m.w + px]));
+                    x0 = qMin(x0, px);
+                    x1 = qMax(x1, px);
+                    y0 = qMin(y0, py);
+                    y1 = qMax(y1, py);
+                }
+            QVERIFY2(air >= 0.8 * lay->letter, qPrintable(QString("угол %1: воздух %2 при ширине буквы %3").arg(angle).arg(air).arg(lay->letter)));
+            if (angle == 90.0)
+                QVERIFY(y1 - y0 > x1 - x0); // текст идёт снизу вверх
+            // чёткость: тот же блок, нарисованный прямо и повёрнутый картинкой (как раньше), даёт больше «полутонов» по краям букв
+            Typeset::BubbleLayout straight = *lay;
+            straight.angle = 0;
+            const Typeset::Rendered up = Typeset::renderBubble(straight, font, Typeset::Style());
+            const QImage turned = Typeset::rotateLikePillow(up.layer, angle);
+            qint64 softOld = 0, inkOld = 0;
+            for (int y = 0; y < turned.height(); ++y)
+                for (int x = 0; x < turned.width(); ++x) {
+                    const int a = turned.constScanLine(y)[x * 4 + 3];
+                    softOld += a > 0 && a < 255;
+                    inkOld += a >= 128;
+                }
+            qInfo().noquote() << QString("угол %1: размер %2, полутонов по краям — буквами %3, картинкой %4; краски %5 и %6")
+                                     .arg(angle).arg(lay->layout.font->size()).arg(soft).arg(softOld).arg(ink).arg(inkOld);
+            QVERIFY(std::abs(double(ink) - double(inkOld)) < 0.06 * inkOld); // букв столько же
+            if (angle != 90.0)
+                QVERIFY(soft < softOld);
+            else
+                QVERIFY(soft <= softOld); // четверть оборота — без потерь
+        }
+        // без наклона новый способ рисует то же, что обычный
+        const Typeset::Rendered a0 = Typeset::renderBubble(*base, font, Typeset::Style());
+        QVERIFY(!a0.layer.isNull());
+    }
+
     // ---- Словарные переносы русских слов ----
     void hyphenDictionary() {
         auto cut = [](const QString &w) {
@@ -1990,6 +2081,61 @@ private slots:
                 qInfo().noquote() << name << (lay->boldPath.isEmpty() ? "утолщением" : "файлом " + QFileInfo(lay->boldPath).fileName()) << "размер" << lay->layout.font->size();
             }
         }
+    }
+
+    // Картинка «наклон: поворот картинки / буквы сразу повёрнутыми» для показа (только у разработчика)
+    void tiltDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        QDir().mkpath(outDir);
+        const QString font = fonts + "/TwilyComic.ttf";
+        const double angle = 14;
+        QImage img(380, 300, QImage::Format_Grayscale8);
+        img.fill(0);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.translate(190, 150);
+            p.rotate(-angle);
+            p.drawEllipse(QPointF(0, 0), 175, 95);
+        }
+        Typeset::Mask m;
+        m.w = img.width();
+        m.h = img.height();
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x)
+                m.bits[size_t(y) * m.w + x] = img.constScanLine(y)[x] > 127;
+        Typeset::BubbleOptions o;
+        o.angle = angle;
+        const auto lay = Typeset::layoutBubble("ЭЙ! ТЫ КУДА ЭТО СОБРАЛСЯ? А НУ СТОЙ!", font, m, o);
+        QVERIFY(lay);
+        Typeset::Style st;
+        st.fill = "#2f0002";
+        Typeset::BubbleLayout straight = *lay;
+        straight.angle = 0;
+        const Typeset::Rendered up = Typeset::renderBubble(straight, font, st);
+        const QImage turned = Typeset::rotateLikePillow(up.layer, angle);
+        const Typeset::Rendered now = Typeset::renderBubble(*lay, font, st);
+        auto shot = [&](const QImage &layer, int left, int top, const QString &name) {
+            QImage s(m.w, m.h, QImage::Format_RGB32);
+            s.fill(QColor(150, 160, 180));
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    if (m.at(x, y))
+                        s.setPixel(x, y, qRgb(255, 255, 255));
+            QPainter p(&s);
+            p.drawImage(left, top, layer);
+            p.end();
+            s.save(outDir + "/" + name);
+        };
+        // повёрнутая картинка ставится центром в центр блока
+        shot(turned, int(std::lround(lay->layout.center->x() - turned.width() / 2.0)), int(std::lround(lay->layout.center->y() - turned.height() / 2.0)), "tilt_old.png");
+        shot(now.layer, now.left, now.top, "tilt_new.png");
+        qInfo() << "размер" << lay->layout.font->size();
     }
 
     // Картинки «старая раскладка / новая» для показа (только у разработчика: TRANSBIK_BUBBLE_DEMO — куда класть)

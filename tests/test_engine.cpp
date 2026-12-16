@@ -4,6 +4,7 @@
 #include "engine/Export.h"
 #include "engine/Release.h"
 #include "engine/Psd.h"
+#include "engine/Font.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1154,6 +1155,54 @@ private slots:
         auto [p6, o6] = run(pages, false);
         QVERIFY(o6.ok());
         QCOMPARE(files(), QStringList({"1.png", "2.png", "3.png"}));
+    }
+    // ---- Вёрстка текста: замер букв как у старого Transbik (Pillow, «basic») ----
+    // Шрифты в проект не кладутся (чужие файлы): папка задаётся переменной TRANSBIK_TEST_FONTS.
+    void fontMetricsLikePillow() {
+        // Шрифт Inter лежит в самом проекте — на нём сверка идёт всегда, в том числе на сборке для Windows.
+        const QString fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/metrics.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonArray rows = QJsonDocument::fromJson(f.readAll()).array();
+        QVERIFY(rows.size() > 10);
+        int checked = 0, bad = 0, skipped = 0;
+        double worst = 0;
+        QString worstWhat;
+        for (const QJsonValue &rv : rows) {
+            const QJsonObject row = rv.toObject();
+            const QString path = row["own"].toBool() ? QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/") + row["font"].toString()
+                                                     : fonts + "/" + row["font"].toString();
+            if (!QFile::exists(path)) {
+                ++skipped;
+                continue;
+            }
+            const auto font = fontAt(path, row["size"].toInt());
+            QVERIFY2(font, qPrintable(path));
+            const QJsonObject lens = row["len"].toObject();
+            for (auto it = lens.begin(); it != lens.end(); ++it) {
+                const double got = font->length(it.key()), want = it.value().toDouble();
+                ++checked;
+                if (qAbs(got - want) > worst) {
+                    worst = qAbs(got - want);
+                    worstWhat = QString("%1 %2 «%3»: %4, у Pillow %5").arg(row["font"].toString()).arg(row["size"].toInt()).arg(it.key()).arg(got).arg(want);
+                }
+                bad += qAbs(got - want) > 1e-6;
+            }
+            const QJsonObject boxes = row["bbox"].toObject();
+            for (auto it = boxes.begin(); it != boxes.end(); ++it) {
+                const QJsonArray b = it.value().toArray();
+                const QRect got = font->bbox(it.key());
+                ++checked;
+                if (got.left() != b[0].toInt() || got.top() != b[1].toInt() || got.left() + got.width() != b[2].toInt() || got.top() + got.height() != b[3].toInt()) {
+                    ++bad;
+                    if (worstWhat.isEmpty() || worst < 1e-6)
+                        worstWhat = QString("%1 %2 рамка «%3»: %4 %5 %6 %7").arg(row["font"].toString()).arg(row["size"].toInt()).arg(it.key()).arg(got.left()).arg(got.top()).arg(got.left() + got.width()).arg(got.top() + got.height());
+                }
+            }
+        }
+        qInfo().noquote() << QString("Замер букв: сверено %1 чисел, не совпало %2, наибольшее отличие %3 точки, шрифтов нет: %4").arg(checked).arg(bad).arg(worst).arg(skipped);
+        QVERIFY2(checked > 0, "ни одного шрифта из набора не найдено");
+        QVERIFY2(bad == 0, qPrintable(worstWhat));
     }
 };
 

@@ -2132,7 +2132,7 @@ std::vector<Mask> splitLobes(const Mask &bubble) {
     return out;
 }
 
-std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+static std::optional<BubbleLayout> layoutBubbleFixed(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     if (opt.anchor) {
         // фраза со своим местом в оригинале: в сдвоенном пузыре — только её половинка
         const std::vector<Mask> lobes = splitLobes(whole);
@@ -2155,10 +2155,10 @@ std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &pat
     return layoutOne(text, path, whole, opt);
 }
 
-QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+static QList<BubblePart> layoutBubblePartsFixed(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     QList<BubblePart> out;
     if (opt.vertical) { // столбик не делится между половинками пузыря
-        if (auto one = layoutBubble(text, path, whole, opt))
+        if (auto one = layoutBubbleFixed(text, path, whole, opt))
             out << BubblePart{text, *one};
         return out;
     }
@@ -3164,7 +3164,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
         out.runs.append(runsOf(pick->hyph, pick->br.at[i], pick->br.at[i + 1]));
     return out;
 }
-std::optional<BubbleLayout> layoutFrame(const QString &text, const QString &path, QPointF center, QSizeF size, int align, const BubbleOptions &optIn) {
+static std::optional<BubbleLayout> layoutFrameFixed(const QString &text, const QString &path, QPointF center, QSizeF size, int align, const BubbleOptions &optIn) {
     const int w = qMax(1, int(std::floor(size.width()))), h = qMax(1, int(std::floor(size.height())));
     // рамка — прямоугольник «всё свободно»; воздуха до края нет: оригинальный текст сам занимал рамку целиком
     Mask box;
@@ -3205,6 +3205,70 @@ std::optional<BubbleLayout> layoutFrame(const QString &text, const QString &path
     return lay;
 }
 
+// Обводка под мелкие буквы (BubbleOptions::strokeForSize): раскладываем с заданной обводкой; буквы вышли мельче
+// оригинала — раскладываем заново с обводкой тоньше в той же доле (в целых точках, как она и рисуется). С тонкой
+// обводкой буквы могут стать крупнее — тогда пробуем обводку под этот размер, и берём её, только если с ней
+// буквы не мельче, чем ей положено: обводка никогда не толще своей доли и всегда совпадает с той, под которую разложено.
+template <class R, class Run, class SizeOf, class Mark>
+static R withThinStroke(const BubbleOptions &opt, Run run, SizeOf sizeOf, Mark mark) {
+    R first = run(opt);
+    const double ref = opt.strokeForSize, s = opt.stroke;
+    const int size1 = sizeOf(first);
+    if (ref <= 0 || s <= 0 || size1 <= 0 || size1 >= ref)
+        return first;
+    auto strokeFor = [&](int size) { return qMax(1.0, double(pyRound(s * qMin(1.0, size / ref)))); };
+    BubbleOptions o = opt;
+    o.stroke = strokeFor(size1);
+    if (o.stroke >= s)
+        return first;
+    R second = run(o);
+    const int size2 = sizeOf(second);
+    if (size2 <= 0)
+        return first;
+    const double sk0 = o.stroke, sk1 = strokeFor(size2);
+    if (sk1 > sk0) {
+        o.stroke = sk1;
+        R third = run(o);
+        const int size3 = sizeOf(third);
+        if (size3 > 0 && strokeFor(size3) >= sk1) {
+            mark(third, sk1);
+            return third;
+        }
+    }
+    mark(second, sk0);
+    return second;
+}
+
+std::optional<BubbleLayout> layoutFrame(const QString &text, const QString &path, QPointF center, QSizeF size, int align, const BubbleOptions &opt) {
+    using R = std::optional<BubbleLayout>;
+    return withThinStroke<R>(opt, [&](const BubbleOptions &o) { return layoutFrameFixed(text, path, center, size, align, o); },
+                             [](const R &r) { return r ? r->layout.font->size() : 0; },
+                             [](R &r, double sw) { r->strokeW = sw; });
+}
+
+std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+    using R = std::optional<BubbleLayout>;
+    return withThinStroke<R>(opt, [&](const BubbleOptions &o) { return layoutBubbleFixed(text, path, whole, o); },
+                             [](const R &r) { return r ? r->layout.font->size() : 0; },
+                             [](R &r, double sw) { r->strokeW = sw; });
+}
+
+QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
+    using R = QList<BubblePart>;
+    // у половинок пузыря обводка одна на всю фразу: по самым мелким буквам
+    return withThinStroke<R>(opt, [&](const BubbleOptions &o) { return layoutBubblePartsFixed(text, path, whole, o); },
+                             [](const R &r) {
+                                 int m = 0;
+                                 for (const BubblePart &p : r)
+                                     m = m == 0 ? p.layout.layout.font->size() : qMin(m, p.layout.layout.font->size());
+                                 return m;
+                             },
+                             [](R &r, double sw) {
+                                 for (BubblePart &p : r)
+                                     p.layout.strokeW = sw;
+                             });
+}
+
 Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &st, QPoint origin) {
     Rendered out;
     const Layout &lay = bl.layout;
@@ -3213,7 +3277,7 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
     const int size = lay.font->size();
     const std::shared_ptr<FontFace> font = lay.font;
     const double cap = lay.cap, pitch = lay.pitch;
-    const int sw = st.stroke.isEmpty() ? 0 : qMax(1, pyRound(st.strokeW));
+    const int sw = st.stroke.isEmpty() ? 0 : qMax(1, pyRound(bl.strokeW >= 0 ? bl.strokeW : st.strokeW));
     const int thick = fauxThick(cap); // утолщение, когда жирного файла нет
     // толщина волны, подчёркивания и зачёркивания — как у дефиса этого шрифта (если дефис в шрифте есть), иначе доля высоты буквы
     double lineThick = cap * 0.15;

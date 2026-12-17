@@ -4674,6 +4674,41 @@ private slots:
         QVERIFY(lay->air >= lay->letter * 0.99);
     }
 
+    // Обводка под мелкие буквы: буквы мельче оригинала — обводка тоньше в той же доле (не толще), рисуется той же толщиной
+    void strokeThinsWithSize() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        const QString text = QStringLiteral("ЕЩЁ БЫ! НАВАЛИМСЯ НА НЕЁ!");
+        Typeset::BubbleOptions fixed;
+        fixed.spacing = 1.2;
+        fixed.stroke = 6;
+        const auto thick = Typeset::layoutFrame(text, font, QPointF(200, 100), QSizeF(110, 90), 0, fixed);
+        QVERIFY(thick);
+        QCOMPARE(thick->strokeW, -1.0); // ручная обводка не меняется
+        Typeset::BubbleOptions thin = fixed;
+        thin.strokeForSize = 40; // оригинал был крупный
+        const auto lay = Typeset::layoutFrame(text, font, QPointF(200, 100), QSizeF(110, 90), 0, thin);
+        QVERIFY(lay);
+        const int size = lay->layout.font->size();
+        QVERIFY(lay->strokeW >= 1 && lay->strokeW < 6);
+        QVERIFY2(lay->strokeW <= std::round(6.0 * size / 40.0) + 1e-9, qPrintable(QString("размер %1, обводка %2").arg(size).arg(lay->strokeW)));
+        QVERIFY(size > thick->layout.font->size());
+        // строки разложены под эту обводку: шаг не меньше правила слияния обводок
+        for (int i = 1; i < lay->tops.size(); ++i)
+            QVERIFY(lay->tops[i] - lay->tops[i - 1] >= lay->layout.cap * 1.1 + lay->strokeW - 1e-6);
+        Typeset::Style st;
+        st.fill = "#000000";
+        st.stroke = "#ffffff";
+        st.strokeW = 6;
+        QCOMPARE(Typeset::renderBubble(*lay, font, st).strokeW, int(lay->strokeW));
+        // буквы не мельче оригинала — обводка как задана
+        Typeset::BubbleOptions small = fixed;
+        small.strokeForSize = 5;
+        const auto same = Typeset::layoutFrame(text, font, QPointF(200, 100), QSizeF(110, 90), 0, small);
+        QVERIFY(same);
+        QCOMPARE(same->strokeW, -1.0);
+        QCOMPARE(same->layout.font->size(), thick->layout.font->size());
+    }
+
     // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
     // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
     // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).
@@ -4724,6 +4759,8 @@ private slots:
                 o.angle = g["angle"].toDouble();
                 o.boldAll = c["boldAll"].toBool();
                 o.vertical = g["vertical"].toBool();
+                // обводка задана для букв оригинала; ручную (заданную человеком) старая программа не утончала
+                o.strokeForSize = c["strokeManual"].toBool() ? 0.0 : c["size0"].toDouble();
                 const QString align = g["align"].toString("center");
                 const int al = align == QLatin1String("left") ? -1 : align == QLatin1String("right") ? 1 : 0;
                 const QPointF center = QPointF(origin) + QPointF(g["cx"].toDouble(), g["cy"].toDouble());

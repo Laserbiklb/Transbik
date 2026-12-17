@@ -4870,6 +4870,94 @@ private slots:
         qInfo().noquote() << QString("сверено масок: %1, шрифтов: %2").arg(checked).arg(files.size());
     }
 
+    // Переход цвета в буквах: сверху вниз в каждой строке или слева направо по блоку; обводка и свои цвета слов не меняются
+    void lineGradientFill() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        Typeset::BubbleOptions o;
+        o.spacing = 1.3;
+        const auto lay = Typeset::layoutFrame(QStringLiteral("ННН ННН ННН"), font, QPointF(150, 150), QSizeF(120, 140), 0, o);
+        QVERIFY(lay);
+        QVERIFY(lay->layout.lines.size() >= 2);
+        Typeset::Style st;
+        st.fill = "#00ff00";
+        st.lineGradient = QStringList{"#ff0000", "#808080", "#0000ff"};
+        const auto r = Typeset::renderBubble(*lay, font, st);
+        // в каждой строке: верх букв — красный, низ — синий (берём точки, где буква закрашена целиком)
+        const double cap = lay->layout.cap, bh = lay->tops.last() + cap;
+        for (int i = 0; i < lay->tops.size(); ++i) {
+            const double top = 150 - bh / 2.0 + lay->tops[i] - r.top;
+            auto rowColor = [&](double frac) {
+                const int y = int(top + cap * frac);
+                long sr = 0, sb = 0, sg = 0, n = 0;
+                for (int x = 0; x < r.layer.width(); ++x) {
+                    const QColor c = QColor::fromRgba(r.layer.pixel(x, y));
+                    if (c.alpha() == 255) {
+                        sr += c.red();
+                        sg += c.green();
+                        sb += c.blue();
+                        ++n;
+                    }
+                }
+                return n ? QColor(int(sr / n), int(sg / n), int(sb / n)) : QColor();
+            };
+            const QColor up = rowColor(0.08), down = rowColor(0.92), mid = rowColor(0.5);
+            QVERIFY2(up.isValid() && down.isValid(), qPrintable(QString("строка %1").arg(i)));
+            QVERIFY2(up.red() > 200 && up.blue() < 60, qPrintable(QString("строка %1, верх %2").arg(i).arg(up.name())));
+            QVERIFY2(down.blue() > 200 && down.red() < 60, qPrintable(QString("строка %1, низ %2").arg(i).arg(down.name())));
+            QVERIFY(std::abs(mid.red() - 128) < 30 && std::abs(mid.blue() - 128) < 30 && mid.green() < 160);
+        }
+        // слева направо по блоку
+        st.lineGradientAcross = true;
+        st.lineGradient = QStringList{"#ff0000", "#0000ff"};
+        const auto h = Typeset::renderBubble(*lay, font, st);
+        int left = -1, right = -1;
+        const int y = int(150 - bh / 2.0 + lay->tops[0] + cap / 2 - h.top);
+        for (int x = 0; x < h.layer.width(); ++x)
+            if (qAlpha(h.layer.pixel(x, y)) == 255) {
+                if (left < 0)
+                    left = x;
+                right = x;
+            }
+        QVERIFY(left >= 0 && right > left + 20);
+        QVERIFY(QColor::fromRgba(h.layer.pixel(left, y)).red() > 180);
+        QVERIFY(QColor::fromRgba(h.layer.pixel(right, y)).blue() > 180);
+        // обводка своего цвета, а буквы без перехода — как раньше
+        st.lineGradient.clear();
+        st.stroke = "#ffffff";
+        st.strokeW = 3;
+        const auto plain = Typeset::renderBubble(*lay, font, st);
+        st.lineGradient = QStringList{"#000000", "#000000"};
+        st.fill = "#000000";
+        const auto plainBlack = Typeset::renderBubble(*lay, font, st);
+        st.lineGradient.clear();
+        const auto black = Typeset::renderBubble(*lay, font, st);
+        // переход из одинаковых цветов даёт ту же картинку, что обычная заливка (до 1 из 255 на краях букв)
+        QCOMPARE(plainBlack.layer.size(), black.layer.size());
+        int worst = 0;
+        for (int yy = 0; yy < black.layer.height(); ++yy)
+            for (int xx = 0; xx < black.layer.width(); ++xx) {
+                const QRgb a = plainBlack.layer.pixel(xx, yy), b = black.layer.pixel(xx, yy);
+                worst = qMax(worst, qMax(qMax(std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b))),
+                                         qMax(std::abs(qBlue(a) - qBlue(b)), std::abs(qAlpha(a) - qAlpha(b)))));
+            }
+        QVERIFY2(worst <= 1, qPrintable(QString("отличие %1").arg(worst)));
+        Q_UNUSED(plain);
+        // своё слово — своего цвета
+        const auto lw = Typeset::layoutFrame(Typeset::encodeStyled("ННН ННН", {0, 0, 0, 0, 0, 0, 0}, {-1, -1, -1, -1, 0, 0, 0}), font, QPointF(150, 150), QSizeF(200, 60), 0, o);
+        QVERIFY(lw);
+        Typeset::Style ws;
+        ws.wordColors = QStringList{"#00ff00"};
+        ws.lineGradient = QStringList{"#ff0000", "#0000ff"};
+        const auto wr = Typeset::renderBubble(*lw, font, ws);
+        bool green = false;
+        for (int yy = 0; yy < wr.layer.height(); ++yy)
+            for (int xx = 0; xx < wr.layer.width(); ++xx) {
+                const QColor c = QColor::fromRgba(wr.layer.pixel(xx, yy));
+                green = green || (c.alpha() == 255 && c.green() == 255 && c.red() == 0);
+            }
+        QVERIFY(green);
+    }
+
     // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
     // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
     // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).
@@ -4913,6 +5001,10 @@ private slots:
                     ts.strokeW = c["strokeW"].toDouble();
                 }
                 st.grad += c["grad"].toBool();
+                // переход цвета в буквах, найденный в оригинале
+                for (const QJsonValue &v : c["gradStops"].toArray())
+                    ts.lineGradient << v.toString();
+                ts.lineGradientAcross = c["gradDir"].toString() == QLatin1String("h");
                 st.adj += c["adj"].toBool();
                 Typeset::BubbleOptions o;
                 o.spacing = g["spacing"].toDouble(1.25);
@@ -4998,7 +5090,7 @@ private slots:
         std::sort(st.ratio.begin(), st.ratio.end());
         const double median = st.ratio.isEmpty() ? 0 : st.ratio[st.ratio.size() / 2];
         qInfo().noquote() << QString("глава: страниц %1, фраз %2 (в пузыре %3, по рамке оригинала %4); не поместилось по правилам %5, не нарисовано %6; "
-                                     "переход цвета (рисуется одним цветом) %7, с ручными правками старой программы %8")
+                                     "с переходом цвета в буквах %7, с ручными правками старой программы %8")
                                  .arg(pages.size()).arg(st.phrases).arg(st.bubbles).arg(st.frames).arg(st.unfit).arg(st.failed).arg(st.grad).arg(st.adj);
         qInfo().noquote() << QString("размер букв: новый к старому — середина %1, от %2 до %3")
                                  .arg(median, 0, 'f', 2).arg(st.ratio.isEmpty() ? 0 : st.ratio.first(), 0, 'f', 2).arg(st.ratio.isEmpty() ? 0 : st.ratio.last(), 0, 'f', 2);

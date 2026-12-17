@@ -32,7 +32,7 @@ def render(text, path, geom, st, origin, free=None, bubble=False, adj=None, shar
          if isinstance(v, (str, bool, int, float, np.floating, np.integer)) or v is None}
     calls.append({"page": cur["page"], "text": text, "font": os.path.basename(path), "geom": g,
                   "fill": st.get("fill"), "stroke": st.get("stroke"), "strokeW": float(st.get("stroke_w") or 0), "strokeManual": bool(st.get("stroke_manual")), "size0": max(4.0, float(geom["cap"])) / T.cap_ratio(path),
-                  "grad": bool(st.get("grad")), "fx": bool(st.get("fx")), "origin": [int(origin[0]), int(origin[1])],
+                  "grad": bool(st.get("grad")), "gradStops": list((st.get("grad") or {}).get("stops") or []) if isinstance(st.get("grad"), dict) else [], "gradDir": str((st.get("grad") or {}).get("dir") or "v") if isinstance(st.get("grad"), dict) else "v", "fx": bool(st.get("fx")), "origin": [int(origin[0]), int(origin[1])],
                   "mask": m, "maskOrigin": morigin, "maskFound": found, "kind": cur["it"].get("kind"), "n": cur["it"].get("n"), "bubble": bool(bubble), "shared": bool(shared), "boldAll": bool(bold_all), "adj": bool(adj),
                   "old": {"box": box, "size": int(info["size"]), "rows": info.get("rows") or [], "ms": dt * 1000}})
     return layer, left, top, info

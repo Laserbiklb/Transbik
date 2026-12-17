@@ -3355,8 +3355,9 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
     // точка системы текста (от центра блока) → точка слоя
     auto toLayer = [&](double x, double y) { return tilted ? QPointF(cxL + x * co + y * si, cyL - x * si + y * co) : QPointF(cxL + x, cyL + y); };
     // прямая черта вдоль строки (подчёркивание, зачёркивание): у ровного текста — по целым точкам, резкая; у наклонного — сглаженная
+    QImage *target = &layer; // куда рисует проход: слой фразы или отдельный слой букв для перехода цвета
     auto bar = [&](double x0, double x1, double yMid, double t, const QColor &color) {
-        QPainter p(&layer);
+        QPainter p(target);
         if (!tilted) {
             const int h = qMax(1, int(std::lround(t)));
             const int top = int(std::lround(cyL + yMid - h / 2.0));
@@ -3367,8 +3368,16 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
             p.drawLine(toLayer(x0, yMid), toLayer(x1, yMid));
         }
     };
-    auto pass = [&](bool strokePass) {
+    QList<QColor> gradient;
+    for (const QString &c : st.lineGradient)
+        if (QColor(c).isValid())
+            gradient << QColor(c);
+    if (gradient.size() < 2)
+        gradient.clear();
+    // only: 0 — все куски, 1 — только куски без своего цвета, 2 — только со своим цветом
+    auto pass = [&](bool strokePass, int only = 0) {
         const int stroke = strokePass ? sw : 0;
+        QImage &layer = *target;
         for (int i = 0; i < rows.size(); ++i) {
             // от центра блока, в системе текста: по центру, либо прижато к левому или правому краю блока
             double x = bl.align < 0 ? -bw / 2.0 : bl.align > 0 ? bw / 2.0 - widths[size_t(i)] : -widths[size_t(i)] / 2.0;
@@ -3377,8 +3386,15 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
                 const double w = runWidth(r);
                 // свой цвет слова — только у заливки; обводка у всей фразы одна
                 QColor color(strokePass ? st.stroke : st.fill);
-                if (!strokePass && r.color >= 0 && r.color < st.wordColors.size() && QColor(st.wordColors[r.color]).isValid())
+                const bool own = !strokePass && r.color >= 0 && r.color < st.wordColors.size() && QColor(st.wordColors[r.color]).isValid();
+                if (own)
                     color = QColor(st.wordColors[r.color]);
+                if ((only == 1 && own) || (only == 2 && !own)) {
+                    x += w;
+                    continue;
+                }
+                if (only == 1)
+                    color = Qt::white; // буквы для перехода цвета: важна только их прозрачность
                 if (r.style & kStyleWave) {
                     // волна: плавная линия со сглаженными краями; поворачивается вместе с текстом
                     const int n = int(r.text.size());
@@ -3437,7 +3453,55 @@ Rendered renderBubble(const BubbleLayout &bl, const QString &path, const Style &
     // сначала обводка всех строк, потом заливка всех строк — иначе обводка следующей строки закрасит буквы предыдущей
     if (sw > 0)
         pass(true);
-    pass(false);
+    if (gradient.isEmpty()) {
+        pass(false);
+    } else {
+        // буквы отдельно, белым; потом каждая точка красится по месту в строке (или в блоке) и кладётся поверх обводки
+        QImage letters(layer.size(), QImage::Format_RGBA8888);
+        letters.fill(Qt::transparent);
+        target = &letters;
+        pass(false, 1);
+        target = &layer;
+        // границы строк: посередине между низом одной строки и верхом следующей
+        std::vector<double> lineTop, cut;
+        for (int i = 0; i < rows.size(); ++i) {
+            lineTop.push_back(-bh / 2.0 + tops[i]);
+            if (i > 0)
+                cut.push_back((-bh / 2.0 + tops[i - 1] + cap + -bh / 2.0 + tops[i]) / 2.0);
+        }
+        const int n = int(gradient.size());
+        for (int Y = 0; Y < letters.height(); ++Y) {
+            const uchar *src = letters.constScanLine(Y);
+            uchar *dst = layer.scanLine(Y);
+            for (int X = 0; X < letters.width(); ++X) {
+                const int a = src[X * 4 + 3];
+                if (!a)
+                    continue;
+                // точка слоя → система текста (от центра блока)
+                const double dx = X + 0.5 - cxL, dy = Y + 0.5 - cyL;
+                const double u = tilted ? dx * co - dy * si : dx, v = tilted ? dx * si + dy * co : dy;
+                double t;
+                if (st.lineGradientAcross) {
+                    t = (u + bw / 2.0) / bw;
+                } else {
+                    const size_t line = size_t(std::upper_bound(cut.begin(), cut.end(), v) - cut.begin());
+                    t = (v - lineTop[line]) / qMax(1.0, cap);
+                }
+                t = qBound(0.0, t, 1.0) * (n - 1);
+                const int k = qMin(int(t), n - 2);
+                const double f = t - k;
+                const QColor &c0 = gradient[k], &c1 = gradient[k + 1];
+                const double rgb[3] = {c0.red() * (1 - f) + c1.red() * f, c0.green() * (1 - f) + c1.green() * f, c0.blue() * (1 - f) + c1.blue() * f};
+                // поверх обводки: обычное наложение (без умножения на прозрачность)
+                uchar *d = dst + X * 4;
+                const double sa = a / 255.0, da = d[3] / 255.0, oa = sa + da * (1 - sa);
+                for (int ch = 0; ch < 3; ++ch)
+                    d[ch] = uchar(qBound(0L, std::lround((rgb[ch] * sa + d[ch] * da * (1 - sa)) / oa), 255L));
+                d[3] = uchar(qBound(0L, std::lround(oa * 255.0), 255L));
+            }
+        }
+        pass(false, 2);
+    }
     out.layer = layer;
     out.size = size;
     out.shrink = 1.0;

@@ -87,7 +87,9 @@ jobs:
           python tools\psd_check.py "%RUNNER_TEMP%\psd" || exit /b 1
           set QT_QPA_PLATFORM=
           mkdir "%RUNNER_TEMP%\tbhome"
+          set TRANSBIK_DEV_WINPOS=1
           start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbhome" --dev-action winstates
+          set TRANSBIK_DEV_WINPOS=
           echo Код выхода проверки окна: %ERRORLEVEL%
           type "%RUNNER_TEMP%\tbhome\data\logs\transbik.log"
           findstr /c:"window-check-ok" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)

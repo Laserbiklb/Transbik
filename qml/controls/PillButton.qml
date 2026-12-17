@@ -26,7 +26,7 @@ Item {
         id: row
         anchors.centerIn: parent
         spacing: 6
-        Icon { visible: root.icon.length > 0; anchors.verticalCenter: parent.verticalCenter; path: root.icon; size: root.iconSize; color: root.on ? Theme.dim : Theme.faint }
+        Icon { visible: root.icon.length > 0; anchors.verticalCenter: parent.verticalCenter; path: root.icon; size: root.iconSize; color: !root.on ? Theme.faint : root.active ? Theme.text : Theme.dim }
         TText { anchors.verticalCenter: parent.verticalCenter; text: root.text; size: 12; w: root.active ? 600 : 500; color: !root.on ? Theme.faint : root.active ? Theme.text : Theme.dim }
     }
     MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; onClicked: if (root.on) root.clicked() }

@@ -14,6 +14,8 @@
 #include <QImageReader>
 #include "engine/TextFind.h"
 #include "engine/Ml.h"
+#include <QMutex>
+#include <QThreadPool>
 
 Chapter *Chapter::instance() {
     static Chapter *c = new Chapter;
@@ -32,6 +34,15 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
     m_place.setSingleShot(true);
     m_place.setInterval(400);
     connect(&m_place, &QTimer::timeout, this, &Chapter::savePlace);
+    m_readerIdle.setSingleShot(true);
+    m_readerIdle.setInterval(120000);
+    connect(&m_readerIdle, &QTimer::timeout, this, [this] {
+        if (!m_readingCount.isEmpty()) { // ещё читает — подождать
+            m_readerIdle.start();
+            return;
+        }
+        m_reader.reset(); // модель чтения выгружается (поток дождётся конца, если что-то ещё идёт)
+    });
     connect(&m_prints, &QFutureWatcher<Prints>::finished, this, [this] {
         const Prints r = m_prints.result();
         if (!isOpen() || r.id != m_id)
@@ -168,6 +179,9 @@ void Chapter::close() {
     m_pids.clear();
     m_phrases.clear();
     m_searched.clear();
+    ++m_readEpoch;
+    m_readingCount.clear();
+    m_fresh.clear();
     m_pagePhrases.set({});
     m_selected = 0;
     m_undo.clear();
@@ -247,7 +261,7 @@ QList<Project::Phrase> Chapter::pagePhraseList(int page) const {
 }
 
 void Chapter::refreshPage() {
-    m_pagePhrases.set(pagePhraseList(m_page));
+    m_pagePhrases.set(pagePhraseList(m_page), readingSet(), m_fresh);
     // выбранная фраза — только с открытой страницы
     if (m_selected && m_pagePhrases.indexOf(m_selected) < 0) {
         m_selected = 0;
@@ -430,6 +444,8 @@ QString Chapter::findText(bool everything) {
         return QStringLiteral("Глава не открыта");
     if (m_busy)
         return QStringLiteral("Подожди, пока закончится текущая работа");
+    if (!m_readingCount.isEmpty())
+        return QStringLiteral("Подожди, пока прочитается текст в рамке");
     const QString models = Paths::modelsDir();
     for (const QString &f : {QStringLiteral("detector.onnx"), QStringLiteral("ppocrv6/inference.onnx"), QStringLiteral("ppocrv6/inference.yml")})
         if (!QFile::exists(QDir(models).filePath(f)))
@@ -592,4 +608,233 @@ QString Chapter::findText(bool everything) {
 void Chapter::stop() {
     if (m_busy && m_cancel)
         m_cancel->store(true);
+}
+
+// ---------------------------------------------------------------- рамки, поставленные человеком
+
+// Модель чтения и свой поток: чтения идут по одному, по порядку
+struct Chapter::Reader {
+    QMutex mu;
+    std::unique_ptr<TextFind::Finder> finder;
+    QString dir;
+    QThreadPool pool;
+    explicit Reader(const QString &modelsDir) : dir(modelsDir) { pool.setMaxThreadCount(1); }
+    ~Reader() { pool.waitForDone(); }
+};
+
+int Chapter::nextNumber() const {
+    int n = 0;
+    for (const Project::Phrase &p : m_phrases)
+        n = qMax(n, p.n);
+    return n + 1;
+}
+
+QSize Chapter::pageSize() const {
+    if (m_page < 0 || m_page >= m_pages.size())
+        return {};
+    QImageReader r(m_pages[m_page]);
+    r.setAutoTransform(false); // как при поиске: точки картинки как в файле
+    return r.size();
+}
+
+QRect Chapter::clampBox(int x, int y, int w, int h) const {
+    const QSize ps = pageSize();
+    if (ps.width() < 8 || ps.height() < 8)
+        return {};
+    w = qBound(8, w, ps.width());
+    h = qBound(8, h, ps.height());
+    x = qBound(0, x, ps.width() - w);
+    y = qBound(0, y, ps.height() - h);
+    return {x, y, w, h};
+}
+
+QSet<int> Chapter::readingSet() const {
+    QSet<int> out;
+    for (auto it = m_readingCount.cbegin(); it != m_readingCount.cend(); ++it)
+        out << it.key();
+    return out;
+}
+
+namespace {
+bool modelsReady(const QString &dir) {
+    return QFile::exists(QDir(dir).filePath(QStringLiteral("ppocrv6/inference.onnx"))) &&
+           QFile::exists(QDir(dir).filePath(QStringLiteral("ppocrv6/inference.yml")));
+}
+QString shortText(const QString &t) { return t.size() > 60 ? t.left(57) + QStringLiteral("…") : t; }
+}
+
+QString Chapter::startRead(const ReadJob &job) {
+    const QString dir = Paths::modelsDir();
+    if (!modelsReady(dir))
+        return QStringLiteral("models");
+    if (!m_reader || m_reader->dir != dir)
+        m_reader = std::make_shared<Reader>(dir);
+    m_readerIdle.stop();
+    ++m_readingCount[job.n];
+    auto reader = m_reader;
+    const quint64 epoch = m_readEpoch;
+    QPointer<Chapter> self(this);
+    reader->pool.start([=] {
+        QString text, orient, err;
+        double score = 0;
+        bool simple = false, ok = false;
+        {
+            QMutexLocker lock(&reader->mu);
+            if (!reader->finder) {
+                reader->finder = std::make_unique<TextFind::Finder>(reader->dir, true);
+                if (!reader->finder->ok()) {
+                    err = reader->finder->error();
+                    reader->finder.reset();
+                }
+            }
+            QImageReader ir(job.path);
+            ir.setAutoTransform(false);
+            const QImage img = err.isEmpty() ? ir.read() : QImage();
+            if (err.isEmpty() && img.isNull())
+                err = QStringLiteral("не читается картинка «%1»").arg(QFileInfo(job.path).fileName());
+            if (err.isEmpty()) {
+                const TextFind::Read r = reader->finder->readBox(img, job.box.x(), job.box.y(), job.box.width(), job.box.height());
+                text = r.text;
+                orient = r.orient;
+                score = r.score;
+                simple = TextFind::isSimple(img, TextFind::Box{double(job.box.x()), double(job.box.y()), double(job.box.width()),
+                                                               double(job.box.height()), job.cls, 0});
+                ok = true;
+            }
+        }
+        if (!err.isEmpty())
+            qWarning().noquote() << "Чтение текста в рамке:" << err;
+        QMetaObject::invokeMethod(self, [=] {
+            if (self && epoch == self->m_readEpoch)
+                self->readDone(job, text, orient, score, simple, ok);
+        }, Qt::QueuedConnection);
+    });
+    refreshPage();
+    return {};
+}
+
+void Chapter::readDone(const ReadJob &job, const QString &text, const QString &orient, double score, bool simple, bool ok) {
+    if (--m_readingCount[job.n] <= 0)
+        m_readingCount.remove(job.n);
+    if (m_readingCount.isEmpty())
+        m_readerIdle.start();
+    const bool got = !text.isEmpty();
+    // Прочитанное ложится туда, где у фразы та же рамка и тот же текст, что был до чтения: в главу и в шаги истории,
+    // сделанные после этой правки (иначе Ctrl+Z / Ctrl+Y вернули бы рамку без прочитанного текста)
+    auto apply = [&](QList<Project::Phrase> &list) {
+        for (Project::Phrase &p : list)
+            if (p.n == job.n && p.pid == job.pid && QRect(p.x, p.y, p.w, p.h) == job.box) {
+                if (ok)
+                    p.simple = simple;
+                if (p.en == job.before) {
+                    if (got) {
+                        p.en = text;
+                        p.orient = orient;
+                        p.score = score;
+                    } else if (job.fresh) {
+                        p.en = QStringLiteral("?");
+                        p.score = 0;
+                    }
+                }
+                return true;
+            }
+        return false;
+    };
+    for (Snapshot &sn : m_undo)
+        apply(sn.phrases);
+    for (Snapshot &sn : m_redo)
+        apply(sn.phrases);
+    // рамку уже поменяли снова (идёт новое чтение) или отменили — сообщение не нужно
+    const bool still = apply(m_phrases) && !m_readingCount.contains(job.n);
+    if (!m_readingCount.contains(job.n))
+        m_fresh.remove(job.n);
+    phrasesEdited();
+    if (!still)
+        return;
+    const QString shown = shortText(m_phrases[phraseIndex(job.n)].en);
+    if (job.fresh)
+        setMessage(QStringLiteral("Добавлена фраза %1: «%2». Перевод для неё впиши на шаге «Перевод»").arg(job.n).arg(shown), true);
+    else
+        setMessage(QStringLiteral("Рамка изменена. Текст в ней: «%1»").arg(shown), true);
+}
+
+QString Chapter::setPhraseBox(int n, int x, int y, int w, int h) {
+    if (m_busy)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    const int i = phraseIndex(n);
+    if (i < 0)
+        return QStringLiteral("Нет такой фразы");
+    const QRect box = clampBox(x, y, w, h);
+    if (box.isNull())
+        return QStringLiteral("Страница не читается");
+    const Project::Phrase &cur = m_phrases[i];
+    if (QRect(cur.x, cur.y, cur.w, cur.h) == box)
+        return {};
+    remember(QStringLiteral("Рамка фразы %1").arg(n));
+    Project::Phrase &p = m_phrases[i];
+    p.x = box.x();
+    p.y = box.y();
+    p.w = box.width();
+    p.h = box.height();
+    p.manual = true; // рамку поправил человек: при чистке программа её почти не расширяет
+    const ReadJob job{n, p.pid, m_pages.value(m_page), p.cls, box, p.en, m_fresh.contains(n)};
+    phrasesEdited();
+    // нет моделей — рамка всё равно сохранена, текст прежний
+    const QString r = startRead(job);
+    if (r.isEmpty())
+        setMessage(QStringLiteral("Читаю текст в новой рамке…"));
+    return r;
+}
+
+QString Chapter::addPhrase(int x, int y, int w, int h) {
+    if (m_busy)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    if (w < 8 || h < 8)
+        return QStringLiteral("small");
+    const QRect box = clampBox(x, y, w, h);
+    if (box.isNull())
+        return QStringLiteral("Страница не читается");
+    if (!modelsReady(Paths::modelsDir()))
+        return QStringLiteral("models");
+    const QString pid = m_pids.value(m_page);
+    Project::Phrase p;
+    p.n = nextNumber();
+    p.pid = pid;
+    p.ord = 0;
+    for (const Project::Phrase &q : std::as_const(m_phrases))
+        if (q.pid == pid)
+            p.ord = qMax(p.ord, q.ord + 1); // в конец списка страницы
+    p.x = box.x();
+    p.y = box.y();
+    p.w = box.width();
+    p.h = box.height();
+    p.cls = QStringLiteral("text_free");
+    p.kind = QStringLiteral("dialog");
+    p.manual = true;
+    remember(QStringLiteral("Добавлена фраза %1").arg(p.n));
+    m_phrases << p;
+    m_fresh << p.n;
+    phrasesEdited();
+    setSelected(p.n);
+    const QString r = startRead(ReadJob{p.n, pid, m_pages.value(m_page), p.cls, box, QString(), true});
+    if (r.isEmpty())
+        setMessage(QStringLiteral("Читаю текст в новой рамке…"));
+    return r;
+}
+
+void Chapter::removePhrase(int n) {
+    if (m_busy)
+        return;
+    const int i = phraseIndex(n);
+    if (i < 0)
+        return;
+    remember(QStringLiteral("Удалена фраза %1").arg(n));
+    m_phrases.removeAt(i);
+    m_fresh.remove(n);
+    if (m_selected == n) {
+        m_selected = 0;
+        emit selectedChanged();
+    }
+    phrasesEdited();
+    setMessage(QStringLiteral("Фраза %1 удалена. Ctrl+Z — вернуть.").arg(n));
 }

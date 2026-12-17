@@ -125,7 +125,7 @@ Window {
         width: parent.width
         readonly property bool inChapter: win.screen === "chapter"
         bright: inChapter
-        ok: inChapter && Chapter.messageOk
+        ok: inChapter && Chapter.messageOk && !chapterScreen.adding
         busy: Chapter.busy
         busyTitle: Chapter.busyTitle
         busyPart: Chapter.busyTotal > 0 ? Chapter.busyDone / Chapter.busyTotal : 0
@@ -133,6 +133,7 @@ Window {
         device: Chapter.device
         onStopClicked: Chapter.stop()
         text: !inChapter ? (Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав"))
+            : chapterScreen.adding ? "Добавить фразу: обведи текст мышью"
             : Chapter.message.length > 0 ? Chapter.message
             : Chapter.searchedPages === 0 ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
             : "Глава открыта: " + Chapter.pageCount + " стр. · " + Chapter.phraseCount + " " + win.plural(Chapter.phraseCount, "фраза", "фразы", "фраз")
@@ -300,6 +301,84 @@ Window {
     Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
 
     // Проверка шага «Найти текст»: find=папка — искать на новых; после поиска выбрать первую фразу страницы
+    // framecheck=папка: поиск, потом правка рамок по шагам (ждёт конца каждого чтения) — итог в журнал
+    Timer {
+        id: devFrames
+        interval: 150; repeat: true
+        property int st: 0
+        property var keep: ({})
+        property bool bad: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("frame-check: не прошло — " + what) } }
+        function row(n) { return Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(n)) }
+        function idle() { for (let i = 0; i < Chapter.pagePhrases.count; ++i) if (Chapter.pagePhrases.get(i).reading) return false; return true }
+        onTriggered: {
+            if (Chapter.busy || !idle()) return
+            const P = Chapter.pagePhrases
+            switch (st) {
+            case 0:
+                if (Chapter.isOpen && Chapter.searchedPages === 0 && !keep.asked) { keep.asked = true; chapterScreen.find(false); return }
+                if (P.count === 0) return
+                keep = { total: Chapter.phraseCount, p2: P.get(1) }
+                ok(Chapter.nextNumber === keep.total + 1, "следующий номер")
+                ok(Chapter.setPhraseBox(keep.p2.n, keep.p2.bx, keep.p2.by, keep.p2.bw, Math.round(keep.p2.bh / 2)) === "", "рамка принята")
+                ok(row(keep.p2.n).reading, "идёт чтение")
+                break
+            case 1: {
+                const r = row(keep.p2.n)
+                App.devLog("frame-check: половина рамки прочитана как «" + r.text + "»")
+                ok(r.text !== keep.p2.text && r.text.indexOf("ABOUT") >= 0 && r.text.indexOf("RAIN") < 0, "перечитан текст половины рамки")
+                ok(r.manual && r.kind === keep.p2.kind, "рамка ручная, тип прежний")
+                keep.half = r.text
+                Chapter.undo()
+                ok(row(keep.p2.n).bh === keep.p2.bh && row(keep.p2.n).text === keep.p2.text, "Ctrl+Z: рамка и текст прежние")
+                Chapter.redo()
+                ok(row(keep.p2.n).bh === Math.round(keep.p2.bh / 2) && row(keep.p2.n).text === keep.half, "Ctrl+Y: рамка и прочитанный текст")
+                ok(Chapter.addPhrase(1000, 480, 110, 90) === "", "добавлена на пустом месте")
+                keep.a = keep.total + 1
+                ok(Chapter.selected === keep.a && row(keep.a).fresh && row(keep.a).reading, "новая выбрана, читается")
+                ok(P.get(P.count - 1).n === keep.a, "новая — в конце списка")
+                break
+            }
+            case 2: {
+                ok(row(keep.a).text === "?" && !row(keep.a).fresh, "не прочиталось — «?»")
+                const p3 = P.get(2)
+                ok(Chapter.addPhrase(p3.bx, p3.by, p3.bw, p3.bh) === "", "добавлена на тексте")
+                keep.b = keep.total + 2
+                break
+            }
+            case 3: {
+                App.devLog("frame-check: новая на тексте прочитана как «" + row(keep.b).text + "»")
+                ok(row(keep.b).text === P.get(2).text, "новая на тексте прочитана")
+                ok(Chapter.addPhrase(10, 10, 5, 5) === "small", "маленькая рамка")
+                Chapter.removePhrase(keep.a)
+                ok(P.indexOf(keep.a) < 0 && row(keep.b).n === keep.b && Chapter.nextNumber === keep.b + 1, "удалена, номера на месте")
+                Chapter.undo(); ok(P.indexOf(keep.a) >= 0, "Ctrl+Z вернул удалённую")
+                Chapter.redo(); ok(P.indexOf(keep.a) < 0, "Ctrl+Y удалил снова")
+                const q = row(keep.p2.n)
+                Chapter.setPhraseBox(q.n, q.bx, q.by, q.bw, keep.p2.bh)
+                Chapter.setPhraseBox(q.n, q.bx, q.by, q.bw, Math.round(keep.p2.bh / 2))
+                break
+            }
+            case 4: {
+                ok(row(keep.p2.n).text === keep.half, "два чтения подряд: текст последней рамки")
+                const q = row(keep.p2.n)
+                Chapter.setPhraseBox(q.n, -50, -50, 3, 3)
+                ok(row(q.n).bx === 0 && row(q.n).by === 0 && row(q.n).bw === 8 && row(q.n).bh === 8, "рамка у края и не меньше 8")
+                Chapter.setPhraseBox(q.n, 5000, 5000, 100, 50)
+                ok(row(q.n).bx === Chapter.pageSize.width - 100 && row(q.n).by === Chapter.pageSize.height - 50, "рамка не за краем")
+                break
+            }
+            case 5:
+                Chapter.undo(); Chapter.undo()
+                ok(row(keep.p2.n).text === keep.half, "после отмен — текст половины")
+                ok(Chapter.save(), "записано")
+                stop()
+                App.devLog("Проверка правки рамок" + (bad ? " [frames-bad]" : " [frames-ok]"))
+                return
+            }
+            ++st
+        }
+    }
     Timer {
         id: devFind
         interval: 500; repeat: true
@@ -340,7 +419,8 @@ Window {
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
-        if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("find")) devFind.start(); return }
+        if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
+            if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
         if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()

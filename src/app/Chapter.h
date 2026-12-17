@@ -7,6 +7,9 @@
 #include <QQmlEngine>
 #include <QFutureWatcher>
 #include <QTimer>
+#include <QRect>
+#include <QSize>
+#include <QSet>
 
 class Settings;
 
@@ -39,6 +42,8 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(QString device READ device NOTIFY busyChanged)                // кто считает: «видеокарта», «процессор»
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)          // последнее сообщение внизу слева
     Q_PROPERTY(bool messageOk READ messageOk NOTIFY messageChanged)          // сообщение об успехе (галочка)
+    Q_PROPERTY(int nextNumber READ nextNumber NOTIFY phrasesChanged)         // номер, который получит новая фраза
+    Q_PROPERTY(QSize pageSize READ pageSize NOTIFY pageChanged)              // размер открытой страницы в точках картинки
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
 public:
@@ -98,6 +103,17 @@ public:
     Q_INVOKABLE void setPhraseText(int n, const QString &text);
     Q_INVOKABLE void setPhraseKind(int n, const QString &kind);
     Q_INVOKABLE void selectNext(int step);   // соседняя фраза главы по номеру (переходит на её страницу)
+    // Рамки (точки картинки открытой страницы). Рамка не меньше 8 × 8 и не за краем страницы.
+    // Текст в новой рамке перечитывается в фоне; тип фразы не меняется; не прочиталось — текст прежний.
+    // Пусто — принято; "models" — нет моделей; иначе — почему нет.
+    Q_INVOKABLE QString setPhraseBox(int n, int x, int y, int w, int h);
+    // Новая фраза: следующий свободный номер главы (самый большой + 1), в конец списка страницы, текст читается в фоне
+    // (не прочиталось — «?»). Пусто — добавлена; "small" — рамка меньше 8 × 8; "models" — нет моделей.
+    Q_INVOKABLE QString addPhrase(int x, int y, int w, int h);
+    // Удалить фразу: номера остальных не меняются (дыра остаётся). Ctrl+Z вернёт.
+    Q_INVOKABLE void removePhrase(int n);
+    int nextNumber() const;
+    QSize pageSize() const;
 
 signals:
     void openChanged();
@@ -152,6 +168,19 @@ private:
     std::shared_ptr<std::atomic_bool> m_cancel;
     QHash<int, QString> m_pageState;            // номер страницы → waiting | working
     quint64 m_job = 0;
+    // ---- Чтение текста в рамке, поставленной человеком ----
+    // Модель чтения живёт 2 минуты после последнего чтения: правка нескольких рамок подряд — без загрузки заново
+    struct ReadJob { int n; QString pid, path, cls; QRect box; QString before; bool fresh; };
+    struct Reader;
+    std::shared_ptr<Reader> m_reader;
+    QTimer m_readerIdle;
+    QHash<int, int> m_readingCount;             // номер фразы → сколько чтений её рамки ещё идёт
+    QSet<int> m_fresh;                          // добавленные, у которых текст ещё не прочитан
+    quint64 m_readEpoch = 0;                    // меняется при закрытии главы и поиске: старые чтения не применяются
+    QString startRead(const ReadJob &job);
+    void readDone(const ReadJob &job, const QString &text, const QString &orient, double score, bool simple, bool ok);
+    QRect clampBox(int x, int y, int w, int h) const;
+    QSet<int> readingSet() const;
     void setMessage(const QString &text, bool ok = false);
     void setBusy(bool on, const QString &title = {});
     void pageStateChanged(int page);

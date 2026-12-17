@@ -7,6 +7,9 @@ Item {
     id: root
     property alias view: page
     property bool panelsHidden: false   // Tab: спрятать все панели, видна только страница
+    property bool adding: false         // «Добавить фразу»: обвести текст мышью
+    onVisibleChanged: if (!visible) adding = false
+    Connections { target: Chapter; function onBusyChanged() { if (Chapter.busy) root.adding = false } function onPageChanged() { frames.cancel() } }
 
     // ---- Страницы слева: миниатюры ----
     Rectangle {
@@ -78,7 +81,15 @@ Item {
                 onPageLoaded: appear.restart()
                 NumberAnimation { id: appear; target: page; property: "opacity"; from: 0.4; to: 1; duration: Theme.motion; easing.type: Easing.OutCubic }
                 // рамки найденных фраз (на шаге «Найти текст»)
-                PhraseFrames { page: page; k: 1 / snap.xScale; visible: Chapter.step === 1 && page.pageSize.width > 0 }
+                PhraseFrames {
+                    id: frames
+                    page: page; k: 1 / snap.xScale
+                    visible: Chapter.step === 1 && page.pageSize.width > 0
+                    adding: root.adding
+                    onMessage: (t) => root.findMessage(t)
+                    onAddDone: root.adding = false
+                    onMenuRequested: (n, p) => root.openPhraseMenu(n, frames.mapToItem(root, p.x, p.y))
+                }
             }
         }
 
@@ -110,7 +121,8 @@ Item {
             }
             Pill {
                 PillButton { icon: Icons.redo; text: "Искать заново"; on: !Chapter.busy && Chapter.searchedPages > 0; onClicked: redoDialog.open() }
-                PillButton { icon: Icons.plus; text: "Добавить фразу"; on: false }
+                PillButton { icon: Icons.plus; text: "Добавить фразу"; active: root.adding; on: !Chapter.busy && Chapter.searchedPages > 0
+                    tip: "Программа пропустила текст — обведи его мышью"; onClicked: root.adding = !root.adding }
                 PillButton {
                     id: sfxBtn
                     icon: Icons.down; iconSize: 12
@@ -154,6 +166,16 @@ Item {
             x: 16; anchors.bottom: parent.bottom; anchors.bottomMargin: 14
             size: 12; w: 500; color: Theme.faint
             text: "Стр. " + (Chapter.page + 1) + " из " + Chapter.pageCount + (page.pageSize.width > 0 ? " · " + page.pageSize.width + " × " + page.pageSize.height : "")
+        }
+
+        // Режим «Добавить фразу»: подсказка над масштабом
+        Rectangle {
+            visible: root.adding
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 62
+            width: addHint.implicitWidth + 24; height: addHint.implicitHeight + 16
+            radius: 8; color: Theme.raised
+            TText { id: addHint; anchors.centerIn: parent; text: "Обведи текст рамкой: зажми кнопку мыши и растяни. Esc — отмена." }
         }
 
         // Масштаб
@@ -240,7 +262,7 @@ Item {
             ListView {
                 id: plist
                 width: parent.width
-                height: Math.min(contentHeight, side.height - 40 - (card.visible ? card.height + 13 : 0) - (busyNote.visible ? busyNote.height + 24 : 0))
+                height: Math.min(contentHeight, side.height - 40 - (card.visible ? card.height + 13 : freshNote.visible ? freshNote.height + 24 : 0) - (busyNote.visible ? busyNote.height + 24 : 0))
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 model: Chapter.pagePhrases
@@ -252,9 +274,11 @@ Item {
                     required property string kind
                     required property string text
                     required property double score
+                    required property bool reading
+                    required property bool fresh
                     readonly property bool sel: Chapter.selected === n
                     width: plist.width
-                    height: 8 + 18 + 16 + 8
+                    height: 8 + 18 + Math.max(16, sub.implicitHeight) + 8
                     opacity: kind === "skip" ? 0.5 : 1
                     Rectangle { anchors.fill: parent; color: ra.containsMouse && !row.sel ? "#2a2a2a" : "transparent" }
                     Rectangle { width: 3; height: parent.height; color: row.sel ? Theme.acc : "transparent" }
@@ -262,9 +286,17 @@ Item {
                     Icon { x: 41; y: 9; path: row.kind === "sfx" ? Icons.boom : Icons.bubble; size: 14; color: Theme.faint }
                     Column {
                         x: 65; y: 8; width: parent.width - 65 - 14
-                        TText { width: parent.width; text: row.text; w: row.sel ? 700 : 500; elide: Text.ElideRight; lineHeight: 18; lineHeightMode: Text.FixedHeight }
-                        TText { width: parent.width; size: 12; color: Theme.faint; lineHeight: 16; lineHeightMode: Text.FixedHeight
-                            text: ({ dialog: "реплика", sfx: "звук", skip: "не трогать" })[row.kind] + " · " + Math.round(row.score * 100) + "%" }
+                        // идёт чтение текста в рамке: кружок и «Читаю текст в новой рамке…» (у новой фразы текста ещё нет)
+                        Row {
+                            visible: row.reading
+                            spacing: 8; height: 18
+                            Spinner { anchors.verticalCenter: parent.verticalCenter; size: 12; thickness: 2; ring: "#33ffffff"; arc: Theme.acc }
+                            TText { anchors.verticalCenter: parent.verticalCenter; text: "Читаю текст в новой рамке…"; w: 600; color: Theme.dim }
+                        }
+                        TText { visible: !row.reading; width: parent.width; text: row.text; w: row.sel ? 700 : 500; elide: Text.ElideRight; lineHeight: 18; lineHeightMode: Text.FixedHeight }
+                        TText { id: sub; width: parent.width; size: 12; color: Theme.faint; lineHeight: 16; lineHeightMode: Text.FixedHeight; wrapMode: Text.WordWrap
+                            text: row.fresh ? "новая · следующий свободный номер главы"
+                                : ({ dialog: "реплика", sfx: "звук", skip: "не трогать" })[row.kind] + " · " + Math.round(row.score * 100) + "%" }
                     }
                     MouseArea { id: ra; anchors.fill: parent; hoverEnabled: true; onClicked: Chapter.selected = row.n }
                 }
@@ -292,18 +324,28 @@ Item {
             }
             // выбранная фраза
             Item {
-                width: parent.width; height: card.visible ? card.height + 13 : 0
+                width: parent.width; height: card.visible ? card.height + 13 : freshNote.visible ? freshNote.height + 24 : 0
                 Rectangle { y: 6; width: parent.width; height: 1; color: Theme.line; visible: card.visible }
+                Rectangle {
+                    id: freshNote
+                    visible: !Chapter.busy && side.cur.n !== undefined && side.cur.fresh === true
+                    x: 14; y: 12; width: parent.width - 28; height: freshText.height + 24
+                    radius: 8; color: Theme.raised
+                    TText { id: freshText; x: 12; y: 12; width: parent.width - 24; size: 12; color: Theme.dim; wrapMode: Text.WordWrap
+                        lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
+                        text: "Когда прочитается — внизу окна: «Добавлена фраза " + side.cur.n + ": «…». Перевод для неё впиши на шаге «Перевод»». Не прочиталось — текст «?», его можно вписать руками." }
+                }
                 Column {
                     id: card
-                    visible: !Chapter.busy && side.cur.n !== undefined
+                    visible: !Chapter.busy && side.cur.n !== undefined && side.cur.fresh !== true
                     x: 14; y: 13 + 8; width: parent.width - 28
                     spacing: 12
                     bottomPadding: 16
                     Item {
                         width: parent.width; height: 30
                         TText { anchors.verticalCenter: parent.verticalCenter; text: "Фраза " + side.cur.n; size: 14; w: 700 }
-                        IconButton { anchors.right: parent.right; icon: Icons.dots; tip: "Ещё: удалить фразу"; opacity: 0.45; enabled: false }
+                        IconButton { id: moreBtn; anchors.right: parent.right; icon: Icons.dots; tip: "Ещё: удалить фразу"
+                            onClicked: root.openPhraseMenu(side.cur.n, moreBtn.mapToItem(root, moreBtn.width - 200 - 8, moreBtn.height + 4)) }
                     }
                     TText { topPadding: 4; text: "РАСПОЗНАННЫЙ ТЕКСТ"; size: 11; w: 600; color: Theme.faint; font.letterSpacing: 0.66 }
                     Rectangle {
@@ -347,6 +389,27 @@ Item {
         }
     }
 
+    // ---- меню фразы: правая кнопка на рамке или «⋯» в карточке ----
+    property int menuN: 0
+    function openPhraseMenu(n, p) {
+        menuN = n
+        phraseMenu.x = Math.max(4, Math.min(p.x, width - phraseMenu.width - 4))
+        phraseMenu.y = Math.max(4, Math.min(p.y, height - phraseMenu.height - 4))
+        phraseMenu.open()
+    }
+    Popup {
+        id: phraseMenu
+        padding: 4
+        background: Rectangle { radius: 10; color: Theme.raised; border.width: 1; border.color: Theme.line }
+        contentItem: Rectangle {
+            implicitWidth: 200; implicitHeight: 28; radius: 6
+            color: delArea.containsMouse ? "#294d94ff" : "transparent"
+            TText { x: 10; height: 28; verticalAlignment: Text.AlignVCenter; text: "Удалить фразу" }
+            TText { anchors.right: parent.right; anchors.rightMargin: 10; height: 28; verticalAlignment: Text.AlignVCenter; text: "Delete"; size: 12; color: Theme.faint }
+            MouseArea { id: delArea; anchors.fill: parent; hoverEnabled: true; onClicked: { phraseMenu.close(); Chapter.removePhrase(root.menuN) } }
+        }
+    }
+
     function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)
     FindRedoDialog { id: redoDialog; onRedoAll: root.find(true); onFindNew: root.find(false) }
 
@@ -365,5 +428,13 @@ Item {
     // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) — отменить и вернуть; Esc — снять выбор фразы
     Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.undo() }
     Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.redo() }
-    Shortcut { sequences: ["Esc"]; enabled: root.visible && Chapter.selected > 0 && !textEdit.activeFocus; onActivated: Chapter.selected = 0 }
+    // Esc по порядку: отменить перетаскивание рамки, выйти из «Добавить фразу», снять выбор фразы
+    Shortcut {
+        sequences: ["Esc"]
+        enabled: root.visible && !textEdit.activeFocus && (frames.dragging || root.adding || Chapter.selected > 0)
+        onActivated: { if (frames.cancel()) return; if (root.adding) { root.adding = false; return } Chapter.selected = 0 }
+    }
+    // Delete — удалить выбранную фразу (то же, что «Удалить фразу» в меню)
+    Shortcut { sequences: [StandardKey.Delete]; enabled: root.visible && !textEdit.activeFocus && !Chapter.busy && Chapter.selected > 0 && !frames.dragging
+        onActivated: Chapter.removePhrase(Chapter.selected) }
 }

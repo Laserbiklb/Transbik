@@ -40,13 +40,17 @@ struct Phrase {
 class Finder {
 public:
     // modelsDir — папка моделей программы (detector.onnx, ppocrv6/inference.onnx и inference.yml)
-    explicit Finder(const QString &modelsDir);
+    // readOnly — без модели поиска блоков: только чтение текста в рамке (перечитать поправленную или новую рамку)
+    explicit Finder(const QString &modelsDir, bool readOnly = false);
     ~Finder();
     bool ok() const;
     QString error() const;
     // Блоки текста (порог 0,3; у текста поверх рисунка — 0,3 × 0,65); длинные страницы режутся на куски
     std::vector<Box> detect(const QImage &page, double thr = 0.3);
     Read recognize(const QImage &crop);
+    // Текст в рамке, которую поставил человек (как в старом Transbik: рамка без запаса по краям).
+    // Пусто, если в рамке нет ни одной буквы или цифры.
+    Read readBox(const QImage &page, int x, int y, int w, int h);
     // Вся страница: блоки в порядке чтения, распознанные; блоки без букв и цифр выброшены.
     // noSfx — звуки не добавлять («Звуки: не трогать»)
     std::vector<Phrase> findPage(const QImage &page, bool noSfx = false);

@@ -165,6 +165,39 @@ private slots:
         qInfo().noquote() << Ml::runtimeInfo() << "| gpu:" << (Ml::gpuAvailable() ? "yes" : "no");
     }
 
+    // Перечитать рамку, поставленную человеком: Finder без модели поиска блоков, рамка без запаса; пусто — нет букв
+    void readBoxOnly() {
+        if (modelsDir().isEmpty())
+            QSKIP("нет папки моделей (TRANSBIK_MODELS)");
+        QElapsedTimer t;
+        t.start();
+        Finder f(modelsDir(), true);
+        const qint64 loadMs = t.elapsed();
+        QVERIFY2(f.ok(), qPrintable(f.error()));
+        QVERIFY(!f.detector());
+        QImage page(800, 600, QImage::Format_RGB888);
+        page.fill(QColor(245, 240, 230));
+        {
+            QPainter p(&page);
+            const int id = QFontDatabase::addApplicationFont(QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf"));
+            QVERIFY(id >= 0);
+            QFont font(QFontDatabase::applicationFontFamilies(id).value(0));
+            font.setPixelSize(30);
+            p.setFont(font);
+            p.setPen(Qt::black);
+            p.drawText(QRect(100, 100, 400, 50), Qt::AlignCenter, QStringLiteral("SIGH..."));
+        }
+        QVERIFY(f.detect(page).empty()); // без модели поиска блоков — ничего, без падения
+        t.restart();
+        const Read r = f.readBox(page, 180, 95, 240, 60);
+        const qint64 readMs = t.elapsed();
+        QCOMPARE(r.text, QString("SIGH..."));
+        QVERIFY(f.readBox(page, 500, 300, 200, 200).text.isEmpty());   // пустой фон
+        QVERIFY(f.readBox(page, 790, 590, 100, 100).text.isEmpty());   // за краем — обрезается, не падает
+        QVERIFY(f.readBox(page, -50, -50, 10, 10).text.isEmpty());
+        qInfo().noquote() << QStringLiteral("загрузка модели чтения %1 мс, чтение рамки %2 мс, %3").arg(loadMs).arg(readMs).arg(f.recognizer()->deviceName());
+    }
+
     // Те же страницы, что у старого Transbik (эталон — tools/find_old.py): блоки, текст, звук / реплика (только у разработчика)
     void findLikeOldTransbik() {
         const QString ref = qEnvironmentVariable("TRANSBIK_FIND_REF"), pages = qEnvironmentVariable("TRANSBIK_FIND_PAGES");

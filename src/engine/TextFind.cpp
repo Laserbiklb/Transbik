@@ -607,20 +607,21 @@ struct Finder::Impl {
     QString error;
 };
 
-Finder::Finder(const QString &modelsDir) : d(std::make_unique<Impl>()) {
+Finder::Finder(const QString &modelsDir, bool readOnly) : d(std::make_unique<Impl>()) {
     const QString detPath = modelsDir + QStringLiteral("/detector.onnx"), recPath = modelsDir + QStringLiteral("/ppocrv6/inference.onnx"),
                   ymlPath = modelsDir + QStringLiteral("/ppocrv6/inference.yml");
     for (const QString &p : {detPath, recPath, ymlPath})
-        if (!QFile::exists(p)) {
+        if (!(readOnly && p == detPath) && !QFile::exists(p)) {
             d->error = QStringLiteral("Нет модели «%1»").arg(p);
             return;
         }
     d->chars = readCharDict(ymlPath, &d->error);
     if (d->chars.isEmpty())
         return;
-    d->det = std::make_unique<Ml::Model>(detPath, QStringLiteral("Поиск текста"));
+    if (!readOnly)
+        d->det = std::make_unique<Ml::Model>(detPath, QStringLiteral("Поиск текста"));
     d->rec = std::make_unique<Ml::Model>(recPath, QStringLiteral("Распознавание текста"));
-    if (!d->det->ok())
+    if (d->det && !d->det->ok())
         d->error = d->det->error();
     else if (!d->rec->ok())
         d->error = d->rec->error();
@@ -638,6 +639,8 @@ QImage rgb888(const QImage &img) { return img.format() == QImage::Format_RGB888 
 }
 
 std::vector<Box> Finder::detect(const QImage &page0, double thr) {
+    if (!d->det) // Finder только для чтения рамок
+        return {};
     const QImage page = rgb888(page0);
     const int h = page.height(), w = page.width();
     auto once = [&](int y0, int th) {
@@ -871,6 +874,16 @@ Read Finder::recognize(const QImage &crop0) {
     r.orient = best->orient;
     r.score = best->score;
     return r;
+}
+
+Read Finder::readBox(const QImage &page, int x, int y, int w, int h) {
+    const QRect r = QRect(x, y, w, h).intersected(page.rect());
+    if (r.width() < 2 || r.height() < 2)
+        return {};
+    Read rd = recognize(page.copy(r));
+    if (rd.text.isEmpty() || !hasAlnum(rd.text))
+        return {};
+    return rd;
 }
 
 std::vector<Phrase> Finder::findPage(const QImage &page0, bool noSfx) {

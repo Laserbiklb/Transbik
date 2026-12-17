@@ -52,6 +52,8 @@ public:
     // Для проверок: записать строку в журнал; щёлкнуть по своей кнопке «Развернуть» так, как это делает Windows
     Q_INVOKABLE void devLog(const QString &text);
     Q_INVOKABLE void devClickMax(QQuickWindow *window);
+    // Рисует ли программа на всё окно Windows: размер сцены Qt против клиентской области окна (иначе — чёрные полосы)
+    Q_INVOKABLE bool devCheckClient(QQuickWindow *window, const QString &what);
     Q_INVOKABLE bool devHasOwner(QQuickWindow *window) const;   // окно привязано к другому (Windows свернёт его в полоску, а не на панель задач)
     // Положить на страницу пробные слои (наложения, маска, группа, обтравка) и сверить показанное на экране с эталоном
     Q_INVOKABLE void devDemoLayers(QQuickItem *pageView);

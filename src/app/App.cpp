@@ -280,6 +280,29 @@ void App::devCheckSharp(QQuickItem *pageView) {
         qInfo().noquote() << "Отдалённая страница совпала с эталоном:" << text << "[sharp-ok]";
 }
 
+bool App::devCheckClient(QQuickWindow *window, const QString &what) {
+#ifdef Q_OS_WIN
+    if (!window || !window->handle())
+        return false;
+    HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const qreal dpr = window->devicePixelRatio();
+    const int qw = qRound(window->width() * dpr), qh = qRound(window->height() * dpr);
+    const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+    const bool ok = qAbs(qw - cw) <= 1 && qAbs(qh - ch) <= 1;
+    const QString line = QStringLiteral("Окно %1: рисую %2 × %3, окно Windows %4 × %5").arg(what).arg(qw).arg(qh).arg(cw).arg(ch);
+    if (ok)
+        qInfo().noquote() << line;
+    else
+        qWarning().noquote() << line << "— чёрные полосы";
+    return ok;
+#else
+    Q_UNUSED(window) Q_UNUSED(what)
+    return true;
+#endif
+}
+
 void App::devClickMax(QQuickWindow *window) {
 #ifdef Q_OS_WIN
     if (!window || !window->handle())

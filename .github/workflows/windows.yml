@@ -93,6 +93,12 @@ jobs:
           findstr /c:"window-check-ok" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul || (echo Проверка окна не дошла до конца & exit /b 1)
           findstr /c:"[warn]" /c:"[error]" /c:"[fatal]" "%RUNNER_TEMP%\tbhome\data\logs\transbik.log" >nul && (echo В журнале проверки окна есть предупреждения & exit /b 1)
           if exist "%RUNNER_TEMP%\tbhome\data\crashes\*.dmp" (echo Программа вылетела во время проверки окна & exit /b 1)
+          rem ---- Запуск сразу развёрнутым (как запомнилось с прошлого раза): рисует на всё окно, без чёрных полос ----
+          mkdir "%RUNNER_TEMP%\tbmax\data"
+          echo {"window/maximized": true, "window/rect": [80, 50, 1440, 900]} > "%RUNNER_TEMP%\tbmax\data\settings.json"
+          start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbmax" --dev-action maxstart
+          type "%RUNNER_TEMP%\tbmax\data\logs\transbik.log"
+          findstr /c:"maxstart-ok" "%RUNNER_TEMP%\tbmax\data\logs\transbik.log" >nul || (echo Запуск развёрнутым: программа рисует не на всё окно & exit /b 1)
           rem ---- Движок страницы на настоящей видеокарте Windows: показанное на экране сверяется с эталоном ----
           python -m pip install --quiet pillow || exit /b 1
           python tools\make_test_data.py "%RUNNER_TEMP%\tbdata" || exit /b 1

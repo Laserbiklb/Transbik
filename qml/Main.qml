@@ -254,6 +254,17 @@ Window {
         ["кнопка «Свернуть в окно»", () => App.devClickMax(win), () => win.visibility === Window.Windowed],
         ["настройки перед закрытием программы", () => settingsWindow.openSection("save"), () => settingsWindow.visible]
     ]
+    // Запуск сразу развёрнутым (window/maximized в настройках): программа рисует на всё окно, без полос
+    Timer {
+        id: devMaxStart
+        interval: 1500
+        onTriggered: {
+            const ok = win.visibility === Window.Maximized
+            if (!ok) console.warn("Проверка запуска развёрнутым: окно не развёрнуто")
+            if (App.devCheckClient(win, "сразу после запуска развёрнутым") && ok) App.devLog("Запуск развёрнутым [maxstart-ok]")
+            win.close()
+        }
+    }
     // Последний шаг проверки: закрыть главное окно при открытых настройках — программа должна закрыться целиком
     Timer { id: devStuck; interval: 3000; onTriggered: { console.warn("Проверка окна: программа не закрылась вместе с главным окном"); Qt.quit() } }
     Timer {
@@ -264,6 +275,7 @@ Window {
             const st = win.devSteps[win.devStep]
             if (!acted) { App.devLog("шаг: " + st[0]); st[1](); acted = true; return }
             if (!st[2]()) console.warn("Проверка окна: не получилось — " + st[0])
+            App.devCheckClient(win, "после шага «" + st[0] + "»")
             acted = false
             if (++win.devStep >= win.devSteps.length) { stop(); App.devLog("Проверка окна пройдена [window-check-ok]"); devStuck.start(); win.close() }
         }
@@ -430,6 +442,7 @@ Window {
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction === "winstates") devStates.start()
+        if (App.devAction === "maxstart") devMaxStart.start()
         if (App.devAction === "sharp-check" || App.devAction === "sharp-check-panels") devSharp.start()
         if (App.devAction === "layers" || App.devAction === "layers-check" || App.devAction === "layers-check-panels") devLayers.start()
         if (App.devAction === "parked") settingsWindow.park()

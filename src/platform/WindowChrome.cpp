@@ -6,6 +6,9 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <cmath>
 #endif
 
 WindowChrome::WindowChrome(QObject *parent) : QObject(parent) {}
@@ -93,19 +96,45 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
     case WM_NCCALCSIZE: {
         if (msg->wParam != TRUE)
             return false;
-        if (IsZoomed(hwnd)) {
-            // Развёрнутое окно Windows выдвигает за край экрана на толщину рамки — возвращаем его в экран.
-            auto *p = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
-            const UINT dpi = GetDpiForWindow(hwnd);
-            const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
-            const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
-            p->rgrc[0].left += fx;
-            p->rgrc[0].right -= fx;
-            p->rgrc[0].top += fy;
-            p->rgrc[0].bottom -= fy;
+        *result = 0; // вся площадь окна — наша, системной рамки и заголовка нет (и в развёрнутом — см. WM_GETMINMAXINFO)
+        return true;
+    }
+    case WM_GETMINMAXINFO: {
+        // Развёрнутое окно — ровно рабочая область своего экрана. Обычно Windows выдвигает его за край на толщину
+        // рамки; срезать этот запас в WM_NCCALCSIZE нельзя: Qt не узнаёт о срезанном и рисует меньше окна —
+        // справа и снизу чёрные полосы (так было при запуске развёрнутым). Без выдвигания окно устроено как обычное.
+        auto *mmi = reinterpret_cast<MINMAXINFO *>(msg->lParam);
+        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(mon, &mi))
+            return false;
+        RECT work = mi.rcWork;
+        // панель задач, которая прячется сама: оставить у её края 1 точку, иначе её не вызвать мышью
+        APPBARDATA ab{};
+        ab.cbSize = sizeof(ab);
+        if (SHAppBarMessage(ABM_GETSTATE, &ab) & ABS_AUTOHIDE) {
+            ab.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
+            if (ab.hWnd && SHAppBarMessage(ABM_GETTASKBARPOS, &ab) && MonitorFromWindow(ab.hWnd, MONITOR_DEFAULTTONEAREST) == mon) {
+                switch (ab.uEdge) {
+                case ABE_LEFT: work.left += 1; break;
+                case ABE_TOP: work.top += 1; break;
+                case ABE_RIGHT: work.right -= 1; break;
+                default: work.bottom -= 1; break;
+                }
+            }
         }
-        *result = 0; // вся площадь окна — наша, системной рамки и заголовка нет
+        mmi->ptMaxPosition.x = work.left - mi.rcMonitor.left;
+        mmi->ptMaxPosition.y = work.top - mi.rcMonitor.top;
+        mmi->ptMaxSize.x = work.right - work.left;
+        mmi->ptMaxSize.y = work.bottom - work.top;
+        mmi->ptMaxTrackSize.x = std::max<LONG>(mmi->ptMaxTrackSize.x, mmi->ptMaxSize.x);
+        mmi->ptMaxTrackSize.y = std::max<LONG>(mmi->ptMaxTrackSize.y, mmi->ptMaxSize.y);
+        // наименьший размер окна — как задан в QML (рамки нет, поэтому размер окна = размер содержимого)
+        const qreal dpr = m_window->devicePixelRatio();
+        mmi->ptMinTrackSize.x = std::max<LONG>(mmi->ptMinTrackSize.x, LONG(std::ceil(m_window->minimumWidth() * dpr)));
+        mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, LONG(std::ceil(m_window->minimumHeight() * dpr)));
+        *result = 0;
         return true;
     }
     case WM_NCHITTEST: {

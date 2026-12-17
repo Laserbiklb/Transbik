@@ -133,10 +133,13 @@ QString Chapter::open(const QString &id, const QString &folder) {
     m_phrases = m_project.phrases();
     m_searched = m_project.searched();
     m_numSig.clear();
+    m_numOwn.clear();
     {
         const QJsonObject o = QJsonDocument::fromJson(m_project.meta(QStringLiteral("numbered")).toString().toUtf8()).object();
         for (auto it = o.begin(); it != o.end(); ++it)
             m_numSig.insert(it.key(), it.value().toString());
+        for (const QJsonValue v : QJsonDocument::fromJson(m_project.meta(QStringLiteral("numberedFiles")).toString().toUtf8()).array())
+            m_numOwn << v.toString();
     }
     m_numFailShown = false;
     m_sfx = m_project.meta(QStringLiteral("sfx"), m_settings ? m_settings->value(QStringLiteral("find/sfx"), QStringLiteral("translate")) : QStringLiteral("translate")).toString();
@@ -954,13 +957,15 @@ void Chapter::writeNumbered() {
         if (m_numSig.value(pid) != sig || !QFile::exists(out))
             jobs << Job{pid, m_pages[i], out, sig, items};
     }
-    // лишние картинки: страницы убрали, переименовали или там не искали
-    QStringList stale;
-    if (QDir(dir).exists())
-        for (const QString &f : QDir(dir).entryList({QStringLiteral("*.jpg")}, QDir::Files))
-            if (!keep.contains(f))
+    // лишние картинки: страницы убрали, переименовали или там не искали — только те, что записал сам Transbik 2
+    QStringList stale, staleNames;
+    for (const QString &f : std::as_const(m_numOwn))
+        if (!keep.contains(f)) {
+            staleNames << f;
+            if (QFile::exists(QDir(dir).filePath(f)))
                 stale << QDir(dir).filePath(f);
-    if (jobs.isEmpty() && stale.isEmpty())
+        }
+    if (jobs.isEmpty() && staleNames.isEmpty())
         return;
     m_numBusy = true;
     const QByteArray font = m_numFont;
@@ -971,9 +976,13 @@ void Chapter::writeNumbered() {
         t.start();
         QString err;
         QHash<QString, QString> done;
+        QStringList written, removed = staleNames;
         for (const QString &f : stale)
-            if (!QFile::remove(f) && err.isEmpty())
-                err = QStringLiteral("не удаляется «%1»").arg(QDir::toNativeSeparators(f));
+            if (!QFile::remove(f)) {
+                removed.removeAll(QFileInfo(f).fileName());
+                if (err.isEmpty())
+                    err = QStringLiteral("не удаляется «%1»").arg(QDir::toNativeSeparators(f));
+            }
         if (!jobs.isEmpty() && !QDir().mkpath(dir))
             err = QStringLiteral("не создаётся папка «%1»").arg(QDir::toNativeSeparators(dir));
         for (const Job &j : jobs) {
@@ -998,6 +1007,7 @@ void Chapter::writeNumbered() {
                 continue;
             }
             done.insert(j.pid, j.sig);
+            written << QFileInfo(j.out).fileName();
         }
         const qint64 ms = t.elapsed();
         QMetaObject::invokeMethod(self, [=] {
@@ -1008,11 +1018,21 @@ void Chapter::writeNumbered() {
                 return; // главу закрыли
             for (auto it = done.cbegin(); it != done.cend(); ++it)
                 self->m_numSig.insert(it.key(), it.value());
+            for (const QString &f : removed)
+                self->m_numOwn.remove(f);
+            for (const QString &f : written)
+                self->m_numOwn << f;
+            QJsonArray own;
+            QStringList ownSorted(self->m_numOwn.cbegin(), self->m_numOwn.cend());
+            ownSorted.sort();
+            for (const QString &f : ownSorted)
+                own << f;
+            self->m_project.setMeta(QStringLiteral("numberedFiles"), QString::fromUtf8(QJsonDocument(own).toJson(QJsonDocument::Compact)));
             QJsonObject o;
             for (auto it = self->m_numSig.cbegin(); it != self->m_numSig.cend(); ++it)
                 o.insert(it.key(), it.value());
             self->m_project.setMeta(QStringLiteral("numbered"), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
-            qInfo().noquote() << QStringLiteral("С номерами: %1 стр. за %2 мс, удалено лишних %3").arg(done.size()).arg(ms).arg(stale.size());
+            qInfo().noquote() << QStringLiteral("С номерами: %1 стр. за %2 мс, удалено своих лишних %3").arg(done.size()).arg(ms).arg(stale.size() - (staleNames.size() - removed.size()));
             if (!err.isEmpty()) {
                 qWarning().noquote() << "С номерами:" << err;
                 if (!self->m_numFailShown) { // сказать один раз, не на каждую правку

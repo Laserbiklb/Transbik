@@ -195,6 +195,8 @@ private:
     // рамки, номера или сам файл; картинки страниц, которых нет в главе (или где не искали), удаляются.
     QTimer m_numTimer;
     QHash<QString, QString> m_numSig;           // pid → отпечаток нарисованного (хранится в проекте)
+    QSet<QString> m_numOwn;                     // имена картинок, которые записал сам Transbik 2: удаляются только они
+                                                // (папка общая со старым Transbik — его картинки не трогаем)
     bool m_numBusy = false, m_numAgain = false, m_numFailShown = false;
     QByteArray m_numFont;
     void writeNumbered();

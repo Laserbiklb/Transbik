@@ -120,6 +120,7 @@ qt_add_qml_module(Transbik2
         qml/controls/Icon.qml
         qml/controls/Wave.qml
         qml/controls/TSwitch.qml
+        qml/controls/TCheck.qml
         qml/controls/TText.qml
         qml/controls/TToolTip.qml
         qml/controls/IconButton.qml
@@ -151,6 +152,7 @@ qt_add_qml_module(Transbik2
         qml/screens/TranslationField.qml
         qml/screens/SpellMenu.qml
         qml/screens/SpellErrors.qml
+        qml/screens/FindReplace.qml
         qml/screens/FindRedoDialog.qml
         qml/screens/ModelsAskDialog.qml
         qml/screens/CudaOfferDialog.qml

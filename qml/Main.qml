@@ -478,6 +478,7 @@ Window {
             }
             if (App.devAction === "translate-table") { chapterScreen.table = true; Chapter.selected = 10 }
             if (App.devAction === "translate-check") devTranslateCheck.start()
+            if (App.devAction.startsWith("translate-find")) devFind2.start()
             if (App.devAction === "translate-spell") devSpell.start()
             if (App.devAction === "translate-spell-check") devSpellCheck.start()
         }
@@ -621,6 +622,60 @@ Window {
             if (n > 0 || Chapter.spellCount > 0) ++n
         }
     }
+    // «Найти и заменить»: translate-find — как в макете FindReplace; translate-find-check — поиск, замена, «Заменить всё»
+    // одним шагом отмены, в оригинале — только искать, «Эта страница», регистр
+    Timer {
+        id: devFind2
+        interval: 300
+        property bool bad: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("find-check: не прошло — " + what) } }
+        function ru(num) { return Chapter.allPhrases.get(Chapter.allPhrases.indexOf(num)).ru }
+        onTriggered: {
+            const f = chapterScreen.findReplace
+            chapterScreen.toggleFind()
+            f.findText = "ДОЖДЬ"
+            f.replaceText = "ЛИВЕНЬ"
+            f.wholeWord = true
+            f.refresh()
+            if (App.devAction === "translate-find") { Chapter.page = 0; f.findNext(1); return }
+            // все «Я» целым словом в переводе главы
+            f.findText = "Я"; f.refresh()
+            const ya = f.matches.length
+            ok(ya === 3, "«Я» целым словом: " + ya)   // «Я ЗАМЕТИЛ.», «Я ЖЕ ГОВОРИЛА.», «ЧТО БЫ Я БЕЗ ТЕБЯ ДЕЛАЛ?»; не внутри слов
+            f.findText = "ДОЖДЬ"; f.refresh()
+            ok(f.matches.length === 1 && f.matches[0].n === 10, "«ДОЖДЬ»: " + JSON.stringify(f.matches))
+            Chapter.page = 0
+            f.findNext(1)
+            ok(Chapter.page === 2 && Chapter.selected === 10 && Chapter.findMark.n === 10 && Chapter.findMark.o === 0, "Найти далее: стр. " + (Chapter.page + 1) + ", № " + Chapter.selected)
+            ok(Chapter.message === "Найдено 1 в переводе главы · показана 1-я: № 10, стр. 3", "строка внизу: " + Chapter.message)
+            f.replaceOne()
+            ok(ru(10) === "ЛИВЕНЬ ВОТ-ВОТ НАЧЕНТСЯ...", "Заменить: " + ru(10))
+            Chapter.undo()
+            ok(ru(10) === "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", "Ctrl+Z замены")
+            // «Заменить всё»: «.» → «!» во всей главе — один шаг
+            f.wholeWord = false
+            f.findText = "."; f.replaceText = "!"; f.refresh()
+            const dots = f.matches.length
+            ok(dots > 20, "точек: " + dots)
+            f.replaceAll()
+            ok(f.matches.length === 0 && ru(2) === "МЫ ОПЯТЬ ОПОЗДАЕМ!" && ru(10) === "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ!!!", "Заменить всё: " + ru(2) + " / " + ru(10))
+            ok(Chapter.message === "Заменено " + dots + ": «.» → «!»", "строка внизу: " + Chapter.message)
+            Chapter.undo()
+            ok(ru(2) === "МЫ ОПЯТЬ ОПОЗДАЕМ." && ru(10) === "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", "Ctrl+Z «Заменить всё» одним шагом")
+            // в оригинале — только искать
+            f.original = true; f.findText = "rain"; f.refresh()
+            ok(f.matches.length === 1 && !f.canReplace, "в оригинале: " + f.matches.length + ", заменить " + f.canReplace)
+            f.matchCase = true; f.refresh()
+            ok(f.matches.length === 0, "регистр: " + f.matches.length)
+            f.matchCase = false; f.original = false
+            // эта страница
+            f.findText = "!"; f.pageOnly = true; Chapter.page = 0; f.refresh()
+            ok(f.matches.length === 1 && f.matches[0].n === 1, "эта страница: " + JSON.stringify(f.matches))
+            f.close()
+            ok(Chapter.findMark.n === undefined, "закрыто — подсветки нет")
+            App.devLog("Проверка «Найти и заменить»" + (bad ? " [findrep-bad]" : " [findrep-ok]"))
+        }
+    }
     // Проверка шага «Перевод» в программе: части, вставка, правка, отмена, «съехал», запись и открытие заново
     Timer {
         id: devTranslateCheck
@@ -696,7 +751,7 @@ Window {
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")

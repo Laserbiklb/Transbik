@@ -129,8 +129,18 @@ Rectangle {
                         Icon { anchors.verticalCenter: parent.verticalCenter; path: row.kind === "sfx" ? Icons.boom : row.kind === "skip" ? Icons.skip : Icons.bubble; size: 13; color: Theme.faint }
                         TText { anchors.verticalCenter: parent.verticalCenter; text: ({ dialog: "реплика", sfx: "звук", skip: "не трогать" })[row.kind]; size: 12; color: Theme.faint }
                     }
-                    TText { width: root.enW; rightPadding: 16; anchors.verticalCenter: parent.verticalCenter; text: row.text; elide: Text.ElideRight
-                        color: row.needs && row.ru !== "-" ? Theme.dim : Theme.faint; lineHeight: 18; lineHeightMode: Text.FixedHeight }
+                    TText { id: enText; width: root.enW; rightPadding: 16; anchors.verticalCenter: parent.verticalCenter; text: row.text; elide: Text.ElideRight
+                        color: row.needs && row.ru !== "-" ? Theme.dim : Theme.faint; lineHeight: 18; lineHeightMode: Text.FixedHeight
+                        // «Найти и заменить» в оригинале — найденное подсвечено
+                        Rectangle {
+                            readonly property var mark: Chapter.findMark
+                            visible: mark.n === row.n && mark.original === true
+                            z: -1; radius: 3; color: "#59f0b429"
+                            x: visible ? enFm.advanceWidth(row.text.substring(0, mark.o)) - 2 : 0
+                            width: visible ? Math.min(enFm.advanceWidth(row.text.substr(mark.o, mark.l)) + 4, enText.width - 16 - x) : 0
+                            y: (enText.height - height) / 2; height: enFm.height
+                        }
+                        FontMetrics { id: enFm; font: enText.font } }
                     Item {
                         width: root.ruW; height: parent.height
                         TranslationField { id: fld; table: true; width: parent.width - 14; anchors.verticalCenter: parent.verticalCenter

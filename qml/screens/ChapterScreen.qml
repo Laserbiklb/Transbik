@@ -8,6 +8,7 @@ Item {
     id: root
     property alias view: page
     property alias translatePanel: trPanel
+    property alias findReplace: findReplace
     property bool panelsHidden: false   // Tab: спрятать все панели, видна только страница
     property bool adding: false         // «Добавить фразу»: обвести текст мышью
     property bool table: false          // шаг «Перевод»: открыта таблица всех фраз главы
@@ -129,7 +130,7 @@ Item {
             visible: !root.panelsHidden && root.translate
             x: 16; y: 14
             PillButton { icon: Icons.al; text: "Таблица всех фраз главы"; onClicked: root.table = true }
-            PillButton { icon: Icons.find; text: "Найти и заменить"; on: false }
+            PillButton { icon: Icons.find; text: "Найти и заменить"; active: findReplace.opened; onClicked: root.toggleFind() }
         }
         // Кнопки шага «Найти текст»
         Row {
@@ -439,6 +440,7 @@ Item {
     // ---- Ошибки в переводе: список ошибок главы (справа сверху над страницей) и меню по правой кнопке ----
     function openSpellErrors() {
         if (spellErrors.opened) { spellErrors.close(); return }
+        findReplace.close()
         spellErrors.x = (root.showTable ? root.width : center.x + center.width) - 16 - spellErrors.width
         spellErrors.y = 60
         spellErrors.maxHeight = root.height - 60 - 16
@@ -449,6 +451,16 @@ Item {
         spellMenu.openAt(n, err, p.x, p.y + 4)
     }
     SpellErrors { id: spellErrors }
+    // «Найти и заменить» — там же, справа сверху над страницей (в таблице — у правого края)
+    function toggleFind() {
+        if (findReplace.opened) { findReplace.close(); return }
+        spellErrors.close()
+        findReplace.x = (root.showTable ? root.width : center.x + center.width) - 16 - findReplace.width
+        findReplace.y = 60
+        findReplace.open()
+    }
+    FindReplace { id: findReplace }
+    Shortcut { sequences: ["Ctrl+H"]; enabled: root.visible && root.translate; onActivated: root.toggleFind() }
     SpellMenu { id: spellMenu }
 
     // ---- меню фразы: правая кнопка на рамке или «⋯» в карточке ----

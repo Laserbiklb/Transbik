@@ -69,6 +69,8 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(int modelTodoPages READ modelTodoPages NOTIFY modelChanged)
     Q_PROPERTY(bool modelRunning READ modelRunning NOTIFY modelChanged)
     Q_PROPERTY(QString method READ method WRITE setMethod NOTIFY methodChanged)   // chatgpt | model (настройка translate/method)
+    // «Найти и заменить»: показанное совпадение {n, o, l, original} — подсвечивается в поле фразы
+    Q_PROPERTY(QVariantMap findMark READ findMark WRITE setFindMark NOTIFY findMarkChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
 public:
     enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole };   // state: "" | waiting | working
@@ -173,6 +175,13 @@ public:
     void setMethod(const QString &m);
     Q_INVOKABLE void checkModel();              // связь с моделью (адрес и ключ — из настроек)
     Q_INVOKABLE QString translateModel();       // «Перевести моделью»: фразы без перевода; пусто — началось
+    // «Найти и заменить»: совпадения [{n, page, o, l}] по порядку чтения главы (или открытой страницы)
+    Q_INVOKABLE QVariantList findMatches(const QString &query, bool original, bool pageOnly, bool matchCase, bool wholeWord) const;
+    // Заменить совпадения в переводе одним шагом отмены; сколько заменено
+    Q_INVOKABLE int replaceMatches(const QVariantList &matches, const QString &with, const QString &query);
+    QVariantMap findMark() const { return m_findMark; }
+    void setFindMark(const QVariantMap &m) { if (m != m_findMark) { m_findMark = m; emit findMarkChanged(); } }
+    Q_INVOKABLE void showMessage(const QString &text) { setMessage(text); }
     // Текст для ChatGPT — в буфер обмена: выбранная часть или (onlyMissing) все фразы без перевода одной частью.
     // Внизу окна — что скопировано. Пусто — скопировано; иначе почему нет.
     Q_INVOKABLE QString copyText(bool onlyMissing);
@@ -210,6 +219,7 @@ signals:
     void spellChanged();
     void modelChanged();
     void methodChanged();
+    void findMarkChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -258,6 +268,7 @@ private:
     void modelAnswered(bool ok, const QString &text, const QString &error);
     void modelFinish(const QString &error, bool stopped = false);
     void setWorking(const QSet<int> &numbers);
+    QVariantMap m_findMark;
     // Проверка ошибок
     QVariantList m_spellList;
     QTimer m_spellTimer;                        // перевод поменялся — проверить (один раз за цикл событий)

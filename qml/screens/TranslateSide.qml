@@ -82,7 +82,20 @@ Item {
                 Row {
                     width: parent.width; spacing: 6; height: 16
                     Icon { anchors.verticalCenter: parent.verticalCenter; path: row.kind === "sfx" ? Icons.boom : row.kind === "skip" ? Icons.skip : Icons.bubble; size: 13; color: Theme.faint }
-                    TText { anchors.verticalCenter: parent.verticalCenter; width: parent.width - 19; text: row.text; size: 12; color: Theme.faint; elide: Text.ElideRight }
+                    TText {
+                        id: enText
+                        anchors.verticalCenter: parent.verticalCenter; width: parent.width - 19; text: row.text; size: 12; color: Theme.faint; elide: Text.ElideRight
+                        // «Найти и заменить» в оригинале — найденное подсвечено
+                        Rectangle {
+                            readonly property var mark: Chapter.findMark
+                            visible: mark.n === row.n && mark.original === true
+                            z: -1; radius: 3; color: "#59f0b429"
+                            x: visible ? enFm.advanceWidth(row.text.substring(0, mark.o)) - 2 : 0
+                            width: visible ? Math.min(enFm.advanceWidth(row.text.substr(mark.o, mark.l)) + 4, enText.width - x) : 0
+                            y: (enText.height - height) / 2; height: enFm.height
+                        }
+                        FontMetrics { id: enFm; font: enText.font }
+                    }
                 }
                 TranslationField { id: fld; width: parent.width; n: row.n; ru: row.ru; kind: row.kind; needs: row.needs; selected: row.sel
                     errors: row.errors; working: row.working

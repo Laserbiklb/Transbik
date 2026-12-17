@@ -6,7 +6,7 @@ T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
 export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
 # Перевод моделью — пробная модель на своём компьютере (как LM Studio), см. tools/fake_model.py
 python3 "$D/fake_model.py" 18734 >/dev/null 2>&1 & FAKE=$!; trap 'kill $FAKE 2>/dev/null' EXIT; sleep 0.5
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model settings-translate; do
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
@@ -21,6 +21,11 @@ echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_modelcheck.png" translate-model-check "$T/home" 8000)
 echo "$out" | grep -q "model-ok" || { echo "СБОЙ: перевод моделью"; echo "$out" | grep "model-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# «Найти и заменить»: поиск, замена, «Заменить всё» одним шагом, в оригинале — только искать, «Эта страница», регистр
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_findcheck.png" translate-find-check "$T/home" 3000)
+echo "$out" | grep -q "findrep-ok" || { echo "СБОЙ: «Найти и заменить»"; echo "$out" | grep "find-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Ошибки в переводе: найдена, исправление вариантом и Ctrl+Z, «Пропустить везде», выключение
 python3 "$D/make_test_data.py" "$T" >/dev/null

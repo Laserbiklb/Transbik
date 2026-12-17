@@ -68,4 +68,11 @@ struct Pasted {
 // (пусто — неизвестно, foreign не считается).
 Pasted paste(QList<Project::Phrase> &phrases, const QString &answer, bool sfxTranslate, const QSet<int> &copied = {});
 
+// «Найти и заменить»: совпадения по порядку фраз (в переводе — кроме пустого и «-»; в оригинале — только искать).
+// Целое слово — не внутри слова (буквы и цифры любых языков).
+struct Match { int n = 0; int o = 0, l = 0; bool operator==(const Match &) const = default; };
+QList<Match> find(const QList<Project::Phrase> &phrases, const QString &query, bool original, bool matchCase, bool wholeWord);
+// Заменить найденное в переводе (позиции — в текущем переводе фраз): сколько заменено
+int replace(QList<Project::Phrase> &phrases, const QList<Match> &matches, const QString &with);
+
 } // namespace Translation

@@ -52,6 +52,20 @@ Item {
         dash: [1.2, 2.13]                 // как в макете: штрих 3 точки, промежуток 2 (подобрано по снимку)
         visible: root.missing && !edit.activeFocus && !root.working
     }
+    // «Найти и заменить»: найденное подсвечено жёлтым (под текстом), пока текст в поле тот же
+    Item {
+        x: edit.x; y: edit.y
+        readonly property var mark: Chapter.findMark
+        visible: mark.n === root.n && !mark.original && edit.opacity === 1 && edit.text === root.ru
+        Repeater {
+            model: parent.visible ? root.waveSegments(parent.mark.o, parent.mark.l) : []
+            Rectangle {
+                required property var modelData
+                x: modelData.x - 2; y: modelData.y + 1; width: modelData.w + 4; height: fm.height
+                radius: 3; color: "#59f0b429"
+            }
+        }
+    }
     TextEdit {
         id: edit
         x: 10; y: root.table ? 6 : 8

@@ -237,3 +237,45 @@ Pasted paste(QList<Project::Phrase> &phrases, const QString &answer, bool sfxTra
 }
 
 } // namespace Translation
+
+QList<Translation::Match> Translation::find(const QList<Project::Phrase> &phrases, const QString &query, bool original, bool matchCase, bool wholeWord) {
+    QList<Match> out;
+    if (query.isEmpty())
+        return out;
+    QString pattern = QRegularExpression::escape(query);
+    if (wholeWord)
+        pattern = QStringLiteral("(?<![\\p{L}\\p{N}_])") + pattern + QStringLiteral("(?![\\p{L}\\p{N}_])");
+    QRegularExpression::PatternOptions opt = QRegularExpression::UseUnicodePropertiesOption;
+    if (!matchCase)
+        opt |= QRegularExpression::CaseInsensitiveOption;
+    const QRegularExpression re(pattern, opt);
+    for (const Project::Phrase &p : phrases) {
+        const QString &t = original ? p.en : p.ru;
+        if (t.isEmpty() || (!original && t == QLatin1String("-")))
+            continue;
+        for (auto it = re.globalMatch(t); it.hasNext();) {
+            const auto m = it.next();
+            if (m.capturedLength() > 0)
+                out << Match{p.n, int(m.capturedStart()), int(m.capturedLength())};
+        }
+    }
+    return out;
+}
+
+int Translation::replace(QList<Project::Phrase> &phrases, const QList<Match> &matches, const QString &with) {
+    int k = 0;
+    for (Project::Phrase &p : phrases) {
+        QList<Match> mine;
+        for (const Match &m : matches)
+            if (m.n == p.n && m.o >= 0 && m.o + m.l <= p.ru.size())
+                mine << m;
+        // с конца — позиции впереди не сдвигаются
+        std::sort(mine.begin(), mine.end(), [](const Match &a, const Match &b) { return a.o > b.o; });
+        for (const Match &m : mine) {
+            p.ru.replace(m.o, m.l, with);
+            ++k;
+        }
+    }
+    return k;
+}
+

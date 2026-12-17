@@ -1829,3 +1829,36 @@ void Chapter::modelFinish(const QString &error, bool stopped) {
     if (r.matched > 0)
         translationEdited(true);
 }
+
+// ---------------------------------------------------------------- Найти и заменить
+
+QVariantList Chapter::findMatches(const QString &query, bool original, bool pageOnly, bool matchCase, bool wholeWord) const {
+    QList<Project::Phrase> list;   // порядок чтения: страница за страницей
+    for (int i = 0; i < m_pids.size(); ++i)
+        if (!pageOnly || i == m_page)
+            list << pagePhraseList(i);
+    QVariantList out;
+    for (const Translation::Match &m : Translation::find(list, query, original, matchCase, wholeWord)) {
+        const int i = phraseIndex(m.n);
+        out << QVariantMap{{"n", m.n}, {"o", m.o}, {"l", m.l}, {"page", i >= 0 ? int(m_pids.indexOf(m_phrases[i].pid)) + 1 : 0}};
+    }
+    return out;
+}
+
+int Chapter::replaceMatches(const QVariantList &matches, const QString &with, const QString &query) {
+    if (!isOpen() || m_busy || matches.isEmpty())
+        return 0;
+    QList<Translation::Match> list;
+    for (const QVariant &v : matches) {
+        const QVariantMap m = v.toMap();
+        list << Translation::Match{m.value("n").toInt(), m.value("o").toInt(), m.value("l").toInt()};
+    }
+    QList<Project::Phrase> next = m_phrases;
+    const int k = Translation::replace(next, list, with);
+    if (k == 0 || next == m_phrases)
+        return 0;
+    remember(QStringLiteral("Замена «%1» → «%2»").arg(query, with));
+    m_phrases = next;
+    translationEdited();
+    return k;
+}

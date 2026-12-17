@@ -419,6 +419,30 @@ private slots:
     // ---- Дополнение CUDA ----
     // Распаковка архивов по частям: без сжатия, deflate (больше одного куска на входе и выходе), zip64,
     // порча данных (CRC), не архив, нет нужной записи, ненужные записи пропускаются
+    // «Найти и заменить»: регистр, целое слово (русские буквы), в оригинале, «-» и пустое не трогаются, замена с конца
+    void translateFind() {
+        auto ph = [](int n, const QString &en, const QString &ru) { Project::Phrase p; p.n = n; p.en = en; p.ru = ru; return p; };
+        QList<Project::Phrase> list = {ph(1, "RAIN", "ДОЖДЬ ВОТ-ВОТ НАЧНЁТСЯ..."), ph(2, "rain, rain", "Дождь, дождь, дождик!"), ph(3, "-", "-"),
+                                       ph(4, "", ""), ph(5, "DOZHD", "ПОДОЖДЬ дождь_x 2дождь")};
+        using M = Translation::Match;
+        QCOMPARE(Translation::find(list, "дождь", false, false, false),
+                 (QList<M>{{1, 0, 5}, {2, 0, 5}, {2, 7, 5}, {5, 2, 5}, {5, 8, 5}, {5, 17, 5}}));
+        QCOMPARE(Translation::find(list, "дождь", false, false, true), (QList<M>{{1, 0, 5}, {2, 0, 5}, {2, 7, 5}}));   // не внутри «ПОДОЖДЬ», «дождь_x», «2дождь»
+        QCOMPARE(Translation::find(list, "Дождь", false, true, true), (QList<M>{{2, 0, 5}}));
+        QCOMPARE(Translation::find(list, "rain", true, false, true), (QList<M>{{1, 0, 4}, {2, 0, 4}, {2, 6, 4}}));
+        QCOMPARE(Translation::find(list, "-", false, false, false), (QList<M>{{1, 9, 1}}));                          // «-» (как в оригинале) не ищется
+        QVERIFY(Translation::find(list, "", false, false, false).isEmpty());
+        QCOMPARE(Translation::find(list, "вот.вот", false, false, false).size(), 0);                                 // точки и скобки — просто знаки
+        QList<Project::Phrase> next = list;
+        QCOMPARE(Translation::replace(next, Translation::find(next, "дождь", false, false, true), "ЛИВЕНЬ"), 3);
+        QCOMPARE(next[0].ru, QStringLiteral("ЛИВЕНЬ ВОТ-ВОТ НАЧНЁТСЯ..."));
+        QCOMPARE(next[1].ru, QStringLiteral("ЛИВЕНЬ, ЛИВЕНЬ, дождик!"));
+        QCOMPARE(next[4].ru, list[4].ru);
+        QCOMPARE(Translation::replace(next, {{2, 8, 6}}, "ливень"), 1);
+        QCOMPARE(next[1].ru, QStringLiteral("ЛИВЕНЬ, ливень, дождик!"));
+        QCOMPARE(Translation::replace(next, {{2, 30, 6}}, "x"), 0);                                                 // устаревшее место — мимо
+    }
+
     // ---- Перевод моделью ----
     // Сверка со старым Transbik (tests/golden/model.json, tools/old_model_gen.py): адрес, инструкция, пачки,
     // текст для модели, разбор ответа и чистка перевода на 200 случайных главах

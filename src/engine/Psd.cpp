@@ -1,5 +1,6 @@
 #include "Psd.h"
 #include "Effects.h"
+#include "LayerTransform.h"
 #include <QPoint>
 #include <QRect>
 #include <cstring>
@@ -381,9 +382,13 @@ Mask maskOf(const Layer &l, QSize page) {
 QByteArray write(const std::vector<Layer> &source, QSize page, const QImage &composite, const Export::Meta &meta, QString *error) {
     // Слой с эффектами идёт в PSD группой обычных слоёв (буквы, обводка, тень… — каждый со своим наложением):
     // так в Photoshop страница выглядит точно как у нас. Стилями слоя Photoshop они не пишутся.
-    const bool fx = Effects::anyEffects(source);
-    const std::vector<Layer> expanded = fx ? Effects::expandAll(source) : std::vector<Layer>();
-    const std::vector<Layer> &layers = fx ? expanded : source;
+    // Слой с трансформацией пишется уже готовой картинкой (исходник и настройки остаются в проекте Transbik).
+    const bool moved = Transform::anyTransforms(source);
+    const std::vector<Layer> placed = moved ? Transform::resolveAll(source) : std::vector<Layer>();
+    const std::vector<Layer> &base = moved ? placed : source;
+    const bool fx = Effects::anyEffects(base);
+    const std::vector<Layer> expanded = fx ? Effects::expandAll(base) : std::vector<Layer>();
+    const std::vector<Layer> &layers = fx ? expanded : base;
     auto fail = [error](const QString &why) {
         if (error)
             *error = why;

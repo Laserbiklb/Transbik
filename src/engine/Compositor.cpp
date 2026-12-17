@@ -1,5 +1,6 @@
 #include "Compositor.h"
 #include "Effects.h"
+#include "LayerTransform.h"
 #include <QThread>
 #include <QtConcurrent>
 #include <cstring>
@@ -230,9 +231,13 @@ quint32 seedOf(const Layer &layer) {
 
 QImage flatten(const std::vector<Layer> &source, QSize page, QColor background, int threads) {
     // слои с эффектами раскладываются на обычные слои: буквы, обводка, тень…
-    const bool fx = Effects::anyEffects(source);
-    const std::vector<Layer> expanded = fx ? Effects::expandAll(source) : std::vector<Layer>();
-    const std::vector<Layer> &layers = fx ? expanded : source;
+    // сначала трансформации (слой становится обычным слоем с готовой картинкой), потом эффекты — от готовой формы
+    const bool moved = Transform::anyTransforms(source);
+    const std::vector<Layer> placed = moved ? Transform::resolveAll(source) : std::vector<Layer>();
+    const std::vector<Layer> &base = moved ? placed : source;
+    const bool fx = Effects::anyEffects(base);
+    const std::vector<Layer> expanded = fx ? Effects::expandAll(base) : std::vector<Layer>();
+    const std::vector<Layer> &layers = fx ? expanded : base;
     QImage out(page, QImage::Format_RGBA8888);
     if (out.isNull())
         return out;

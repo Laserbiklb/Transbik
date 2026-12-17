@@ -2,6 +2,7 @@
 #include "Adjust.h"
 #include "Blend.h"
 #include "EffectStyle.h"
+#include "Transform.h"
 #include <QImage>
 #include <QPoint>
 #include <QString>
@@ -27,6 +28,9 @@ struct Layer {
     // Вне картинки слой прозрачен.
     QImage image;
     QPoint pos;
+    // Трансформация (масштаб, поворот, наклон, четыре угла, сетка). Тогда image — исходная картинка, pos — её место
+    // до трансформации; готовую картинку из них делает LayerTransform. Маска с картинкой не трансформируется.
+    Transform::Params transform;
 
     // Маска: белое показывает, чёрное прячет. Вне картинки маски действует maskOutside.
     QImage mask;                                // Grayscale8; пустая — маски нет

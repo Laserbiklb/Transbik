@@ -1,5 +1,6 @@
 #pragma once
 #include "Layer.h"
+#include "LayerTransform.h"
 #include <QByteArray>
 #include <QColor>
 #include <QHash>
@@ -29,6 +30,7 @@ public:
     // картинка готова после конца кадра.
     void readBack(QRhiCommandBuffer *cb, QRhiReadbackResult *result);
     int passCount() const { return m_passes; }
+    int transformsComputed() const;              // сколько раз трансформации слоёв считались заново (для проверок)
     int effectsComputed() const;                 // сколько раз эффекты слоёв считались заново (для проверок)   // сколько проходов занял последний compose
 
 private:
@@ -90,5 +92,7 @@ private:
     QShader m_vs, m_fs;
     std::unique_ptr<Effects::Cache> m_fx;
     std::vector<Layer> m_expanded;
+    std::unique_ptr<Transform::Cache> m_tr;
+    std::vector<Layer> m_placed;
     QHash<QByteArray, QImage> m_adjustTables;
 };

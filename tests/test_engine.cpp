@@ -10,6 +10,7 @@
 #include "engine/Adjust.h"
 #include "engine/Filters.h"
 #include "engine/Transform.h"
+#include "engine/LayerTransform.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -4505,6 +4506,139 @@ private slots:
             run("сетка 4 × 4");
             qInfo().noquote() << "трансформация страницы 1200×1800:" << times.join(", ");
             qInfo().noquote() << "трансформация, качество:" << quality.join("; ");
+        }
+    }
+
+    // ---- Трансформация у слоёв: хранится исходник и настройки, страница видит готовую картинку ----
+    void transformLayers() {
+        const QSize page(160, 120);
+        QImage back(page, QImage::Format_RGBA8888);
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                back.setPixelColor(x, y, QColor(40 + x, 200 - y, (x * 3 + y * 5) % 256));
+        QImage pic(60, 40, QImage::Format_RGBA8888);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 60; ++x)
+                pic.setPixelColor(x, y, QColor((x * 9) % 256, (y * 13) % 256, (x + y) * 2, (x / 8 + y / 8) % 4 == 0 ? 120 : 255));
+        const Layer bg = raster("bg", back);
+        Layer img = raster("img", pic, QPoint(50, 35));
+        img.role = "image";
+        QVERIFY(!Transform::anyTransforms({bg, img}));
+        img.transform.matrix = Transform::affine(1.4, 0.9, 25, 8, 0, QPointF(30, 20));
+        QVERIFY(Transform::anyTransforms({bg, img}));
+        // то же руками: готовая картинка на своём месте
+        auto byHand = [](const Layer &l) {
+            Layer m = l;
+            const Transform::Result r = Transform::apply(l.image, l.transform);
+            m.image = r.image;
+            m.pos = l.pos + r.offset;
+            m.transform = Transform::Params();
+            return m;
+        };
+        QCOMPARE(Compositor::flatten({bg, img}, page), Compositor::flatten({bg, byHand(img)}, page));
+        QVERIFY(Compositor::flatten({bg, img}, page) != Compositor::flatten({bg, raster("img", pic, QPoint(50, 35))}, page));
+        // непрозрачность, наложение и маска: маска лежит на странице и с картинкой не двигается
+        Layer masked = img;
+        masked.opacity = 0.7f;
+        masked.blend = Blend::Mode::Multiply;
+        masked.mask = QImage(40, 50, QImage::Format_Grayscale8);
+        for (int y = 0; y < 50; ++y)
+            for (int x = 0; x < 40; ++x)
+                masked.mask.scanLine(y)[x] = uchar((x * 6 + y * 2) % 256);
+        masked.maskPos = QPoint(60, 30);
+        masked.maskOutside = 30;
+        QCOMPARE(Compositor::flatten({bg, masked}, page), Compositor::flatten({bg, byHand(masked)}, page));
+        const Layer placed = Transform::resolved(masked);
+        QCOMPARE(placed.mask, masked.mask);
+        QCOMPARE(placed.maskPos, masked.maskPos);
+        QVERIFY(placed.transform.isIdentity());
+        // эффекты считаются от уже трансформированной формы: обводка не растягивается вместе с картинкой
+        Layer fx = img;
+        Effects::Effect stroke;
+        stroke.type = Effects::Effect::Type::Stroke;
+        stroke.size = 4;
+        stroke.color = QColor(250, 240, 30);
+        fx.effects.effects.append(stroke);
+        QCOMPARE(Compositor::flatten({bg, fx}, page), Compositor::flatten({bg, byHand(fx)}, page));
+        // сетка, группа, обтравка
+        Layer warped = raster("warp", pic, QPoint(20, 60));
+        warped.transform.mesh = Transform::identityMesh(pic.size(), 2, 2);
+        warped.transform.mesh.at(1, 1) += QPointF(9, -6);
+        warped.transform.matrix = Transform::affine(1, 1, -10, 0, 0, QPointF(30, 20));
+        Layer clipLayer = raster("clip", solid(160, 120, QColor(255, 0, 255, 150)));
+        clipLayer.clip = true;
+        Layer group;
+        group.kind = Layer::Kind::Group;
+        group.id = "g";
+        group.opacity = 0.9f;
+        group.children = {warped, clipLayer};
+        Layer groupByHand = group;
+        groupByHand.children = {byHand(warped), clipLayer};
+        QVERIFY(Transform::anyTransforms({bg, group}));
+        QCOMPARE(Compositor::flatten({bg, group, img}, page), Compositor::flatten({bg, groupByHand, byHand(img)}, page));
+        // негодная трансформация (схлопнута в линию): слой остаётся как без неё, страница не портится
+        Layer broken = img;
+        broken.transform.matrix = QTransform(1, 0, 0, 0, 0, 0);
+        QCOMPARE(Compositor::flatten({bg, broken}, page), Compositor::flatten({bg, raster("img", pic, QPoint(50, 35))}, page));
+        // «Готово» у слоя кистей: запечь
+        const Layer done = Transform::baked(img);
+        QVERIFY(done.transform.isIdentity());
+        QVERIFY(done.image != img.image);
+        QCOMPARE(Compositor::flatten({bg, done}, page), Compositor::flatten({bg, img}, page));
+        // память: те же картинка и настройки — второй раз не считается; другие настройки — считается
+        Transform::Cache cache;
+        cache.nextRound();
+        const Layer a = Transform::resolved(img, &cache);
+        cache.nextRound();
+        const Layer b = Transform::resolved(img, &cache);
+        QCOMPARE(cache.computed(), 1);
+        QCOMPARE(a.image.cacheKey(), b.image.cacheKey()); // та же готовая картинка — видеокарте не нужно грузить заново
+        Layer other = img;
+        other.transform.matrix = Transform::affine(1.4, 0.9, 26, 8, 0, QPointF(30, 20));
+        Transform::resolved(other, &cache);
+        QCOMPARE(cache.computed(), 2);
+        QVERIFY(Transform::fingerprint(other.transform) != Transform::fingerprint(img.transform));
+        QVERIFY(Transform::fingerprint(warped.transform) != Transform::fingerprint(Transform::Params()));
+        for (int i = 0; i < 40; ++i)
+            cache.nextRound();
+        QCOMPARE(cache.size(), 0); // давно не нужное забывается
+        // PSD: слой пишется готовой картинкой — байт в байт как стопка, собранная руками
+        {
+            const QImage flat = Compositor::flatten({bg, group, img}, page);
+            const QByteArray psd = Psd::write({bg, group, img}, page, flat), hand = Psd::write({bg, groupByHand, byHand(img)}, page, flat);
+            QVERIFY(!psd.isEmpty());
+            QCOMPARE(psd, hand);
+        }
+        // проект: исходная картинка и настройки возвращаются без потерь
+        {
+            QTemporaryDir dir;
+            PageDoc::Doc doc;
+            doc.size = page;
+            doc.layers = {bg, group, masked, fx};
+            {
+                Project p;
+                QVERIFY(p.open(dir.path()));
+                QVERIFY(PageDoc::save(p, "page-1", doc));
+            }
+            Project p;
+            QVERIFY(p.open(dir.path()));
+            PageDoc::Doc got;
+            QString err;
+            QVERIFY2(PageDoc::load(p, "page-1", got, &err), qPrintable(err));
+            QCOMPARE(got.layers.size(), size_t(4));
+            QCOMPARE(got.layers[2].image, pic); // хранится исходник, а не готовая картинка
+            QCOMPARE(got.layers[2].pos, QPoint(50, 35));
+            QCOMPARE(Transform::fingerprint(got.layers[2].transform), Transform::fingerprint(masked.transform));
+            QCOMPARE(Transform::fingerprint(got.layers[1].children[0].transform), Transform::fingerprint(warped.transform));
+            QVERIFY(got.layers[0].transform.isIdentity());
+            QCOMPARE(Compositor::flatten(got.layers, page), Compositor::flatten(doc.layers, page));
+            // испорченная запись трансформации — понятная ошибка, а не кривая страница
+            QByteArray json = p.doc("page-1");
+            QVERIFY(json.contains("\"cols\":2"));
+            json.replace("\"cols\":2", "\"cols\":3");
+            QVERIFY(p.setDoc("page-1", json));
+            QVERIFY(!PageDoc::load(p, "page-1", got, &err));
+            QVERIFY2(err.contains(QStringLiteral("трансформация")), qPrintable(err));
         }
     }
 

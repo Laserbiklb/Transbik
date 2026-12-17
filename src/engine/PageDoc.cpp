@@ -1,4 +1,5 @@
 #include "PageDoc.h"
+#include <cmath>
 #include "core/Project.h"
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -222,6 +223,50 @@ bool adjustFromJson(const QJsonObject &o, Adjust::Params &p) {
     return true;
 }
 
+// Трансформация слоя: девять чисел матрицы (по строкам) и, если есть, сетка — размер и узлы (x, y подряд)
+QJsonObject transformToJson(const Transform::Params &p) {
+    const QTransform &m = p.matrix;
+    QJsonObject o{{"m", QJsonArray{m.m11(), m.m12(), m.m13(), m.m21(), m.m22(), m.m23(), m.m31(), m.m32(), m.m33()}}};
+    if (!p.mesh.isNull()) {
+        QJsonArray nodes;
+        for (const QPointF &n : p.mesh.nodes) {
+            nodes << n.x();
+            nodes << n.y();
+        }
+        o["mesh"] = QJsonObject{{"cols", p.mesh.cols}, {"rows", p.mesh.rows}, {"nodes", nodes}};
+    }
+    return o;
+}
+
+bool transformFromJson(const QJsonObject &o, Transform::Params &p) {
+    const QJsonArray m = o["m"].toArray();
+    if (m.size() != 9)
+        return false;
+    double v[9];
+    for (int i = 0; i < 9; ++i) {
+        if (!m[i].isDouble() || !std::isfinite(m[i].toDouble()))
+            return false;
+        v[i] = m[i].toDouble();
+    }
+    p.matrix = QTransform(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
+    p.mesh = Transform::Mesh();
+    if (o.contains("mesh")) {
+        const QJsonObject g = o["mesh"].toObject();
+        const int cols = g["cols"].toInt(), rows = g["rows"].toInt();
+        const QJsonArray nodes = g["nodes"].toArray();
+        if (cols < 1 || rows < 1 || cols > 64 || rows > 64 || nodes.size() != (cols + 1) * (rows + 1) * 2)
+            return false;
+        p.mesh.cols = cols;
+        p.mesh.rows = rows;
+        for (int i = 0; i < nodes.size(); i += 2) {
+            if (!std::isfinite(nodes[i].toDouble()) || !std::isfinite(nodes[i + 1].toDouble()))
+                return false;
+            p.mesh.nodes.push_back(QPointF(nodes[i].toDouble(), nodes[i + 1].toDouble()));
+        }
+    }
+    return true;
+}
+
 QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, bool *ok) {
     QJsonObject o{{"id", l.id}, {"name", l.name}, {"role", l.role},
                   {"kind", l.kind == Layer::Kind::Group ? "group" : l.kind == Layer::Kind::Adjustment ? "adjust" : "raster"},
@@ -242,6 +287,8 @@ QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, boo
         if (used)
             used->insert(key);
     }
+    if (l.kind == Layer::Kind::Raster && !l.transform.isIdentity())
+        o["transform"] = transformToJson(l.transform);
     if (!l.effects.effects.isEmpty() || l.effects.fillOpacity < 1.0)
         o["effects"] = styleToJson(project, l.effects, used, ok);
     if (!l.mask.isNull()) {
@@ -293,6 +340,11 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
         if (!readImage(o["image"].toString(), l.image))
             return false;
         l.pos = QPoint(o["x"].toInt(), o["y"].toInt());
+    }
+    if (o.contains("transform") && !transformFromJson(o["transform"].toObject(), l.transform)) {
+        if (error)
+            *error = QStringLiteral("не читается трансформация слоя «%1»").arg(l.name);
+        return false;
     }
     if (o.contains("effects") && !styleFromJson(project, o["effects"].toObject(), l.effects, l.name, error))
         return false;

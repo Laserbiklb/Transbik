@@ -267,6 +267,49 @@ private slots:
     }
 
     // Корректирующие слои на экране — те же, что в готовом файле
+    // Слои с трансформацией: видеокарта показывает то же, что готовый файл; готовая картинка помнится
+    void layerTransforms() {
+        const QSize page(96, 64);
+        const Layer bg = raster("bg", pattern(96, 64, 6));
+        Layer img = raster("img", pattern(40, 30, 4), QPoint(25, 15));
+        img.transform.matrix = Transform::affine(1.3, 0.85, 20, 6, 0, QPointF(20, 15));
+        same("поворот, масштаб и наклон", {bg, img}, page);
+        img.opacity = 0.75f;
+        img.blend = Mode::Multiply;
+        img.mask = maskImage(60, 40);
+        img.maskPos = QPoint(10, 12);
+        img.maskOutside = 40;
+        same("с маской, непрозрачностью и наложением", {bg, img}, page);
+        Layer warped = raster("warp", pattern(50, 36, 5), QPoint(30, 20));
+        warped.transform.mesh = Transform::identityMesh(QSize(50, 36), 3, 2);
+        warped.transform.mesh.at(1, 1) += QPointF(7, -5);
+        warped.transform.mesh.at(2, 0) += QPointF(0, -8);
+        QTransform m;
+        QVERIFY(Transform::fromCorners(QSize(50, 36), {QPointF(3, 0), QPointF(48, 5), QPointF(52, 36), QPointF(-4, 30)}, m));
+        warped.transform.matrix = m;
+        Effects::Effect stroke;
+        stroke.type = Effects::Effect::Type::Stroke;
+        stroke.size = 3;
+        stroke.color = QColor(20, 0, 60);
+        warped.effects.effects.append(stroke);
+        same("сетка, четыре угла и обводка", {bg, warped}, page);
+        Layer group;
+        group.kind = Layer::Kind::Group;
+        group.id = "g";
+        group.passThrough = false;
+        group.opacity = 0.8f;
+        group.children = {img, warped};
+        same("в группе", {bg, group}, page);
+        // второй показ той же стопки: трансформации заново не считаются
+        const int before = m_gpu->transformsComputed();
+        QVERIFY(!gpuFlatten({bg, group}, page).isNull());
+        QVERIFY(!gpuFlatten({bg, group}, page).isNull());
+        QCOMPARE(m_gpu->transformsComputed(), before);
+        group.children[0].transform.matrix = Transform::affine(1.3, 0.85, 21, 6, 0, QPointF(20, 15));
+        QVERIFY(!gpuFlatten({bg, group}, page).isNull());
+        QCOMPARE(m_gpu->transformsComputed(), before + 1); // поменялся один слой — пересчитан один
+    }
+
     void adjustmentLayers() {
         using P = Adjust::Params;
         const QSize page(96, 64);

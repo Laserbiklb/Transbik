@@ -27,7 +27,7 @@ struct Ubo {
 static_assert(sizeof(Ubo) == 96);
 }
 
-GpuCompositor::GpuCompositor(QRhi *rhi) : m_rhi(rhi), m_fx(std::make_unique<Effects::Cache>()) {
+GpuCompositor::GpuCompositor(QRhi *rhi) : m_rhi(rhi), m_fx(std::make_unique<Effects::Cache>()), m_tr(std::make_unique<Transform::Cache>()) {
     m_vs = loadShader(QStringLiteral(":/shaders/full.vert.qsb"));
     m_fs = loadShader(QStringLiteral(":/shaders/blend.frag.qsb"));
     if (!m_vs.isValid() || !m_fs.isValid()) {
@@ -58,6 +58,7 @@ GpuCompositor::GpuCompositor(QRhi *rhi) : m_rhi(rhi), m_fx(std::make_unique<Effe
 }
 
 int GpuCompositor::effectsComputed() const { return m_fx->computed(); }
+int GpuCompositor::transformsComputed() const { return m_tr->computed(); }
 
 GpuCompositor::~GpuCompositor() {
     if (m_updates)
@@ -400,10 +401,15 @@ QRhiTexture *GpuCompositor::compose(QRhiCommandBuffer *cb, const std::vector<Lay
     // Запас пайплайнов создаётся при первом проходе: нужен хотя бы один
     // слои с эффектами раскладываются на обычные слои; готовые эффекты помнятся, пока слой и настройки те же
     m_fx->nextRound();
-    const bool fx = Effects::anyEffects(layers);
-    m_expanded = fx ? Effects::expandAll(layers, m_fx.get()) : std::vector<Layer>();
+    // сначала трансформации (готовые помнятся, пока исходная картинка и настройки те же), потом эффекты
+    m_tr->nextRound();
+    const bool moved = Transform::anyTransforms(layers);
+    m_placed = moved ? Transform::resolveAll(layers, m_tr.get()) : std::vector<Layer>();
+    const std::vector<Layer> &base = moved ? m_placed : layers;
+    const bool fx = Effects::anyEffects(base);
+    m_expanded = fx ? Effects::expandAll(base, m_fx.get()) : std::vector<Layer>();
     Target *start = cleared(background);
-    Target *result = start ? renderList(fx ? m_expanded : layers, start, true) : nullptr;
+    Target *result = start ? renderList(fx ? m_expanded : base, start, true) : nullptr;
     if (!result)
         return nullptr;
     if (!m_outPipe) { // слоёв не было — проходов наложения не было, пайплайны ещё не созданы

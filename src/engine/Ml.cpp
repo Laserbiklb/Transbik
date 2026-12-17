@@ -58,6 +58,18 @@ bool gpuAvailable() {
 
 QString runtimeVersion() { return QString::fromStdString(Ort::GetVersionString()); }
 
+QString runtimeInfo() {
+    QStringList p;
+    for (const std::string &s : Ort::GetAvailableProviders())
+        p << QString::fromStdString(s);
+#if defined(TB_DIRECTML)
+    const QString dml = QStringLiteral("DirectML in build");
+#else
+    const QString dml = QStringLiteral("no DirectML in build");
+#endif
+    return QStringLiteral("ONNX Runtime %1, %2, providers: %3").arg(runtimeVersion(), dml, p.join(QStringLiteral(", ")));
+}
+
 struct Model::Impl {
     QString path, name, error;
     std::unique_ptr<Ort::Session> cpu, gpu;

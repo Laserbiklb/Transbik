@@ -162,7 +162,7 @@ private slots:
         const Read r = f.recognize(line);
         QCOMPARE(r.text, QString("HELLO WORLD"));
         QVERIFY(r.score > 0.8);
-        qInfo().noquote() << "ONNX Runtime" << Ml::runtimeVersion() << "· считает:" << f.recognizer()->deviceName();
+        qInfo().noquote() << Ml::runtimeInfo() << "| gpu:" << (Ml::gpuAvailable() ? "yes" : "no");
     }
 
     // Те же страницы, что у старого Transbik (эталон — tools/find_old.py): блоки, текст, звук / реплика (только у разработчика)

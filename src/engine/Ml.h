@@ -46,5 +46,7 @@ private:
 bool gpuAvailable();
 // Версия ONNX Runtime — для журнала
 QString runtimeVersion();
+// Что умеет эта сборка: собрана ли с DirectML и какие способы счёта видит ONNX Runtime (для журнала)
+QString runtimeInfo();
 
 }

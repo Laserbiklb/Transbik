@@ -122,6 +122,8 @@ qt_add_library(tbengine STATIC
     src/engine/LayerTransform.h src/engine/LayerTransform.cpp
     src/engine/Watermark.h src/engine/Watermark.cpp
     src/engine/Effects.h src/engine/Effects.cpp
+    src/engine/Ml.h src/engine/Ml.cpp
+    src/engine/TextFind.h src/engine/TextFind.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах
 qt_add_resources(tbengine "tbengine_hyphen" PREFIX "/hyphen" BASE assets/hyphen FILES assets/hyphen/hyph-ru.tex)
@@ -152,6 +154,21 @@ else()
     set(TB_DEFLATE libdeflate::libdeflate_shared)
 endif()
 target_link_libraries(tbengine PRIVATE JPEG::JPEG WebP::webp WebP::libwebpmux ${TB_DEFLATE} freetype)
+# ONNX Runtime (Microsoft) — нейросети поиска текста, распознавания и чистки. Папка готовой сборки — TB_ORT_DIR:
+# include/ (или build/native/include/ в пакете NuGet) и библиотека. На Windows — сборка с DirectML (любая видеокарта).
+set(TB_ORT_DIR "$ENV{TB_ORT_DIR}" CACHE PATH "Папка готовой сборки ONNX Runtime")
+find_path(TB_ORT_INCLUDE onnxruntime_cxx_api.h PATHS "${TB_ORT_DIR}/include" "${TB_ORT_DIR}/build/native/include" NO_DEFAULT_PATH REQUIRED)
+find_library(TB_ORT_LIB NAMES onnxruntime PATHS "${TB_ORT_DIR}/lib" "${TB_ORT_DIR}/runtimes/win-x64/native" NO_DEFAULT_PATH REQUIRED)
+target_include_directories(tbengine PRIVATE "${TB_ORT_INCLUDE}")
+target_link_libraries(tbengine PRIVATE "${TB_ORT_LIB}")
+if(EXISTS "${TB_ORT_INCLUDE}/dml_provider_factory.h")
+    # заголовок DirectML.h — из пакета DirectML (TB_DML_DIR)
+    target_compile_definitions(tbengine PRIVATE TB_DIRECTML)
+    target_include_directories(tbengine PRIVATE "$ENV{TB_DML_DIR}/include")
+endif()
+# библиотеки ONNX Runtime (и DirectML) кладутся рядом с программой и тестами
+file(GLOB TB_ORT_RUNTIME "${TB_ORT_DIR}/lib/libonnxruntime*.so*" "${TB_ORT_DIR}/runtimes/win-x64/native/*.dll" "$ENV{TB_DML_DIR}/bin/x64-win/DirectML.dll")
+
 # На Windows шейдеры собираются заранее (в готовый код Direct3D): первое открытие главы не ждёт их сборки
 if(WIN32)
     set(TB_SHADER_PRECOMPILE PRECOMPILE)
@@ -175,6 +192,19 @@ add_test(NAME engine COMMAND test_engine)
 qt_add_executable(test_gpu tests/test_gpu.cpp)
 target_link_libraries(test_gpu PRIVATE tbengine Qt6::Test)
 add_test(NAME gpu COMMAND test_gpu)
+
+qt_add_executable(test_find tests/test_find.cpp)
+target_link_libraries(test_find PRIVATE tbengine Qt6::Test)
+add_test(NAME find COMMAND test_find)
+
+foreach(t Transbik2 test_engine test_gpu test_find)
+    foreach(f ${TB_ORT_RUNTIME})
+        add_custom_command(TARGET ${t} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${f}" "$<TARGET_FILE_DIR:${t}>")
+    endforeach()
+endforeach()
+if(NOT WIN32)
+    set_target_properties(Transbik2 test_engine test_gpu test_find PROPERTIES BUILD_RPATH "$ORIGIN")
+endif()
 
 qt_add_executable(test_core tests/test_core.cpp)
 target_link_libraries(test_core PRIVATE tbcore Qt6::Test)

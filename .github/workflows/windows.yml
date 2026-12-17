@@ -38,8 +38,28 @@ jobs:
         run: |
           C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md libdeflate:x64-windows-static-md || exit /b 1
 
+      - name: ONNX Runtime с DirectML и модели поиска текста из запаса
+        id: ortcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\ort
+            C:\dml
+            C:\models
+          key: ort-1.24.4-dml-1.15.4-models-1-${{ hashFiles('tools/get_ort.py', 'tools/get_models.py') }}
+
+      - name: Скачать ONNX Runtime с DirectML и модели поиска текста
+        if: steps.ortcache.outputs.cache-hit != 'true'
+        run: |
+          python tools/get_ort.py C:\ort C:\dml
+          python tools/get_models.py C:\models
+
       - name: Собрать и проверить
         shell: cmd
+        env:
+          TB_ORT_DIR: C:\ort
+          TB_DML_DIR: C:\dml
+          TRANSBIK_MODELS: C:\models
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"
           if not defined VS (echo Visual Studio не найдена & exit /b 1)
@@ -51,6 +71,10 @@ jobs:
           cmake --build build || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           ctest --test-dir build --output-on-failure || (build\test_engine.exe -o "%RUNNER_TEMP%\te.txt,txt" & type "%RUNNER_TEMP%\te.txt" & build\test_core.exe -o "%RUNNER_TEMP%\tc.txt,txt" & type "%RUNNER_TEMP%\tc.txt" & exit /b 1)
+          rem ---- Поиск текста на Windows: нейросети, справочник букв, где считает ----
+          build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt"
+          findstr /c:"FAIL" "%RUNNER_TEMP%\tf.txt" >nul && exit /b 1
+          findstr /c:"Totals" "%RUNNER_TEMP%\tf.txt" >nul || exit /b 1
           rem ---- PSD: сверка сторонней читалкой (psd-tools) ----
           python -m pip install --quiet psd-tools numpy pillow || exit /b 1
           set "TRANSBIK_PSD_DUMP=%RUNNER_TEMP%\psd"
@@ -103,6 +127,9 @@ jobs:
           copy build\Transbik2.exe dist\Transbik2\ || exit /b 1
           windeployqt --release --no-translations --no-compiler-runtime --no-system-d3d-compiler --no-opengl-sw --qmldir qml dist\Transbik2\Transbik2.exe || exit /b 1
           copy "%QT%\bin\d3dcompiler_47.dll" dist\Transbik2\ || exit /b 1
+          rem ONNX Runtime и DirectML — нейросети поиска текста (любая видеокарта)
+          copy C:\ort\runtimes\win-x64\native\*.dll dist\Transbik2\ || exit /b 1
+          copy C:\dml\bin\x64-win\DirectML.dll dist\Transbik2\ || exit /b 1
           rem Библиотеки Visual C++ кладём рядом с программой (имя папки зависит от версии Visual Studio)
           set CRT=
           for /d %%d in ("%VCToolsRedistDir%x64\Microsoft.VC*.CRT") do set "CRT=%%d"

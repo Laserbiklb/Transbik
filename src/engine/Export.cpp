@@ -212,11 +212,12 @@ QByteArray iccName(const QColorSpace &cs) {
 }
 }
 
-// Сила сжатия PNG (как у zlib 0…9) → уровень libdeflate. Обычная (6) — 7: быстрее Qt и легче;
-// самая сильная (9) — 10: легче, чем zlib 9
+// Сила сжатия PNG (как у zlib 0…9) → уровень libdeflate. Обычная (6) — 7: быстрее Qt и легче (решение Дмитрия
+// 17 декабря: «чуть медленнее, но легче»); самая сильная (9) — 9: по скорости, как решил Дмитрий 17 декабря
+// (в 2–3 раза быстрее zlib 9, файл примерно на 2% тяжелее; уровень 10 был бы легче, но дольше zlib 9)
 int deflateLevelFor(int level) {
     level = qBound(0, level, 9);
-    return level == 9 ? 10 : level == 6 ? 7 : level;
+    return level == 6 ? 7 : level;
 }
 
 QByteArray encodePng(const QImage &page, int level, const Meta &meta) {
@@ -476,7 +477,7 @@ Result encode(const QImage &page, const Options &o, const Meta &meta) {
     };
 
     if (o.format == Format::Png) {
-        // PNG всегда без потерь; сила сжатия 6 — обычная. Не влез в предел — самая сильная (9, в разы дольше).
+        // PNG всегда без потерь; сила сжатия 6 — обычная. Не влез в предел — самая сильная (9, примерно в 4 раза дольше).
         r.data = encodePng(page, 6, meta);
         r.tries = 1;
         if (r.data.isEmpty())

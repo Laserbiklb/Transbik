@@ -46,6 +46,9 @@ else()
     set(TB_ZLIB tb_zlib)
 endif()
 message(STATUS "zlib: ${TB_ZLIB} ${TB_ZLIB_LIB}")
+# FreeType (ниже) берёт zlib, если видит ZLIB_FOUND, даже с FT_DISABLE_ZLIB — ему zlib не нужна
+unset(ZLIB_FOUND)
+unset(ZLIB_FOUND CACHE)
 target_link_libraries(tbcore PRIVATE ${TB_ZLIB})
 
 # ---- Программа ----

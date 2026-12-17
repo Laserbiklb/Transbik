@@ -120,6 +120,7 @@ qt_add_library(tbengine STATIC
     src/engine/Filters.h src/engine/Filters.cpp
     src/engine/Transform.h src/engine/Transform.cpp
     src/engine/LayerTransform.h src/engine/LayerTransform.cpp
+    src/engine/Watermark.h src/engine/Watermark.cpp
     src/engine/Effects.h src/engine/Effects.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах

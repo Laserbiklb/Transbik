@@ -4,6 +4,7 @@
 #include "engine/Export.h"
 #include "engine/Release.h"
 #include "engine/Psd.h"
+#include "engine/Watermark.h"
 #include "engine/Font.h"
 #include "engine/Typeset.h"
 #include "engine/Effects.h"
@@ -4571,6 +4572,301 @@ private slots:
             QVERIFY2(alpha <= sm.alphaLimit + 1e-9 && colour <= sm.colourLimit + 1e-9, qPrintable(report.last()));
         }
         qInfo().noquote() << "трансформация против Photoshop, среднее отличие из 255 —" << report.join("; ");
+    }
+
+    // ---- Водяной знак: надпись или логотип в углу, общий для всех глав ----
+    void watermark() {
+        using W = Watermark::Settings;
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        const QSize page(1000, 1400);
+        QImage paper(page, QImage::Format_RGB888);
+        for (int y = 0; y < page.height(); ++y)
+            for (int x = 0; x < page.width(); ++x)
+                paper.setPixelColor(x, y, QColor(120 + x % 100, 90 + y % 120, 160));
+        W text;
+        text.on = true;
+        text.text = QStringLiteral("\n  Перевод: Laserbik  \n\nt.me/laserbik\n\n");
+        text.fontPath = font;
+        // --- пределы и надпись ---
+        {
+            W wild = text;
+            wild.size = 500; wild.opacity = 0; wild.margin = -3; wild.spacing = 999;
+            const W n = Watermark::normalized(wild);
+            QCOMPARE(n.size, 60); QCOMPARE(n.opacity, 5); QCOMPARE(n.margin, 0); QCOMPARE(n.spacing, 200);
+            QCOMPARE(n.text, QStringLiteral("Перевод: Laserbik\n\nt.me/laserbik")); // пустые строки по краям убраны, в середине — остаются
+            wild.text = QStringLiteral("1\n2\n3\n4\n5\n6\n7\n8\n9\n10");
+            QCOMPARE(Watermark::normalized(wild).text.count(QLatin1Char('\n')), 7); // не больше 8 строк
+            QCOMPARE(W().size, 18); QCOMPARE(W().opacity, 60); QCOMPARE(W().margin, 2); QCOMPARE(W().spacing, 20);
+            QCOMPARE(W().corner, Watermark::Corner::BottomRight);
+        }
+        // --- когда знака нет ---
+        {
+            QVERIFY(Watermark::active(text));
+            W off = text; off.on = false;
+            W blank = text; blank.text = QStringLiteral(" \n \n");
+            W noLogo = text; noLogo.kind = Watermark::Kind::Image;
+            for (const W &w : {off, blank, noLogo}) {
+                QVERIFY(!Watermark::active(w));
+                QVERIFY(Watermark::fingerprint(w).isEmpty());
+                QVERIFY(Watermark::layer(page, w).image.isNull());
+                QCOMPARE(Watermark::apply(paper, w), paper);
+                QCOMPARE(Watermark::withWatermark({raster("p", paper.convertToFormat(QImage::Format_RGBA8888))}, page, w).size(), size_t(1));
+            }
+            W badFont = text; badFont.fontPath = QStringLiteral("/нет/такого.ttf");
+            QVERIFY(Watermark::layer(page, badFont).image.isNull()); // шрифт не читается — знака нет, страница цела
+            QCOMPARE(Watermark::apply(paper, badFont), paper);
+        }
+        // --- отпечаток: меняется от любой настройки, у логотипа — от самой картинки ---
+        {
+            QSet<QByteArray> seen;
+            auto add = [&](const W &w) { const QByteArray f = Watermark::fingerprint(w); QVERIFY(!f.isEmpty()); QVERIFY2(!seen.contains(f), "отпечаток повторился"); seen.insert(f); };
+            add(text);
+            W v = text; v.size = 19; add(v);
+            v = text; v.opacity = 61; add(v);
+            v = text; v.margin = 3; add(v);
+            v = text; v.spacing = 40; add(v);
+            v = text; v.corner = Watermark::Corner::TopLeft; add(v);
+            v = text; v.text = QStringLiteral("Другое"); add(v);
+            W logo = text;
+            logo.kind = Watermark::Kind::Image;
+            logo.logo = solid(200, 100, QColor(200, 30, 60, 180));
+            add(logo);
+            W logo2 = logo;
+            logo2.logo.setPixelColor(5, 5, QColor(0, 0, 0));
+            add(logo2);
+            W same = text; same.text = QStringLiteral("Перевод: Laserbik\n\nt.me/laserbik");
+            QCOMPARE(Watermark::fingerprint(same), Watermark::fingerprint(text)); // та же надпись после чистки — тот же знак
+            W spacingOnLogo = logo; spacingOnLogo.spacing = 90;
+            QCOMPARE(Watermark::fingerprint(spacingOnLogo), Watermark::fingerprint(logo)); // у логотипа «между строками» ни при чём
+        }
+        // --- логотип: размер, место во всех шести углах, отступ, видимость ---
+        {
+            W logo;
+            logo.on = true;
+            logo.kind = Watermark::Kind::Image;
+            logo.logo = solid(300, 120, QColor(30, 200, 90, 255));
+            logo.size = 20;
+            logo.margin = 3;
+            logo.opacity = 70;
+            const int m = 1000 * 3 / 100; // 3% меньшей стороны
+            struct Where { Watermark::Corner c; int x, y; };
+            const Where where[] = {
+                {Watermark::Corner::BottomRight, 1000 - 200 - m, 1400 - 80 - m}, {Watermark::Corner::BottomLeft, m, 1400 - 80 - m},
+                {Watermark::Corner::BottomCenter, 400, 1400 - 80 - m},           {Watermark::Corner::TopRight, 1000 - 200 - m, m},
+                {Watermark::Corner::TopLeft, m, m},                              {Watermark::Corner::TopCenter, 400, m}};
+            for (const Where &w : where) {
+                logo.corner = w.c;
+                const Layer l = Watermark::layer(page, logo);
+                QCOMPARE(l.image.size(), QSize(200, 80)); // 20% ширины, пропорции логотипа
+                QCOMPARE(l.pos, QPoint(w.x, w.y));
+                QCOMPARE(l.name, QStringLiteral("Водяной знак"));
+                QCOMPARE(l.role, QStringLiteral("watermark"));
+                QVERIFY(std::abs(l.opacity - 0.7f) < 1e-6);
+                QCOMPARE(l.image.pixelColor(100, 40), QColor(30, 200, 90)); // ровный логотип после уменьшения ровный
+                QCOMPARE(l.image.pixelColor(0, 0).alpha(), 255);
+                QCOMPARE(l.image.pixelColor(199, 79).alpha(), 255);          // край не размыт в прозрачное
+            }
+            // прозрачность логотипа сохраняется
+            QImage round(300, 300, QImage::Format_RGBA8888);
+            round.fill(Qt::transparent);
+            {
+                QPainter g(&round);
+                g.setRenderHint(QPainter::Antialiasing);
+                g.setBrush(QColor(250, 220, 40));
+                g.setPen(Qt::NoPen);
+                g.drawEllipse(QRectF(0, 0, 300, 300));
+            }
+            logo.logo = round;
+            const Layer r = Watermark::layer(page, logo);
+            QCOMPARE(r.image.pixelColor(2, 2).alpha(), 0);
+            QCOMPARE(r.image.pixelColor(100, 100), QColor(250, 220, 40));
+            // длинная лента: размер — как у обычной страницы (от трёх четвертей высоты не больше ширины)
+            logo.logo = solid(300, 120, QColor(30, 200, 90));
+            QCOMPARE(Watermark::layer(QSize(1000, 8000), logo).image.width(), 200);
+            QCOMPARE(Watermark::layer(QSize(1000, 1900), logo).image.width(), 200);   // не лента — от ширины
+            QCOMPARE(Watermark::layer(QSize(600, 1300), logo).image.width(), 120);    // узкая лента: 0,75 × 1300 > 600 — от ширины
+            QCOMPARE(Watermark::layer(QSize(800, 1700), logo).image.width(), 160);
+            // огромный знак на маленькой странице — уменьшается и влезает
+            logo.size = 60;
+            logo.logo = solid(100, 400, QColor(30, 200, 90));
+            const Layer big = Watermark::layer(QSize(300, 300), logo);
+            QVERIFY(big.image.width() <= 300 && big.image.height() <= 300);
+            QVERIFY(big.pos.x() >= 0 && big.pos.y() >= 0);
+        }
+        // --- надпись: размер букв, выравнивание строк по углу, белые буквы с тёмной обводкой ---
+        {
+            auto lineBoxes = [](const QImage &img) { // рамки строк по непрозрачным точкам
+                QList<QRect> out;
+                int y = 0;
+                while (y < img.height()) {
+                    auto rowHas = [&](int yy) { for (int x = 0; x < img.width(); ++x) if (img.pixelColor(x, yy).alpha() > 40) return true; return false; };
+                    while (y < img.height() && !rowHas(y)) ++y;
+                    if (y >= img.height()) break;
+                    const int top = y;
+                    while (y < img.height() && rowHas(y)) ++y;
+                    int lo = img.width(), hi = -1;
+                    for (int yy = top; yy < y; ++yy)
+                        for (int x = 0; x < img.width(); ++x)
+                            if (img.pixelColor(x, yy).alpha() > 40) { lo = std::min(lo, x); hi = std::max(hi, x); }
+                    out << QRect(lo, top, hi - lo + 1, y - top);
+                }
+                return out;
+            };
+            W t = text;
+            t.text = QStringLiteral("Перевод: Laserbik\nt.me/laserbik\nВсем привет");
+            t.spacing = 30;
+            struct Align { Watermark::Corner c; int side; }; // −1 влево, 0 по центру, 1 вправо
+            for (const Align &a : {Align{Watermark::Corner::BottomRight, 1}, Align{Watermark::Corner::TopLeft, -1}, Align{Watermark::Corner::BottomCenter, 0}}) {
+                t.corner = a.c;
+                const Layer l = Watermark::layer(page, t);
+                QVERIFY(!l.image.isNull());
+                const QList<QRect> lines = lineBoxes(l.image);
+                QCOMPARE(lines.size(), 3);
+                for (const QRect &r : lines) {
+                    if (a.side < 0) QVERIFY2(std::abs(r.left() - lines[0].left()) <= 1, "строки не выровнены влево");
+                    if (a.side > 0) QVERIFY2(std::abs(r.right() - lines[0].right()) <= 1, "строки не выровнены вправо");
+                    if (a.side == 0) QVERIFY2(std::abs(r.center().x() - lines[0].center().x()) <= 1, "строки не по центру");
+                }
+            }
+            // высота букв: размер 18 на странице шириной 1000 — 45 точек (10 ≈ 2,5% ширины); «Н» с обводкой — около 0,73 высоты
+            t.text = QStringLiteral("НННН");
+            t.size = 18;
+            const QImage one = Watermark::layer(page, t).image;
+            const int capH = lineBoxes(one).value(0).height();
+            QVERIFY2(capH >= int(45 * 0.70) && capH <= int(45 * 0.80) + 2 * 5, qPrintable(QString::number(capH)));
+            t.size = 36;
+            const int capH2 = lineBoxes(Watermark::layer(page, t).image).value(0).height();
+            QVERIFY2(std::abs(capH2 - capH * 2) <= 4, qPrintable(QString("%1 / %2").arg(capH2).arg(capH)));
+            // белые буквы и тёмная обводка
+            int white = 0, dark = 0;
+            for (int y = 0; y < one.height(); ++y)
+                for (int x = 0; x < one.width(); ++x) {
+                    const QColor c = one.pixelColor(x, y);
+                    if (c.alpha() < 250) continue;
+                    if (c.red() > 245 && c.green() > 245 && c.blue() > 245) ++white;
+                    if (c.red() < 30 && c.green() < 30 && c.blue() < 30) ++dark;
+                }
+            QVERIFY2(white > 300 && dark > 200, qPrintable(QString("белых %1, тёмных %2").arg(white).arg(dark)));
+            QCOMPARE(one.pixelColor(0, 0).alpha(), 0); // поле вокруг прозрачное
+            // «между строками»: больше — надпись выше, −30 — строки ближе
+            t.size = 18;
+            t.text = QStringLiteral("Перевод\nLaserbik");
+            QList<int> heights;
+            for (int sp : {-30, 0, 20, 100, 200}) {
+                t.spacing = sp;
+                heights << Watermark::layer(page, t).image.height();
+            }
+            for (int i = 1; i < heights.size(); ++i)
+                QVERIFY2(heights[i] > heights[i - 1], qPrintable(QString("высоты %1").arg(QString::number(heights[i]))));
+            QVERIFY2(std::abs((heights[4] - heights[3]) - 45) <= 2, qPrintable(QString::number(heights[4] - heights[3]))); // +100% = +45 точек
+            // «0» — строки вплотную (хвост «р» доходит до верха «Ё» следующей строки); уже при 5% между ними просвет
+            t.spacing = 5;
+            t.text = QStringLiteral("Перевод рудду\nЁЙ ДЩ Laserbik");
+            QCOMPARE(lineBoxes(Watermark::layer(page, t).image).size(), 2);
+        }
+        // --- на готовой картинке: меняется только место знака; непрозрачная остаётся непрозрачной ---
+        {
+            W t = text;
+            t.opacity = 60;
+            const Layer l = Watermark::layer(page, t);
+            const QImage out = Watermark::apply(paper, t);
+            QCOMPARE(out.size(), paper.size());
+            QVERIFY(!out.hasAlphaChannel());
+            const QRect place(l.pos, l.image.size());
+            int changed = 0;
+            for (int y = 0; y < page.height(); y += 3)
+                for (int x = 0; x < page.width(); x += 3) {
+                    const bool differs = out.pixel(x, y) != paper.pixel(x, y);
+                    if (differs) {
+                        QVERIFY2(place.contains(x, y), qPrintable(QString("изменилась точка вне знака: %1,%2").arg(x).arg(y)));
+                        ++changed;
+                    }
+                }
+            QVERIFY(changed > 50);
+            // видимость 60%: белая буква поверх фона — между фоном и белым, ближе к белому на 60%
+            bool checked = false;
+            for (int y = 0; y < l.image.height() && !checked; ++y)
+                for (int x = 0; x < l.image.width() && !checked; ++x) {
+                    const QColor c = l.image.pixelColor(x, y);
+                    if (c.alpha() == 255 && c.red() == 255 && c.green() == 255) {
+                        const QColor bg = paper.pixelColor(l.pos.x() + x, l.pos.y() + y), got = out.pixelColor(l.pos.x() + x, l.pos.y() + y);
+                        QVERIFY2(std::abs(got.red() - std::lround(bg.red() + (255 - bg.red()) * 0.6)) <= 1, qPrintable(QString("%1 → %2").arg(bg.red()).arg(got.red())));
+                        checked = true;
+                    }
+                }
+            QVERIFY(checked);
+            // со слоями: знак — верхний слой; готовая картинка та же, что apply
+            const std::vector<Layer> stack = Watermark::withWatermark({raster("p", paper.convertToFormat(QImage::Format_RGBA8888))}, page, t);
+            QCOMPARE(stack.size(), size_t(2));
+            QCOMPARE(stack.back().name, QStringLiteral("Водяной знак"));
+            const QImage flat = Compositor::flatten(stack, page);
+            QCOMPARE(flat.convertToFormat(QImage::Format_RGB888), out);
+            const QByteArray psd = Psd::write(stack, page, flat);
+            QVERIFY(!psd.isEmpty());
+            QByteArray utf16; // имя слоя в PSD — UTF-16 со старшим байтом вперёд
+            for (const QChar c : QStringLiteral("Водяной знак")) {
+                utf16.append(char(c.unicode() >> 8));
+                utf16.append(char(c.unicode() & 0xff));
+            }
+            QVERIFY(psd.contains(utf16));
+        }
+        // --- предпросмотр для настроек ---
+        {
+            const QImage small = Watermark::preview(paper, text, 360);
+            QCOMPARE(small.width(), 360);
+            QCOMPARE(small.height(), 504);
+            const QImage gray = Watermark::preview(QImage(), text, 360); // главы нет — серый лист
+            QCOMPARE(gray.size(), QSize(360, 504));
+            QImage strip(800, 9000, QImage::Format_RGB888);
+            strip.fill(QColor(240, 240, 240));
+            QCOMPARE(Watermark::preview(strip, text, 360).height(), 620); // длинная лента — только верх
+            const QImage zoom = Watermark::previewZoom(paper, text);
+            QVERIFY(!zoom.isNull());
+            QVERIFY(zoom.width() <= 460 && zoom.height() <= 200);
+            W off = text; off.on = false;
+            QVERIFY(Watermark::previewZoom(paper, off).isNull());
+        }
+        // --- скорость: страница 1200 × 1800 ---
+        {
+            QImage big(1200, 1800, QImage::Format_RGB888);
+            big.fill(QColor(230, 230, 230));
+            W logo;
+            logo.on = true;
+            logo.kind = Watermark::Kind::Image;
+            logo.logo = solid(1600, 600, QColor(10, 120, 220, 200));
+            QElapsedTimer timer;
+            timer.start();
+            QVERIFY(!Watermark::apply(big, text).isNull());
+            const qint64 textMs = timer.restart();
+            QVERIFY(!Watermark::apply(big, logo).isNull());
+            const qint64 logoMs = timer.elapsed();
+            qInfo().noquote() << QString("водяной знак на странице 1200×1800: надпись — %1 мс, логотип 1600×600 — %2 мс").arg(textMs).arg(logoMs);
+        }
+    }
+
+    // Картинки «водяной знак» для показа (только у разработчика)
+    void watermarkDemo() {
+        const QString outDir = qEnvironmentVariable("TRANSBIK_BUBBLE_DEMO");
+        const QString fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (outDir.isEmpty() || fonts.isEmpty())
+            QSKIP("показ не заказан");
+        const QImage page(outDir + "/wm_page.png");
+        QVERIFY(!page.isNull());
+        Watermark::Settings t;
+        t.on = true;
+        t.fontPath = fonts + "/comicbd.ttf";
+        t.text = QStringLiteral("Перевод: Laserbik\nt.me/laserbik");
+        Watermark::apply(page, t).save(outDir + "/wm_new_text.png");
+        Watermark::Settings l;
+        l.on = true;
+        l.kind = Watermark::Kind::Image;
+        l.logo = QImage(outDir + "/wm_logo.png");
+        l.corner = Watermark::Corner::TopLeft;
+        l.size = 22;
+        l.opacity = 80;
+        Watermark::apply(page, l).save(outDir + "/wm_new_logo.png");
+        Watermark::preview(page, t).save(outDir + "/wm_preview.png");
+        Watermark::previewZoom(page, t).save(outDir + "/wm_zoom.png");
     }
 
     // ---- Трансформация у слоёв: хранится исходник и настройки, страница видит готовую картинку ----

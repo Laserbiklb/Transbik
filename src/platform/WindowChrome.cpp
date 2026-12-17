@@ -47,6 +47,11 @@ void WindowChrome::setPress(bool p) {
 void WindowChrome::attach(QQuickWindow *window) {
     m_window = window;
     window->installEventFilter(this);
+    // QQuickWindow при каждом изменении размера растягивает содержимое на всё окно — вернуть отступ
+    connect(window->contentItem(), &QQuickItem::widthChanged, this, &WindowChrome::applyInsets);
+    connect(window->contentItem(), &QQuickItem::heightChanged, this, &WindowChrome::applyInsets);
+    connect(window, &QWindow::widthChanged, this, &WindowChrome::applyInsets);
+    connect(window, &QWindow::heightChanged, this, &WindowChrome::applyInsets);
 #ifdef Q_OS_WIN
     qApp->installNativeEventFilter(this);
 #endif
@@ -97,22 +102,16 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
     case WM_NCCALCSIZE: {
         if (msg->wParam != TRUE)
             return false;
-        if (IsZoomed(hwnd)) {
-            // Развёрнутое окно Windows выдвигает за край экрана на толщину рамки — возвращаем его в экран.
-            auto *p = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
-            const UINT dpi = GetDpiForWindow(hwnd);
-            const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
-            const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
-            p->rgrc[0].left += fx;
-            p->rgrc[0].right -= fx;
-            p->rgrc[0].top += fy;
-            p->rgrc[0].bottom -= fy;
-        }
-        *result = 0; // вся площадь окна — наша, системной рамки и заголовка нет
+        // Вся площадь окна — наша, системной рамки и заголовка нет. Развёрнутое окно не срезается:
+        // запас за краем экрана учитывает отступ содержимого (updateInsets).
+        *result = 0;
         return true;
     }
+    case WM_SIZE:
+        QMetaObject::invokeMethod(this, &WindowChrome::updateInsets, Qt::QueuedConnection); // после того как Qt узнал новый размер
+        return false;
     case WM_WINDOWPOSCHANGED:
+        QMetaObject::invokeMethod(this, &WindowChrome::updateInsets, Qt::QueuedConnection);
         if (qEnvironmentVariableIsSet("TRANSBIK_DEV_WINPOS")) {
             auto *wp = reinterpret_cast<WINDOWPOS *>(msg->lParam);
             RECT wr, cr;
@@ -176,4 +175,44 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
     Q_UNUSED(eventType) Q_UNUSED(message) Q_UNUSED(result)
     return false;
 #endif
+}
+
+void WindowChrome::updateInsets() {
+    QMarginsF in;
+#ifdef Q_OS_WIN
+    if (m_window && m_hwnd) {
+        HWND hwnd = reinterpret_cast<HWND>(m_hwnd);
+        if (IsZoomed(hwnd)) {
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            RECT cr;
+            if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi) && GetClientRect(hwnd, &cr)) {
+                POINT tl{0, 0};
+                ClientToScreen(hwnd, &tl);
+                const RECT &w = mi.rcWork;
+                const qreal dpr = m_window->devicePixelRatio();
+                in = QMarginsF(std::max<LONG>(0, w.left - tl.x) / dpr, std::max<LONG>(0, w.top - tl.y) / dpr,
+                               std::max<LONG>(0, tl.x + cr.right - w.right) / dpr, std::max<LONG>(0, tl.y + cr.bottom - w.bottom) / dpr);
+            }
+        }
+    }
+#endif
+    if (in != m_insets) {
+        m_insets = in;
+        applyInsets();
+    }
+}
+
+void WindowChrome::applyInsets() {
+    if (!m_window || m_applying)
+        return;
+    QQuickItem *ci = m_window->contentItem();
+    const QPointF pos(m_insets.left(), m_insets.top());
+    const QSizeF size(m_window->width() - m_insets.left() - m_insets.right(), m_window->height() - m_insets.top() - m_insets.bottom());
+    if (ci->position() == pos && ci->size() == size)
+        return;
+    m_applying = true;
+    ci->setPosition(pos);
+    ci->setSize(size);
+    m_applying = false;
 }

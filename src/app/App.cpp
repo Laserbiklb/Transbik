@@ -315,9 +315,13 @@ bool App::devCheckClient(QQuickWindow *window, const QString &what) {
                     .arg(wr.left).arg(wr.top).arg(wr.right).arg(wr.bottom).arg(a.left).arg(a.top).arg(a.right).arg(a.bottom);
         POINT c{0, 0};
         ClientToScreen(hwnd, &c);
-        if (c.x != a.left || c.y != a.top || c.x + cw != a.right || c.y + ch != a.bottom) {
+        const QQuickItem *ci = window->contentItem();
+        const int l = c.x + qRound(ci->x() * dpr), t = c.y + qRound(ci->y() * dpr);
+        const int r = l + qRound(ci->width() * dpr), b = t + qRound(ci->height() * dpr);
+        line += QStringLiteral(", содержимое программы %1,%2–%3,%4").arg(l).arg(t).arg(r).arg(b);
+        if (qAbs(l - a.left) > 1 || qAbs(t - a.top) > 1 || qAbs(r - a.right) > 1 || qAbs(b - a.bottom) > 1) {
             ok = false;
-            line += QStringLiteral(" — содержимое развёрнутого окна не совпадает с рабочей областью");
+            line += QStringLiteral(" — содержимое программы не совпадает с рабочей областью");
         }
     }
     if (ok)

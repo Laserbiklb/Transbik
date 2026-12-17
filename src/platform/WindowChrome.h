@@ -1,6 +1,7 @@
 #pragma once
 #include <QAbstractNativeEventFilter>
 #include <QObject>
+#include <QMarginsF>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -27,6 +28,13 @@ private:
     quintptr m_hwnd = 0;    // окно Windows; 0 — его сейчас нет (ещё не создано или закрыто)
     void setHover(bool h);
     void setPress(bool p);
+    // Развёрнутое окно Windows выдвигает за край экрана на толщину рамки. Окно отдаётся целиком (Qt и Windows видят
+    // одно и то же — иначе Qt рисует меньше окна и справа и снизу чёрные полосы), а содержимое программы
+    // (contentItem) отступает внутрь на этот запас и занимает ровно рабочую область экрана.
+    void updateInsets();
+    void applyInsets();
+    QMarginsF m_insets;     // в точках окна (не экрана)
+    bool m_applying = false;
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_titleBar, m_maxButton;
     QList<QPointer<QQuickItem>> m_buttons;

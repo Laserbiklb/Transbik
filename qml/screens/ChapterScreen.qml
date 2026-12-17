@@ -347,6 +347,7 @@ Item {
         }
     }
 
+    function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)
     FindRedoDialog { id: redoDialog; onRedoAll: root.find(true); onFindNew: root.find(false) }
 
     // Найти текст; нет моделей — сказать, где их взять (окно скачивания появится следующим шагом)

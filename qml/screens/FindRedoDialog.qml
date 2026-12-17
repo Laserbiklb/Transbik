@@ -65,8 +65,9 @@ FocusScope {
                         Row {
                             required property string modelData
                             width: parent.width
+                            height: Math.max(21.5, implicitHeight)   // как в макете: иконка в строке стоит на базовой линии и делает строку выше
                             spacing: 10
-                            Icon { y: 3; path: Icons.warn; size: 14; color: Theme.warn }
+                            Icon { y: 2; path: Icons.warn; size: 14; color: Theme.warn }
                             TText { width: parent.width - 24; text: parent.modelData; wrapMode: Text.WordWrap; lineHeight: 1.5 * 13; lineHeightMode: Text.FixedHeight }
                         }
                     }

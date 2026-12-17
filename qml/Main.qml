@@ -306,6 +306,7 @@ Window {
         property int n: 0
         onTriggered: {
             if (n === 1) chapterScreen.find(false)
+            if (n > 2 && !Chapter.busy && Chapter.pagePhrases.count > 0 && App.devAction.startsWith("findredo")) { chapterScreen.openRedo(); stop() }
             if (n > 2 && !Chapter.busy && Chapter.pagePhrases.count > 0 && App.devAction.startsWith("findsel")) { Chapter.selected = Chapter.pagePhrases.get(0).n; stop() }
             // findcheck: правка, отмена, повтор, сохранение и «Найти на новых» без новых страниц — итог в журнал
             if (n > 2 && !Chapter.busy && Chapter.phraseCount > 0 && App.devAction.startsWith("findcheck")) {

@@ -167,7 +167,8 @@ void Job::request() {
         verify();
         return;
     }
-    QNetworkRequest rq(QUrl(m_hosts.value(m_host) + QLatin1Char('/') + f.repo + QStringLiteral("/resolve/") + f.rev + QLatin1Char('/') + f.name));
+    QNetworkRequest rq(QUrl(!f.url.isEmpty() ? f.url
+                                             : m_hosts.value(m_host) + QLatin1Char('/') + f.repo + QStringLiteral("/resolve/") + f.rev + QLatin1Char('/') + f.name));
     rq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     rq.setTransferTimeout(60000); // минута без данных — сайт не отвечает
     rq.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Transbik/2"));
@@ -226,7 +227,7 @@ void Job::onFinished() {
     }
     const File &f = m_files[m_index];
     const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    const QString host = hostName(m_hosts.value(m_host)); // сайт, с которого начали (после пересылки адрес другой)
+    const QString host = hostName(f.url.isEmpty() ? m_hosts.value(m_host) : f.url); // сайт, с которого начали (после пересылки адрес другой)
     if (status == 416 && QFileInfo(m_part.fileName()).size() > 0) { // уже целиком
         verify();
         return;
@@ -249,7 +250,7 @@ void Job::onFinished() {
     qWarning().noquote() << "Скачивание" << f.rel << ":" << err;
     if (m_firstError.isEmpty())
         m_firstError = err;
-    if (++m_host < m_hosts.size()) { // связь оборвалась или сайт недоступен — зеркало, с того же места
+    if (f.url.isEmpty() && ++m_host < m_hosts.size()) { // связь оборвалась или сайт недоступен — зеркало, с того же места
         request();
         return;
     }

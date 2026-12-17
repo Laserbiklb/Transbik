@@ -1,6 +1,7 @@
 #include <QDesktopServices>
 #include <QUrl>
 #include "Chapter.h"
+#include "Models.h"
 #include "ThumbProvider.h"
 #include "core/ChapterFolder.h"
 #include "core/Fingerprint.h"
@@ -474,6 +475,9 @@ QString Chapter::findText(bool everything) {
     const QString models = Paths::modelsDir();
     if (!Download::ready(models, Download::findModels()))
         return QStringLiteral("models");
+    // NVIDIA без дополнения CUDA: сначала предложить (один раз), поиск — после ответа или скачивания
+    if (Models::instance()->offerCuda() || Models::instance()->cudaDownloading())
+        return QStringLiteral("cuda");
     m_findPending = -1;
     struct Job { int page; QString pid, path; qint64 size, mtime; };
     QList<Job> jobs;
@@ -623,6 +627,9 @@ QString Chapter::findText(bool everything) {
                 setMessage(QStringLiteral("Готово: %1 фраз на %2 стр. · %3 стр. новые — нажми «Найти на новых»").arg(m_phrases.size()).arg(m_pages.size()).arg(newPages()), true);
             else
                 setMessage(QStringLiteral("Готово: %1 фраз на %2 стр.").arg(m_phrases.size()).arg(m_pages.size()), true);
+            // CUDA не заработала: это важнее «Готово» — сказать (один раз за запуск)
+            if (const QString note = Models::instance()->cudaNote(); !note.isEmpty())
+                setMessage(note);
             qInfo().noquote() << QStringLiteral("Поиск текста: %1 стр. за %2 с, %3, найдено фраз %4").arg(done).arg(timer.elapsed() / 1000.0, 0, 'f', 1)
                                      .arg(m_device.isEmpty() ? QStringLiteral("—") : m_device).arg(*found);
         });
@@ -877,8 +884,19 @@ void Chapter::startPendingFind() {
     const bool everything = m_findPending == 1;
     m_findPending = -1;
     const QString err = findText(everything);
-    if (!err.isEmpty() && err != QLatin1String("models"))
+    if (err == QLatin1String("cuda")) { // ждём ответа на предложение CUDA или конца скачивания
+        m_findPending = everything ? 1 : 0;
+        if (!Models::instance()->cudaDownloading())
+            emit needCuda();
+    } else if (!err.isEmpty() && err != QLatin1String("models"))
         setMessage(err);
+}
+
+void Chapter::cudaDone(bool ok, const QString &message) {
+    if (!isOpen())
+        return;
+    setMessage(message, ok);
+    startPendingFind(); // не скачалось — поиск всё равно идёт, как раньше
 }
 
 void Chapter::modelsDone(bool ok, const QString &message) {

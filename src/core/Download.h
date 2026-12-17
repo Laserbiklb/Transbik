@@ -24,6 +24,7 @@ struct File {
     QString name;      // имя файла в хранилище
     qint64 size = 0;
     QByteArray sha256; // в шестнадцатеричном виде
+    QString url;       // полный адрес (PyPI); пусто — адрес на Hugging Face из repo, rev и name
 };
 
 // Поиск и распознавание текста (~245 МБ): детектор текста и облачков + распознавание PP-OCRv6

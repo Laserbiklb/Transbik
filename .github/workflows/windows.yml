@@ -30,13 +30,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-x64-windows-static-md-libjpeg-turbo-libwebp-libdeflate-freetype-1
+          key: vcpkg-x64-windows-static-md-libjpeg-turbo-libwebp-libdeflate-freetype-zlib-2
 
       - name: Собрать библиотеки сжатия (libjpeg-turbo, libwebp, libdeflate)
         if: steps.libcache.outputs.cache-hit != 'true'
         shell: cmd
         run: |
-          C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md libdeflate:x64-windows-static-md || exit /b 1
+          C:\vcpkg\vcpkg.exe install libjpeg-turbo:x64-windows-static-md libwebp:x64-windows-static-md libdeflate:x64-windows-static-md zlib:x64-windows-static-md || exit /b 1
 
       - name: ONNX Runtime с DirectML и модели поиска текста из запаса
         id: ortcache
@@ -53,6 +53,12 @@ jobs:
         run: |
           python tools/get_ort.py C:\ort C:\dml
           python tools/get_models.py C:\models
+
+      - name: Архивы дополнения CUDA из запаса
+        uses: actions/cache@v4
+        with:
+          path: C:\cudawhl
+          key: cuda-wheels-${{ hashFiles('src/core/Cuda.cpp') }}
 
       - name: Собрать и проверить
         shell: cmd
@@ -79,6 +85,22 @@ jobs:
           build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt"
           findstr /c:"FAIL" "%RUNNER_TEMP%\tf.txt" >nul && exit /b 1
           findstr /c:"Totals" "%RUNNER_TEMP%\tf.txt" >nul || exit /b 1
+          rem ---- Дополнение CUDA: скачать (или из запаса), распаковать, загрузить в программе ----
+          rem Без NVIDIA на машине сборки: сборка с CUDA загружается, модели не открывает — поиск идёт на процессоре
+          rem с теми же результатами, а программа это замечает
+          set TRANSBIK_CUDA_WHEELS=C:\cudawhl
+          set TRANSBIK_CUDA_DOWNLOAD=1
+          set "TRANSBIK_CUDA_INSTALL_TO=%RUNNER_TEMP%\cuda"
+          build\test_core.exe cudaInstallReal -o "%RUNNER_TEMP%\tcu.txt,txt" & type "%RUNNER_TEMP%\tcu.txt"
+          findstr /c:"PASS   : TestCore::cudaInstallReal" "%RUNNER_TEMP%\tcu.txt" >nul || exit /b 1
+          set TRANSBIK_CUDA_DOWNLOAD=
+          set "TRANSBIK_TEST_CUDA_DIR=%RUNNER_TEMP%\cuda"
+          set TRANSBIK_TEST_CUDA_EXPECT_FAIL=1
+          build\test_find.exe -o "%RUNNER_TEMP%\tfc.txt,txt" & type "%RUNNER_TEMP%\tfc.txt"
+          set TRANSBIK_TEST_CUDA_DIR=
+          set TRANSBIK_TEST_CUDA_EXPECT_FAIL=
+          findstr /c:"FAIL" "%RUNNER_TEMP%\tfc.txt" >nul && exit /b 1
+          findstr /c:"CUDA-check-ok" "%RUNNER_TEMP%\tfc.txt" >nul || exit /b 1
           rem ---- PSD: сверка сторонней читалкой (psd-tools) ----
           python -m pip install --quiet psd-tools numpy pillow || exit /b 1
           set "TRANSBIK_PSD_DUMP=%RUNNER_TEMP%\psd"

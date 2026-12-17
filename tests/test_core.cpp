@@ -12,6 +12,7 @@
 #include "core/RecentStore.h"
 #include "core/Settings.h"
 #include "core/Download.h"
+#include "core/Cuda.h"
 #include <QTcpServer>
 #include <QTcpSocket>
 #include "core/Thumbs.h"
@@ -116,7 +117,7 @@ private:
         return b;
     }
     struct DlResult { bool ok = false, stopped = false; QString error; };
-    static DlResult dlRun(Download::Job &job, int stopAfterBytes = -1) {
+    static DlResult dlRun(Download::Job &job, int stopAfterBytes = -1, int waitMs = 20000) {
         DlResult r;
         bool done = false;
         QObject::connect(&job, &Download::Job::finished, [&](bool ok, bool stopped, const QString &e) { r = {ok, stopped, e}; done = true; });
@@ -125,10 +126,10 @@ private:
         job.start();
         QElapsedTimer t;
         t.start();
-        while (!done && t.elapsed() < 20000) // ждать конца, не дольше 20 с
+        while (!done && t.elapsed() < waitMs) // ждать конца, не дольше waitMs
             QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
         if (!done)
-            r.error = QStringLiteral("не закончилось за 20 с");
+            r.error = QStringLiteral("не закончилось за %1 с").arg(waitMs / 1000);
         return r;
     }
 
@@ -150,6 +151,116 @@ private slots:
         const DlResult r = dlRun(job);
         QVERIFY2(r.ok, qPrintable(r.error));
         QVERIFY(Download::ready(dir.path(), yml));
+    }
+
+    // ---- Дополнение CUDA ----
+    // Распаковка архивов по частям: без сжатия, deflate (больше одного куска на входе и выходе), zip64,
+    // порча данных (CRC), не архив, нет нужной записи, ненужные записи пропускаются
+    void unzipArchives() {
+        const QString data = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/data/zip/");
+        QTemporaryDir dir;
+        const QDir d(dir.path());
+        auto sha = [&](const QString &name) {
+            QFile f(d.filePath(name));
+            return f.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex() : QByteArray();
+        };
+        qint64 steps = 0;
+        QString why = Cuda::unzip(data + QStringLiteral("normal.zip"),
+                                  {{QStringLiteral("a/stored.bin"), d.filePath(QStringLiteral("stored.bin"))},
+                                   {QStringLiteral("a/random.bin"), d.filePath(QStringLiteral("random.bin"))},
+                                   {QStringLiteral("b/pattern.dll"), d.filePath(QStringLiteral("pattern.dll"))}},
+                                  [&](qint64 n) { steps += n; });
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QFile st(d.filePath(QStringLiteral("stored.bin")));
+        QVERIFY(st.open(QIODevice::ReadOnly));
+        QCOMPARE(st.readAll(), QByteArray("hello stored"));
+        QCOMPARE(sha(QStringLiteral("random.bin")), QByteArray("64ecf36ddde13a43debc044480824e9ba2bc517348d869ab87dba11564efcaa9"));
+        QCOMPARE(sha(QStringLiteral("pattern.dll")), QByteArray("369dd302776ec4c84fc52398b4cad3ee4b507cee9daffa7a0fcee64e9630e236"));
+        QCOMPARE(steps, qint64(12 + 1300000 + 11200000));
+        QVERIFY(!QFileInfo::exists(d.filePath(QStringLiteral("skip.txt"))));
+
+        // zip64: размеры и место записи — в дополнительном поле, оглавление — через запись zip64
+        why = Cuda::unzip(data + QStringLiteral("zip64.zip"), {{QStringLiteral("big/one.dll"), d.filePath(QStringLiteral("one.dll"))},
+                                                               {QStringLiteral("big/two.dll"), d.filePath(QStringLiteral("two.dll"))}});
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        QCOMPARE(QFileInfo(d.filePath(QStringLiteral("one.dll"))).size(), qint64(3000000));
+        QFile two(d.filePath(QStringLiteral("two.dll")));
+        QVERIFY(two.open(QIODevice::ReadOnly));
+        QCOMPARE(two.readAll(), QByteArray("second"));
+
+        why = Cuda::unzip(data + QStringLiteral("badcrc.zip"), {{QStringLiteral("a/random.bin"), d.filePath(QStringLiteral("bad.bin"))}});
+        QVERIFY2(why.contains(QStringLiteral("повреждён")), qPrintable(why));
+        why = Cuda::unzip(data + QStringLiteral("notzip.zip"), {{QStringLiteral("x"), d.filePath(QStringLiteral("x"))}});
+        QVERIFY2(why.contains(QStringLiteral("нет оглавления")), qPrintable(why));
+        why = Cuda::unzip(data + QStringLiteral("normal.zip"), {{QStringLiteral("nope.dll"), d.filePath(QStringLiteral("nope.dll"))}});
+        QCOMPARE(why, QStringLiteral("в архиве нет nope.dll"));
+        why = Cuda::unzip(data + QStringLiteral("missing.zip"), {});
+        QVERIFY2(why.startsWith(QStringLiteral("не открылся архив")), qPrintable(why));
+    }
+
+    // Список дополнения: адреса PyPI, размеры, ~1,29 ГБ; файл с полным адресом скачивается по нему, без зеркал
+    void cudaWheelsList() {
+        const QList<Download::File> w = Cuda::wheels();
+        QCOMPARE(w.size(), 8);
+        for (const Download::File &f : w) {
+            QVERIFY(f.url.startsWith(QLatin1String("https://files.pythonhosted.org/")));
+            QVERIFY(f.url.endsWith(f.rel));
+            QCOMPARE(f.sha256.size(), 64);
+        }
+        QCOMPARE(Cuda::downloadSize(), qint64(1287005817));
+
+        QTemporaryDir dir;
+        const QByteArray a = dlData(5000, 9);
+        TinyHttp srv;
+        srv.files[QStringLiteral("/packages/x/a.whl")] = a;
+        Download::File f = dlFile(QStringLiteral("a.whl"), a);
+        f.url = srv.url() + QStringLiteral("/packages/x/a.whl");
+        Download::Job job(dir.path(), {f}, {QStringLiteral("http://127.0.0.1:1")}); // хосты моделей не при чём
+        DlResult r = dlRun(job);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(Download::ready(dir.path(), {f}));
+        // адрес не отвечает — ошибка сразу, зеркал у PyPI нет
+        f.rel = QStringLiteral("b.whl");
+        f.url = srv.url() + QStringLiteral("/packages/x/missing.whl");
+        Download::Job bad(dir.path(), {f}, {srv.url(), srv.url()});
+        const int before = srv.requests;
+        r = dlRun(bad);
+        QVERIFY(!r.ok);
+        QCOMPARE(srv.requests - before, 1);
+    }
+
+    // Настоящее дополнение: TRANSBIK_CUDA_WHEELS — папка со скачанными архивами (или TRANSBIK_NET_TEST=1 и
+    // TRANSBIK_CUDA_DOWNLOAD=1 — скачать с PyPI, ~1,3 ГБ). Распаковать и проверить все DLL.
+    void cudaInstallReal() {
+        QString wheelsDir = qEnvironmentVariable("TRANSBIK_CUDA_WHEELS");
+        if (wheelsDir.isEmpty())
+            QSKIP("нет архивов дополнения (TRANSBIK_CUDA_WHEELS)");
+        if (!Download::ready(wheelsDir, Cuda::wheels())) {
+            if (qEnvironmentVariable("TRANSBIK_CUDA_DOWNLOAD") != QLatin1String("1"))
+                QSKIP("архивы не скачаны (TRANSBIK_CUDA_DOWNLOAD=1 — скачать)");
+            Download::Job job(wheelsDir, Cuda::wheels());
+            const DlResult r = dlRun(job, -1, 1800000);
+            QVERIFY2(r.ok, qPrintable(r.error));
+        }
+        QTemporaryDir dir;
+        const QString to = QDir(dir.path()).filePath(QStringLiteral("cuda"));
+        qint64 last = 0, total = 0;
+        QElapsedTimer t;
+        t.start();
+        const QString why = Cuda::install(wheelsDir, to, [&](qint64 d, qint64 all) { last = d; total = all; });
+        QVERIFY2(why.isEmpty(), qPrintable(why));
+        qInfo().noquote() << QStringLiteral("дополнение CUDA распаковано: %1 МБ за %2 с").arg(total / 1000000).arg(t.elapsed() / 1000.0, 0, 'f', 1);
+        QCOMPARE(last, total);
+        QVERIFY(QFileInfo::exists(QDir(to).filePath(QStringLiteral("onnxruntime.dll"))));
+        QVERIFY(QFileInfo::exists(QDir(to).filePath(QStringLiteral("cudnn_graph64_9.dll"))));
+        QVERIFY(QFileInfo::exists(QDir(to).filePath(QStringLiteral("installed.json"))));
+        QVERIFY(!QFileInfo::exists(to + QStringLiteral(".new")));
+        QVERIFY(!QFileInfo::exists(QDir(to).filePath(QStringLiteral("onnxruntime_providers_tensorrt.dll"))));
+        const QString out = qEnvironmentVariable("TRANSBIK_CUDA_INSTALL_TO"); // для проверки загрузки в программе (CI)
+        if (!out.isEmpty()) {
+            QDir(out).removeRecursively();
+            QVERIFY(QDir().rename(to, out));
+        }
     }
 
     void downloadModels() {

@@ -185,7 +185,31 @@ Window {
         MouseArea { id: chipArea; anchors.fill: parent; hoverEnabled: true; onClicked: settingsWindow.openSection(settingsWindow.section) }
         TToolTip { visible: chipArea.containsMouse; text: "Развернуть настройки" }
     }
-    onClosing: settingsWindow.close()   // закрыли программу — закрываются и настройки
+    // Закрытие во время работы (поиск текста, скачивание моделей) — сначала спросить
+    readonly property bool working: Chapter.busy || Models.downloading
+    property bool closeConfirmed: false
+    onClosing: (close) => {
+        if (working && !closeConfirmed) {
+            close.accepted = false
+            closeBusy.open()
+            return
+        }
+        settingsWindow.close()   // закрыли программу — закрываются и настройки
+    }
+    // окно открыто, а работа кончилась сама — программа закрывается (её и хотели закрыть)
+    onWorkingChanged: if (!working && closeBusy.visible) { closeBusy.close(); closeConfirmed = true; win.close() }
+    CloseBusyDialog {
+        id: closeBusy
+        title: (Models.downloading ? Models.title : Chapter.busyTitle).replace(" · ", ", ")
+        part: Models.downloading ? Models.part : Chapter.busyTotal > 0 ? Chapter.busyDone / Chapter.busyTotal : 0
+        eta: Models.downloading ? Models.eta : Chapter.busyEta
+        onCloseAndStop: {
+            win.closeConfirmed = true
+            Models.stop()        // недокачанное остаётся и продолжится с того же места
+            Chapter.close()      // поиск останавливается, найденное и правки сохраняются
+            win.close()
+        }
+    }
 
     RelinkDialog {
         id: relinkDialog

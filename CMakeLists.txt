@@ -15,6 +15,7 @@ qt_add_library(tbcore STATIC
     src/core/CrashDumps.h src/core/CrashDumps.cpp
     src/core/Settings.h src/core/Settings.cpp
     src/core/Download.h src/core/Download.cpp
+    src/core/Cuda.h src/core/Cuda.cpp
     src/core/NaturalSort.h src/core/NaturalSort.cpp
     src/core/ChapterFolder.h src/core/ChapterFolder.cpp
     src/core/RecentStore.h src/core/RecentStore.cpp
@@ -26,6 +27,9 @@ qt_add_library(tbcore STATIC
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
+# zlib — распаковка дополнения CUDA (архивы .whl) по частям, без загрузки DLL в память целиком
+find_package(ZLIB REQUIRED)
+target_link_libraries(tbcore PRIVATE ZLIB::ZLIB)
 
 # ---- Программа ----
 qt_add_executable(Transbik2 WIN32
@@ -78,6 +82,8 @@ qt_add_qml_module(Transbik2
         qml/screens/PhraseFrames.qml
         qml/screens/FindRedoDialog.qml
         qml/screens/ModelsAskDialog.qml
+        qml/screens/CudaOfferDialog.qml
+        qml/screens/CloseBusyDialog.qml
         qml/screens/RelinkDialog.qml
         qml/screens/SettingsWindow.qml
         qml/screens/SetSave.qml
@@ -169,6 +175,12 @@ find_path(TB_ORT_INCLUDE onnxruntime_cxx_api.h PATHS "${TB_ORT_DIR}/include" "${
 find_library(TB_ORT_LIB NAMES onnxruntime PATHS "${TB_ORT_DIR}/lib" "${TB_ORT_DIR}/runtimes/win-x64/native" NO_DEFAULT_PATH REQUIRED)
 target_include_directories(tbengine PRIVATE "${TB_ORT_INCLUDE}")
 target_link_libraries(tbengine PRIVATE "${TB_ORT_LIB}")
+# ONNX Runtime подгружается при первом обращении: тогда программа и выбирает сборку (с CUDA из дополнения или обычную)
+target_compile_definitions(tbengine PRIVATE ORT_API_MANUAL_INIT)
+if(WIN32)
+    target_link_options(tbengine INTERFACE "/DELAYLOAD:onnxruntime.dll")
+    target_link_libraries(tbengine INTERFACE delayimp)
+endif()
 if(EXISTS "${TB_ORT_INCLUDE}/dml_provider_factory.h")
     # заголовок DirectML.h — из пакета DirectML (TB_DML_DIR)
     target_compile_definitions(tbengine PRIVATE TB_DIRECTML)

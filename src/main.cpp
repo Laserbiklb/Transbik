@@ -65,6 +65,7 @@ int main(int argc, char *argv[]) {
     App::instance()->init(&settings);
     Chapter::instance()->init(&settings);
     Models::instance()->init(&settings);
+    Models::instance()->useCudaIfInstalled(); // до первой загрузки ONNX Runtime
     RecentModel::instance()->load();
     loadFonts();
     QQuickStyle::setStyle(QStringLiteral("Basic"));

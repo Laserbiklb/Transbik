@@ -118,10 +118,14 @@ public:
     // иначе — ждавшие рамки остаются с прежним текстом (новые — «?»), поиск не начинается
     // message — что сказать внизу окна (скачано, остановлено, ошибка)
     Q_INVOKABLE void modelsDone(bool ok, const QString &message);
+    // Дополнение CUDA скачано (или нет, или «Не сейчас»): сказать и начать отложенный поиск
+    Q_INVOKABLE void cudaDone(bool ok, const QString &message);
     int nextNumber() const;
     QSize pageSize() const;
 
 signals:
+
+    void needCuda();   // показать предложение CUDA (поиск ждёт ответа)
     void openChanged();
     void pageChanged();
     void stepChanged();

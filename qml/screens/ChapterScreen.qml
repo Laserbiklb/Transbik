@@ -419,6 +419,7 @@ Item {
     function find(everything) {
         const err = Chapter.findText(everything)
         if (err === "models") { Chapter.findWhenReady(everything); root.needModels() }
+        else if (err === "cuda") { Chapter.findWhenReady(everything); if (!Models.cudaDownloading) cudaDialog.open() }
         else if (err.length > 0) root.findMessage(err)
     }
     function needModels() {
@@ -435,6 +436,18 @@ Item {
     Connections {
         target: Models
         function onFinished(ok, stopped, message) { Chapter.modelsDone(ok, message) }
+        function onCudaFinished(ok, stopped, message) { Chapter.cudaDone(ok, message) }
+    }
+    // Видеокарта NVIDIA без дополнения CUDA — предложить один раз; поиск ждёт ответа («Не сейчас» — сразу как раньше,
+    // «Скачать» — после скачивания и распаковки, уже на CUDA)
+    CudaOfferDialog {
+        id: cudaDialog
+        onDownload: { Models.cudaOffered(); Models.downloadCuda() }
+        onLater: { Models.cudaOffered(); Chapter.cudaDone(true, "") }
+    }
+    Connections {
+        target: Chapter
+        function onNeedCuda() { cudaDialog.open() }
     }
 
     // ↑ ↓ и Page Up / Page Down — предыдущая и следующая страница; Ctrl+S — сохранить сейчас

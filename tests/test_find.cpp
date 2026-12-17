@@ -20,6 +20,14 @@ class TestFind : public QObject {
     static QString modelsDir() { return qEnvironmentVariable("TRANSBIK_MODELS"); }
 
 private slots:
+    // Проверка дополнения CUDA: TRANSBIK_TEST_CUDA_DIR — папка установленного дополнения. Задаётся до первой
+    // загрузки ONNX Runtime; дальше все проверки поиска идут через сборку с CUDA (без NVIDIA — на процессоре)
+    void initTestCase() {
+        const QString cuda = qEnvironmentVariable("TRANSBIK_TEST_CUDA_DIR");
+        if (!cuda.isEmpty())
+            Ml::setCudaDir(cuda);
+    }
+
     // ---- Помощники без нейросетей ----
     void otsuAndGray() {
         // серое — по формуле cv2 (целые числа)
@@ -258,6 +266,19 @@ private slots:
                                  .arg(all.size()).arg(pagesSame).arg(phrasesNew).arg(phrasesOld).arg(boxSame).arg(textSame).arg(kindSame).arg(simpleSame);
         qInfo().noquote() << QString("время: старый Transbik %1 с, Transbik 2 %2 с (процессор, %3)").arg(oldMs / 1000, 0, 'f', 1).arg(newMs / 1000, 0, 'f', 1)
                                  .arg(f.detector()->deviceName());
+    }
+
+    // Последней: что было с CUDA. Сборка с CUDA загрузилась; на машине без NVIDIA она не открывает модели —
+    // и тогда всё выше посчиталось на процессоре с теми же результатами (TRANSBIK_TEST_CUDA_EXPECT_FAIL=1)
+    void cudaRuntimeCheck() {
+        if (qEnvironmentVariableIsEmpty("TRANSBIK_TEST_CUDA_DIR"))
+            QSKIP("без дополнения CUDA (TRANSBIK_TEST_CUDA_DIR)");
+        qInfo().noquote() << "CUDA:" << Ml::runtimeInfo() << "| загружена с CUDA:" << Ml::cudaRuntime() << "| проблема:" << Ml::cudaProblem();
+        QVERIFY2(Ml::runtimeLoaded(), "ONNX Runtime так и не загрузился");
+        QVERIFY2(Ml::cudaRuntime(), qPrintable(QStringLiteral("сборка с CUDA не загрузилась: ") + Ml::cudaProblem()));
+        if (qEnvironmentVariable("TRANSBIK_TEST_CUDA_EXPECT_FAIL") == QLatin1String("1"))
+            QVERIFY2(!Ml::cudaProblem().isEmpty(), "без NVIDIA CUDA должна была отказать");
+        qInfo() << "CUDA-check-ok";
     }
 };
 

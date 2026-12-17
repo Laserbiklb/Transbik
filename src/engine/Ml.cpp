@@ -3,7 +3,15 @@
 #include <QHash>
 #include <QMutex>
 #include <QStringList>
+#include <QDir>
+#include <QFileInfo>
+#include <QDebug>
+#include <atomic>
+#include <mutex>
 #include <onnxruntime_cxx_api.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #if defined(TB_DIRECTML)
 #include <dml_provider_factory.h>
 #endif
@@ -34,7 +42,72 @@ Tensor Tensor::ints(std::vector<int64_t> shape, std::vector<int64_t> values) {
 }
 
 namespace {
+QMutex g_rtMutex;
+QString g_cudaDir, g_cudaProblem;
+std::atomic<bool> g_loaded{false}, g_cuda{false};
+std::once_flag g_once;
+
+void setProblem(const QString &p) {
+    QMutexLocker lock(&g_rtMutex);
+    if (g_cudaProblem.isEmpty())
+        g_cudaProblem = p;
+}
+
+#ifdef _WIN32
+// Библиотеки NVIDIA дополнения грузятся заранее, по полному пути: onnxruntime_providers_cuda.dll и cuDNN потом
+// находят их по имени уже загруженными. Порядок — от простых к зависимым; что не загрузилось — не беда, скажет CUDA.
+bool loadCudaRuntime(const QString &dir, QString *why) {
+    const QDir d(dir);
+    const QStringList first{QStringLiteral("cudart64_*.dll"), QStringLiteral("nvJitLink_*.dll"), QStringLiteral("nvrtc64_*.dll"),
+                            QStringLiteral("nvrtc-builtins64_*.dll"), QStringLiteral("cublasLt64_*.dll"), QStringLiteral("cublas64_*.dll"),
+                            QStringLiteral("cufft64_*.dll"), QStringLiteral("curand64_*.dll"), QStringLiteral("cudnn*.dll")};
+    for (const QString &mask : first)
+        for (const QString &f : d.entryList({mask}, QDir::Files, QDir::Name)) {
+            const std::wstring w = QDir::toNativeSeparators(d.filePath(f)).toStdWString();
+            if (!LoadLibraryExW(w.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
+                qWarning().noquote() << "CUDA: не загрузилась" << f << "код" << GetLastError();
+        }
+    SetDllDirectoryW(QDir::toNativeSeparators(dir).toStdWString().c_str()); // cuDNN догружает свои части по имени
+    const std::wstring ort = QDir::toNativeSeparators(d.filePath(QStringLiteral("onnxruntime.dll"))).toStdWString();
+    if (!LoadLibraryExW(ort.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH)) {
+        *why = QStringLiteral("не загрузился onnxruntime.dll дополнения (код %1)").arg(GetLastError());
+        return false;
+    }
+    return true;
+}
+#endif
+
+// Загрузить ONNX Runtime (один раз): с дополнением CUDA, если оно задано, иначе обычный
+void ensureRuntime() {
+    std::call_once(g_once, [] {
+        QString dir;
+        {
+            QMutexLocker lock(&g_rtMutex);
+            dir = g_cudaDir;
+        }
+#ifdef _WIN32
+        if (!dir.isEmpty()) {
+            QString why;
+            if (loadCudaRuntime(dir, &why))
+                g_cuda = true;
+            else
+                setProblem(why);
+        }
+#else
+        Q_UNUSED(dir)
+#endif
+        Ort::InitApi();
+        g_loaded = true;
+        // для проверки разработчиком без NVIDIA: дополнение задано, но как будто CUDA не заработала
+        if (const QString dev = qEnvironmentVariable("TRANSBIK_DEV_CUDA_PROBLEM"); !dev.isEmpty() && !dir.isEmpty())
+            setProblem(dev);
+        qInfo().noquote() << QStringLiteral("ONNX Runtime %1 загружен%2").arg(QString::fromStdString(Ort::GetVersionString()),
+                                                                          g_cuda ? QStringLiteral(" (дополнение CUDA)") : QString());
+    });
+}
+
 Ort::Env &env() {
+    ensureRuntime();
     static Ort::Env e(ORT_LOGGING_LEVEL_ERROR, "Transbik");
     return e;
 }
@@ -45,20 +118,40 @@ std::string nativePath(const QString &p) { return p.toStdString(); }
 #endif
 }
 
+void setCudaDir(const QString &dir) {
+    QMutexLocker lock(&g_rtMutex);
+    if (!g_loaded)
+        g_cudaDir = dir;
+}
+bool runtimeLoaded() { return g_loaded; }
+bool cudaRuntime() { return g_cuda; }
+QString cudaProblem() {
+    QMutexLocker lock(&g_rtMutex);
+    return g_cudaProblem;
+}
+
 bool gpuAvailable() {
-#if defined(TB_DIRECTML)
+    ensureRuntime();
     if (!qEnvironmentVariableIsEmpty("TRANSBIK_CPU"))
         return false;
-    for (const std::string &p : Ort::GetAvailableProviders())
-        if (p == "DmlExecutionProvider")
+    for (const std::string &p : Ort::GetAvailableProviders()) {
+        if (g_cuda && p == "CUDAExecutionProvider")
+            return true;
+#if defined(TB_DIRECTML)
+        if (!g_cuda && p == "DmlExecutionProvider")
             return true;
 #endif
+    }
     return false;
 }
 
-QString runtimeVersion() { return QString::fromStdString(Ort::GetVersionString()); }
+QString runtimeVersion() {
+    ensureRuntime();
+    return QString::fromStdString(Ort::GetVersionString());
+}
 
 QString runtimeInfo() {
+    ensureRuntime();
     QStringList p;
     for (const std::string &s : Ort::GetAvailableProviders())
         p << QString::fromStdString(s);
@@ -82,6 +175,17 @@ struct Model::Impl {
         Ort::SessionOptions o;
         o.SetLogSeverityLevel(3);
         o.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+        if (onGpu && g_cuda) { // дополнение CUDA: видеокарта NVIDIA номер 0
+            const OrtApi &api = Ort::GetApi();
+            OrtCUDAProviderOptionsV2 *cuda = nullptr;
+            Ort::ThrowOnError(api.CreateCUDAProviderOptions(&cuda));
+            std::unique_ptr<OrtCUDAProviderOptionsV2, decltype(api.ReleaseCUDAProviderOptions)> keep(cuda, api.ReleaseCUDAProviderOptions);
+            const char *keys[] = {"device_id"};
+            const char *vals[] = {"0"};
+            Ort::ThrowOnError(api.UpdateCUDAProviderOptions(cuda, keys, vals, 1));
+            Ort::ThrowOnError(api.SessionOptionsAppendExecutionProvider_CUDA_V2(o, cuda));
+            return std::make_unique<Ort::Session>(env(), nativePath(path).c_str(), o);
+        }
 #if defined(TB_DIRECTML)
         if (onGpu) {
             // DirectML не работает с этими двумя оптимизациями памяти
@@ -111,11 +215,30 @@ struct Model::Impl {
 };
 
 Model::Model(const QString &path, const QString &name, Device device) : d(std::make_unique<Impl>()) {
+    ensureRuntime(); // ONNX Runtime подгружается здесь, до любых его объектов (SessionOptions и др.)
     d->path = path;
     d->name = name;
     d->mode = device == Device::Cpu || !gpuAvailable() ? QStringLiteral("cpu") : device == Device::Gpu ? QStringLiteral("gpu") : QString();
+    if (d->mode.isEmpty() && g_cuda) // с дополнением CUDA — сразу видеокарта NVIDIA, без пробных запусков
+        d->mode = QStringLiteral("gpu");
     try {
-        Ort::Session *s = d->session(d->mode == QLatin1String("gpu"));
+        Ort::Session *s = nullptr;
+        if (d->mode != QLatin1String("cpu")) {
+            try {
+                s = d->session(true);
+            } catch (const std::exception &e) {
+                if (!g_cuda && d->mode == QLatin1String("gpu"))
+                    throw;
+                // видеокарта не открыла модель — дальше процессор (с CUDA — «установлено, но не заработало»)
+                if (g_cuda)
+                    setProblem(QString::fromLocal8Bit(e.what()).left(300));
+                qWarning().noquote() << QStringLiteral("«%1»: видеокарта не открыла модель, считаю на процессоре: %2").arg(name, QString::fromLocal8Bit(e.what()).left(300));
+                d->mode = QStringLiteral("cpu");
+                d->gpu.reset();
+            }
+        }
+        if (!s)
+            s = d->session(false);
         Ort::AllocatorWithDefaultOptions alloc;
         for (size_t i = 0; i < s->GetInputCount(); ++i)
             d->inputs << QString::fromStdString(s->GetInputNameAllocated(i, alloc).get());
@@ -134,7 +257,9 @@ QString Model::error() const { return d->error; }
 QStringList Model::inputNames() const { return d->inputs; }
 QStringList Model::outputNames() const { return d->outputs; }
 QString Model::deviceName() const {
-    return d->mode == QLatin1String("cpu") ? QStringLiteral("процессор") : d->mode == QLatin1String("gpu") ? QStringLiteral("видеокарта") : QString();
+    if (d->mode == QLatin1String("gpu"))
+        return g_cuda ? QStringLiteral("видеокарта · CUDA") : QStringLiteral("видеокарта");
+    return d->mode == QLatin1String("cpu") ? QStringLiteral("процессор") : QString();
 }
 
 std::vector<Tensor> Model::run(const std::vector<Tensor> &inputs) {
@@ -215,6 +340,8 @@ std::vector<Tensor> Model::run(const std::vector<Tensor> &inputs) {
     } catch (const std::exception &e) {
         if (onGpu) {
             // видеокарта не справилась — дальше только процессор
+            if (g_cuda)
+                setProblem(QString::fromLocal8Bit(e.what()).left(300));
             d->mode = QStringLiteral("cpu");
             d->gpu.reset();
             return run(inputs);

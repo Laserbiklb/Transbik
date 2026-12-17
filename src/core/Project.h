@@ -52,11 +52,34 @@ public:
     QList<Exported> exported() const;
     bool setExported(const QList<Exported> &list);   // одной транзакцией, заменяет весь список
 
+    // Фразы главы (шаг «Найти текст»). n — сквозной номер на всю главу (перевод привязан к нему), pid — страница,
+    // ord — порядок чтения на странице. kind: dialog — реплика, sfx — звук, skip — «не трогать».
+    struct Phrase {
+        int n = 0;
+        QString pid;
+        int ord = 0;
+        int x = 0, y = 0, w = 0, h = 0;
+        QString cls;        // text_bubble — в пузыре, text_free — поверх рисунка
+        QString kind;
+        QString en;         // распознанный текст оригинала
+        QString orient;     // h, stack, ccw, cw
+        bool simple = false;  // ровный фон — чистится без нейросети
+        bool manual = false;  // рамку поправили или фразу добавили вручную
+        double score = 0;     // уверенность распознавания
+        double det = 0;       // уверенность детектора
+        bool operator==(const Phrase &) const = default;
+    };
+    // На каких страницах уже искали и какой тогда была картинка (размер и время файла)
+    struct Searched { QString pid; qint64 size = 0, mtimeMs = 0; bool operator==(const Searched &) const = default; };
+    QList<Phrase> phrases() const;
+    QList<Searched> searched() const;
+    bool setFound(const QList<Phrase> &phrases, const QList<Searched> &searched);   // одной транзакцией, заменяет всё
+
     bool transaction() { return m_db.transaction(); }
     bool commit() { return m_db.commit(); }
     void rollback() { m_db.rollback(); }
 
-    static constexpr int kSchema = 3;
+    static constexpr int kSchema = 4;
 
 private:
     bool exec(const QString &sql);

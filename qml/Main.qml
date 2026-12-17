@@ -66,7 +66,12 @@ Window {
         chapterName: Chapter.name
         saveState: Chapter.saveState
         step: Chapter.step
-        onHomeClicked: win.screen = "start"
+        canUndo: Chapter.canUndo
+        canRedo: Chapter.canRedo
+        onUndoClicked: Chapter.undo()
+        onRedoClicked: Chapter.redo()
+        // во время работы уйти на стартовый экран нельзя
+        onHomeClicked: { if (Chapter.busy) homeToast.show("Сначала дождись конца работы или нажми «Стоп»"); else win.screen = "start" }
         onSettingsClicked: settingsWindow.openSection(settingsWindow.section)
         onFolderClicked: Chapter.showFolder()
         onStepPicked: (s) => Chapter.step = s
@@ -89,7 +94,12 @@ Window {
             onRemoved: (name) => undoToast.show("«" + name + "» убрана из списка. Папка на месте.")
         }
 
-        ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter" }
+        ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter"; onFindMessage: (t) => homeToast.show(t) }
+        Toast {
+            id: homeToast
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+        }
 
         // Перетащить папку (или любую картинку из неё) в окно — открыть
         DropArea {
@@ -113,9 +123,19 @@ Window {
         id: statusBar
         anchors.bottom: parent.bottom
         width: parent.width
-        bright: win.screen === "chapter"
-        text: win.screen === "chapter" ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
-            : Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав")
+        readonly property bool inChapter: win.screen === "chapter"
+        bright: inChapter
+        ok: inChapter && Chapter.messageOk
+        busy: Chapter.busy
+        busyTitle: Chapter.busyTitle
+        busyPart: Chapter.busyTotal > 0 ? Chapter.busyDone / Chapter.busyTotal : 0
+        busyEta: Chapter.busyEta
+        device: Chapter.device
+        onStopClicked: Chapter.stop()
+        text: !inChapter ? (Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав"))
+            : Chapter.message.length > 0 ? Chapter.message
+            : Chapter.searchedPages === 0 ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
+            : "Глава открыта: " + Chapter.pageCount + " стр. · " + Chapter.phraseCount + " " + win.plural(Chapter.phraseCount, "фраза", "фразы", "фраз")
     }
 
     FolderPicker {
@@ -279,10 +299,47 @@ Window {
 
     Timer { id: devTimer; interval: 600; onTriggered: { Chapter.page = 2; chapterScreen.view.setZoomPercent(300) } }
 
+    // Проверка шага «Найти текст»: find=папка — искать на новых; после поиска выбрать первую фразу страницы
+    Timer {
+        id: devFind
+        interval: 500; repeat: true
+        property int n: 0
+        onTriggered: {
+            if (n === 1) chapterScreen.find(false)
+            if (n > 2 && !Chapter.busy && Chapter.pagePhrases.count > 0 && App.devAction.startsWith("findsel")) { Chapter.selected = Chapter.pagePhrases.get(0).n; stop() }
+            // findcheck: правка, отмена, повтор, сохранение и «Найти на новых» без новых страниц — итог в журнал
+            if (n > 2 && !Chapter.busy && Chapter.phraseCount > 0 && App.devAction.startsWith("findcheck")) {
+                stop()
+                const total = Chapter.phraseCount, first = Chapter.pagePhrases.get(0)
+                let ok = true, bad = false
+                Chapter.setPhraseKind(first.n, "skip"); ok = ok && Chapter.pagePhrases.get(0).kind === "skip"
+                if (!ok) { App.devLog("find-check: шаг 1 не прошёл"); ok = true; bad = true }
+                Chapter.setPhraseText(first.n, "EDITED"); ok = ok && Chapter.pagePhrases.get(0).text === "EDITED"
+                if (!ok) { App.devLog("find-check: шаг 2 не прошёл"); ok = true; bad = true }
+                Chapter.undo(); ok = ok && Chapter.pagePhrases.get(0).text === first.text && Chapter.pagePhrases.get(0).kind === "skip"
+                if (!ok) { App.devLog("find-check: шаг 3 не прошёл"); ok = true; bad = true }
+                Chapter.undo(); ok = ok && Chapter.pagePhrases.get(0).kind === first.kind
+                if (!ok) { App.devLog("find-check: шаг 4 не прошёл"); ok = true; bad = true }
+                Chapter.redo(); ok = ok && Chapter.pagePhrases.get(0).kind === "skip"
+                if (!ok) { App.devLog("find-check: шаг 5 не прошёл"); ok = true; bad = true }
+                ok = ok && Chapter.findText(false) === "" && !Chapter.busy && Chapter.phraseCount === total   // новых страниц нет
+                if (!ok) { App.devLog("find-check: шаг 6 не прошёл"); ok = true; bad = true }
+                Chapter.undo(); Chapter.undo(); ok = ok && Chapter.phraseCount === 0   // поиск — один шаг: глава как до него
+                if (!ok) { App.devLog("find-check: шаг 7 не прошёл"); ok = true; bad = true }
+                Chapter.redo(); Chapter.redo(); ok = ok && Chapter.phraseCount === total
+                if (!ok) { App.devLog("find-check: шаг 8 не прошёл"); ok = true; bad = true }
+                ok = ok && Chapter.save()
+                if (!ok) { App.devLog("find-check: шаг 9 не прошёл"); ok = true; bad = true }
+                App.devLog("Проверка шага «Найти текст»: фраз " + total + (ok && !bad ? " [find-ok]" : " [find-bad]"))
+            }
+            ++n
+        }
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
-        if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); return }
+        if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
         if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()

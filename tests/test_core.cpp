@@ -6,6 +6,8 @@
 #include "core/Fingerprint.h"
 #include "core/Paths.h"
 #include "core/Project.h"
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include "core/ViewMath.h"
 #include "core/RecentStore.h"
 #include "core/Settings.h"
@@ -252,6 +254,58 @@ private slots:
         QString err;
         QVERIFY(!newer.open(pdir, &err));
         QVERIFY(err.contains("более новой"));
+    }
+
+    // Фразы главы: запись и чтение без потерь; проект прошлой версии (схема 3) дополняется таблицами фраз
+    void projectPhrases() {
+        QTemporaryDir dir;
+        const QString pdir = dir.filePath("Проекты/ph");
+        QList<Project::Phrase> list;
+        Project::Phrase a;
+        a.n = 1; a.pid = "p1"; a.ord = 0; a.x = 10; a.y = 20; a.w = 300; a.h = 80; a.cls = "text_bubble"; a.kind = "dialog";
+        a.en = "HEY! WHERE ARE YOU GOING?!"; a.orient = "h"; a.simple = true; a.score = 0.98; a.det = 0.91;
+        Project::Phrase b = a;
+        b.n = 7; b.ord = 1; b.kind = "sfx"; b.en = "BOOM!"; b.orient = "stack"; b.simple = false; b.manual = true; b.cls = "text_free";
+        list << a << b;
+        const QList<Project::Searched> seen{{"p1", 1234, 5678}, {"p2", 0, 0}};
+        {
+            Project p;
+            QVERIFY(p.open(pdir));
+            QVERIFY(p.phrases().isEmpty());
+            QVERIFY(p.setFound(list, seen));
+        }
+        {
+            Project p;
+            QVERIFY(p.open(pdir));
+            QCOMPARE(p.phrases(), list);
+            QCOMPARE(p.searched(), seen);
+            QVERIFY(p.setFound({b}, {}));   // заменяет всё
+            QCOMPARE(p.phrases().size(), 1);
+            QCOMPARE(p.phrases()[0].n, 7);
+            QVERIFY(p.searched().isEmpty());
+        }
+        // проект схемы 3 без таблиц фраз открывается и дополняется
+        const QString old = dir.filePath("Проекты/old");
+        {
+            Project p;
+            QVERIFY(p.open(old));
+            QVERIFY(p.setMeta("schema", 3));
+        }
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "drop");
+            db.setDatabaseName(old + "/project.sqlite");
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("DROP TABLE phrases"));
+            QVERIFY(q.exec("DROP TABLE searched"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("drop");
+        Project p;
+        QVERIFY(p.open(old));
+        QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
+        QVERIFY(p.setFound(list, seen));
+        QCOMPARE(p.phrases(), list);
     }
 
     void movedChapter() {

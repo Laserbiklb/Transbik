@@ -10,6 +10,10 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QtConcurrent>
+#include <QElapsedTimer>
+#include <QImageReader>
+#include "engine/TextFind.h"
+#include "engine/Ml.h"
 
 Chapter *Chapter::instance() {
     static Chapter *c = new Chapter;
@@ -64,10 +68,12 @@ QVariant Chapter::data(const QModelIndex &index, int role) const {
         return index.row() + 1;
     if (role == ThumbRole)
         return ThumbProvider::url(p, QFileInfo(p).lastModified().toMSecsSinceEpoch());
+    if (role == StateRole)
+        return m_pageState.value(index.row());
     return {};
 }
 
-QHash<int, QByteArray> Chapter::roleNames() const { return {{NumberRole, "number"}, {ThumbRole, "thumb"}}; }
+QHash<int, QByteArray> Chapter::roleNames() const { return {{NumberRole, "number"}, {ThumbRole, "thumb"}, {StateRole, "state"}}; }
 
 QString Chapter::open(const QString &id, const QString &folder) {
     if (isOpen() && id == m_id)
@@ -100,7 +106,24 @@ QString Chapter::open(const QString &id, const QString &folder) {
     m_page = qBound(0, m_project.meta(QStringLiteral("page"), 0).toInt(), int(pages.size()) - 1);
     m_step = qBound(1, m_project.meta(QStringLiteral("step"), 1).toInt(), 4);
     m_dirty = false;
+    m_pids.clear();
+    for (const Project::Page &pg : rec)
+        m_pids << pg.pid;
+    m_phrases = m_project.phrases();
+    m_searched = m_project.searched();
+    m_sfx = m_project.meta(QStringLiteral("sfx"), m_settings ? m_settings->value(QStringLiteral("find/sfx"), QStringLiteral("translate")) : QStringLiteral("translate")).toString();
+    m_selected = 0;
+    m_undo.clear();
+    m_redo.clear();
+    m_pageState.clear();
+    m_message.clear();
     endResetModel();
+    refreshPage();
+    emit phrasesChanged();
+    emit selectedChanged();
+    emit sfxChanged();
+    emit historyChanged();
+    emit messageChanged();
     emit openChanged();
     emit pageChanged();
     emit stepChanged();
@@ -128,6 +151,13 @@ void Chapter::startPrints(const QList<Project::Page> &pages) {
 void Chapter::close() {
     if (!isOpen())
         return;
+    if (m_busy) { // глава закрывается — работа останавливается, найденное до этого остаётся
+        if (m_cancel)
+            m_cancel->store(true);
+        ++m_job;
+        setBusy(false);
+        m_pageState.clear();
+    }
     if (m_place.isActive())
         savePlace();
     if (m_dirty)
@@ -135,6 +165,13 @@ void Chapter::close() {
     beginResetModel();
     m_project.close();
     m_pages.clear();
+    m_pids.clear();
+    m_phrases.clear();
+    m_searched.clear();
+    m_pagePhrases.set({});
+    m_selected = 0;
+    m_undo.clear();
+    m_redo.clear();
     m_id.clear();
     m_name.clear();
     endResetModel();
@@ -147,6 +184,7 @@ void Chapter::setPage(int p) {
         return;
     m_page = p;
     emit pageChanged();
+    refreshPage();
     m_place.start();
 }
 
@@ -184,8 +222,9 @@ bool Chapter::save() {
         return false;
     m_saving = true;
     emit saveStateChanged();
-    const bool ok = m_project.setMetaMany({{QStringLiteral("page"), m_page}, {QStringLiteral("step"), m_step},
-                                           {QStringLiteral("saved"), QDateTime::currentDateTime().toString(Qt::ISODate)}});
+    const bool ok = m_project.setFound(m_phrases, m_searched)
+                    && m_project.setMetaMany({{QStringLiteral("page"), m_page}, {QStringLiteral("step"), m_step}, {QStringLiteral("sfx"), m_sfx},
+                                              {QStringLiteral("saved"), QDateTime::currentDateTime().toString(Qt::ISODate)}});
     m_saving = false;
     if (ok)
         m_dirty = false;
@@ -193,4 +232,364 @@ bool Chapter::save() {
         qWarning().noquote() << "Проект главы не сохранился";
     emit saveStateChanged();
     return ok;
+}
+
+// ======================================================================== Шаг 1 «Найти текст»
+
+QList<Project::Phrase> Chapter::pagePhraseList(int page) const {
+    QList<Project::Phrase> out;
+    const QString pid = m_pids.value(page);
+    for (const Project::Phrase &p : m_phrases)
+        if (p.pid == pid)
+            out << p;
+    std::stable_sort(out.begin(), out.end(), [](const Project::Phrase &a, const Project::Phrase &b) { return a.ord < b.ord; });
+    return out;
+}
+
+void Chapter::refreshPage() {
+    m_pagePhrases.set(pagePhraseList(m_page));
+    // выбранная фраза — только с открытой страницы
+    if (m_selected && m_pagePhrases.indexOf(m_selected) < 0) {
+        m_selected = 0;
+        emit selectedChanged();
+    }
+}
+
+void Chapter::phrasesEdited() {
+    refreshPage();
+    emit phrasesChanged();
+    touch();
+}
+
+int Chapter::searchedPages() const {
+    int n = 0;
+    for (const QString &pid : m_pids)
+        for (const Project::Searched &s : m_searched)
+            if (s.pid == pid) {
+                ++n;
+                break;
+            }
+    return n;
+}
+
+int Chapter::newPages() const {
+    int n = 0;
+    for (int i = 0; i < m_pids.size(); ++i) {
+        const QFileInfo fi(m_pages.value(i));
+        bool same = false;
+        for (const Project::Searched &s : m_searched)
+            if (s.pid == m_pids[i]) {
+                same = s.size == fi.size() && s.mtimeMs == fi.lastModified().toMSecsSinceEpoch();
+                break;
+            }
+        n += !same;
+    }
+    return n;
+}
+
+void Chapter::setSelected(int n) {
+    if (n && m_pagePhrases.indexOf(n) < 0) {
+        // фраза с другой страницы — перейти на её страницу
+        for (const Project::Phrase &p : std::as_const(m_phrases))
+            if (p.n == n) {
+                const int page = int(m_pids.indexOf(p.pid));
+                if (page >= 0) {
+                    m_selected = n; // до смены страницы, чтобы refreshPage её не сбросил
+                    setPage(page);
+                }
+                break;
+            }
+    }
+    if (n == m_selected && (n == 0 || m_pagePhrases.indexOf(n) >= 0)) {
+        emit selectedChanged();
+        return;
+    }
+    m_selected = m_pagePhrases.indexOf(n) >= 0 ? n : 0;
+    emit selectedChanged();
+}
+
+void Chapter::selectNext(int step) {
+    QList<int> nums;
+    for (const Project::Phrase &p : std::as_const(m_phrases))
+        nums << p.n;
+    std::sort(nums.begin(), nums.end());
+    if (nums.isEmpty())
+        return;
+    int at = int(nums.indexOf(m_selected));
+    at = at < 0 ? (step > 0 ? 0 : int(nums.size()) - 1) : qBound(0, at + step, int(nums.size()) - 1);
+    setSelected(nums[at]);
+}
+
+void Chapter::setSfx(const QString &v) {
+    if (v == m_sfx || (v != QLatin1String("translate") && v != QLatin1String("erase") && v != QLatin1String("skip")))
+        return;
+    m_sfx = v;
+    emit sfxChanged();
+    touch();
+}
+
+void Chapter::setMessage(const QString &text, bool ok) {
+    m_message = text;
+    m_messageOk = ok;
+    emit messageChanged();
+}
+
+void Chapter::setBusy(bool on, const QString &title) {
+    m_busy = on;
+    m_busyTitle = title;
+    if (!on) {
+        m_busyDone = m_busyTotal = 0;
+        m_busyEta.clear();
+    }
+    emit busyChanged();
+    emit historyChanged();
+}
+
+void Chapter::pageStateChanged(int page) {
+    if (page >= 0 && page < m_pages.size())
+        emit dataChanged(index(page), index(page), {StateRole});
+}
+
+void Chapter::remember(const QString &label) {
+    m_undo << Snapshot{m_phrases, m_searched, label};
+    if (m_undo.size() > 100)
+        m_undo.removeFirst();
+    m_redo.clear();
+    emit historyChanged();
+}
+
+void Chapter::restore(const Snapshot &s) {
+    m_phrases = s.phrases;
+    m_searched = s.searched;
+    phrasesEdited();
+}
+
+void Chapter::undo() {
+    if (!canUndo())
+        return;
+    const Snapshot back = m_undo.takeLast();
+    m_redo << Snapshot{m_phrases, m_searched, back.label};
+    restore(back);
+    setMessage(QStringLiteral("Отменено: %1").arg(back.label));
+    emit historyChanged();
+}
+
+void Chapter::redo() {
+    if (!canRedo())
+        return;
+    const Snapshot fwd = m_redo.takeLast();
+    m_undo << Snapshot{m_phrases, m_searched, fwd.label};
+    restore(fwd);
+    setMessage(QStringLiteral("Повторено: %1").arg(fwd.label));
+    emit historyChanged();
+}
+
+void Chapter::setPhraseText(int n, const QString &text) {
+    if (m_busy) // пока идёт поиск, фразы не правятся
+        return;
+    // Сначала снимок для отмены, потом правка по индексу: ссылка, взятая до снимка, писала бы и в снимок (общие данные QList)
+    const int i = phraseIndex(n);
+    if (i < 0 || m_phrases[i].en == text)
+        return;
+    remember(QStringLiteral("Текст фразы %1").arg(n));
+    m_phrases[i].en = text;
+    phrasesEdited();
+}
+
+void Chapter::setPhraseKind(int n, const QString &kind) {
+    if (m_busy) // пока идёт поиск, фразы не правятся
+        return;
+    if (kind != QLatin1String("dialog") && kind != QLatin1String("sfx") && kind != QLatin1String("skip"))
+        return;
+    const int i = phraseIndex(n);
+    if (i < 0 || m_phrases[i].kind == kind)
+        return;
+    remember(QStringLiteral("Тип фразы %1").arg(n));
+    m_phrases[i].kind = kind;
+    phrasesEdited();
+}
+
+int Chapter::phraseIndex(int n) const {
+    for (int i = 0; i < m_phrases.size(); ++i)
+        if (m_phrases[i].n == n)
+            return i;
+    return -1;
+}
+
+namespace {
+QString etaText(double seconds) {
+    if (seconds < 60)
+        return QStringLiteral("осталось ≈ %1 с").arg(qMax(1, int(std::ceil(seconds / 5.0) * 5)));
+    return QStringLiteral("осталось ≈ %1 мин").arg(int(std::ceil(seconds / 60.0)));
+}
+QString deviceText(const QString &d) { return d; }
+}
+
+QString Chapter::findText(bool everything) {
+    if (!isOpen())
+        return QStringLiteral("Глава не открыта");
+    if (m_busy)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    const QString models = Paths::modelsDir();
+    for (const QString &f : {QStringLiteral("detector.onnx"), QStringLiteral("ppocrv6/inference.onnx"), QStringLiteral("ppocrv6/inference.yml")})
+        if (!QFile::exists(QDir(models).filePath(f)))
+            return QStringLiteral("models");
+    struct Job { int page; QString pid, path; qint64 size, mtime; };
+    QList<Job> jobs;
+    for (int i = 0; i < m_pages.size(); ++i) {
+        const QFileInfo fi(m_pages[i]);
+        const qint64 mt = fi.lastModified().toMSecsSinceEpoch();
+        bool same = false;
+        for (const Project::Searched &s : std::as_const(m_searched))
+            if (s.pid == m_pids.value(i)) {
+                same = s.size == fi.size() && s.mtimeMs == mt;
+                break;
+            }
+        if (everything || !same)
+            jobs << Job{i, m_pids.value(i), m_pages[i], fi.size(), mt};
+    }
+    if (jobs.isEmpty()) {
+        setMessage(QStringLiteral("Новых страниц нет: текст на всех %1 уже найден").arg(m_pages.size()), true);
+        return {};
+    }
+    // Поиск — один шаг истории: Ctrl+Z вернёт главу как до него, со старыми номерами
+    remember(everything ? QStringLiteral("Искать заново") : searchedPages() ? QStringLiteral("Найти на новых") : QStringLiteral("Найти текст"));
+    QSet<QString> redoPids;
+    for (const Job &j : jobs)
+        redoPids << j.pid;
+    // фразы страниц, где ищем, убираются сразу; номера новых — после самого большого из оставшихся (как в старом Transbik)
+    QList<Project::Phrase> kept;
+    int next = 1;
+    for (const Project::Phrase &p : std::as_const(m_phrases))
+        if (!redoPids.contains(p.pid)) {
+            kept << p;
+            next = qMax(next, p.n + 1);
+        }
+    m_phrases = kept;
+    QList<Project::Searched> seen;
+    for (const Project::Searched &s : std::as_const(m_searched))
+        if (!redoPids.contains(s.pid))
+            seen << s;
+    m_searched = seen;
+    m_selected = 0;
+    emit selectedChanged();
+    phrasesEdited();
+
+    for (const Job &j : jobs)
+        m_pageState[j.page] = QStringLiteral("waiting");
+    emit dataChanged(index(0), index(int(m_pages.size()) - 1), {StateRole});
+    m_cancel = std::make_shared<std::atomic_bool>(false);
+    const quint64 job = ++m_job;
+    m_busyDone = 0;
+    m_busyTotal = int(jobs.size());
+    m_device.clear();
+    setBusy(true, QStringLiteral("Загружаю модели поиска текста…"));
+    setMessage({});
+    const bool noSfx = m_sfx == QLatin1String("skip");
+    const int pageCount = int(m_pages.size());
+    auto cancel = m_cancel;
+    auto nextN = std::make_shared<int>(next);
+    auto found = std::make_shared<int>(0);
+    QElapsedTimer timer;
+    timer.start();
+    // Результат страницы — в главное окно (по одной странице: найденное появляется сразу)
+    auto post = [this, job](auto fn) { QMetaObject::invokeMethod(this, [this, job, fn] { if (job == m_job) fn(); }, Qt::QueuedConnection); };
+    QtConcurrent::run([=] {
+        TextFind::Finder finder(models);
+        if (!finder.ok()) {
+            const QString err = finder.error();
+            post([=] {
+                qWarning().noquote() << "Поиск текста не начался:" << err;
+                for (const Job &j : jobs)
+                    m_pageState.remove(j.page);
+                emit dataChanged(index(0), index(int(m_pages.size()) - 1), {StateRole});
+                setBusy(false);
+                setMessage(QStringLiteral("Поиск текста не начался: ") + err);
+            });
+            return;
+        }
+        int done = 0;
+        for (const Job &j : jobs) {
+            if (cancel->load())
+                break;
+            post([=] {
+                m_pageState[j.page] = QStringLiteral("working");
+                pageStateChanged(j.page);
+                m_busyTitle = QStringLiteral("Поиск текста · стр. %1 из %2").arg(j.page + 1).arg(pageCount);
+                emit busyChanged();
+            });
+            QImageReader reader(j.path);
+            reader.setAutoTransform(false);
+            const QImage img = reader.read();
+            QString err;
+            std::vector<TextFind::Phrase> res;
+            if (img.isNull())
+                err = QStringLiteral("не читается картинка «%1»").arg(QFileInfo(j.path).fileName());
+            else
+                res = finder.findPage(img, noSfx);
+            if (cancel->load())
+                break;
+            ++done;
+            const QString dev = finder.detector() ? finder.detector()->deviceName() : QString();
+            const double secs = timer.elapsed() / 1000.0;
+            const int left = int(jobs.size()) - done;
+            post([=] {
+                m_pageState.remove(j.page);
+                pageStateChanged(j.page);
+                if (!err.isEmpty()) {
+                    qWarning().noquote() << "Поиск текста, стр." << j.page + 1 << ":" << err;
+                } else {
+                    int ord = 0;
+                    for (const TextFind::Phrase &f : res) {
+                        Project::Phrase p;
+                        p.n = (*nextN)++;
+                        p.pid = j.pid;
+                        p.ord = ord++;
+                        p.x = f.x;
+                        p.y = f.y;
+                        p.w = f.w;
+                        p.h = f.h;
+                        p.cls = f.cls;
+                        p.kind = f.sfx ? QStringLiteral("sfx") : QStringLiteral("dialog");
+                        p.en = f.read.text;
+                        p.orient = f.read.orient;
+                        p.simple = f.simple;
+                        p.score = f.read.score;
+                        p.det = f.score;
+                        m_phrases << p;
+                        ++*found;
+                    }
+                    m_searched << Project::Searched{j.pid, j.size, j.mtime};
+                }
+                m_busyDone = done;
+                m_busyEta = left > 0 ? etaText(secs / done * left) : QString();
+                m_device = deviceText(dev);
+                emit busyChanged();
+                phrasesEdited();
+            });
+        }
+        const bool stopped = cancel->load();
+        post([=] {
+            for (const Job &j : jobs)
+                m_pageState.remove(j.page);
+            emit dataChanged(index(0), index(int(m_pages.size()) - 1), {StateRole});
+            setBusy(false);
+            // главу не держим открытой в памяти моделей: Finder удалится вместе с потоком
+            if (stopped)
+                setMessage(QStringLiteral("Поиск остановлен: найдено %1 фраз на %2 из %3 стр. Остальное найдёт «Найти на новых», Ctrl+Z вернёт как было")
+                               .arg(*found).arg(done).arg(jobs.size()));
+            else if (newPages() > 0)
+                setMessage(QStringLiteral("Готово: %1 фраз на %2 стр. · %3 стр. новые — нажми «Найти на новых»").arg(m_phrases.size()).arg(m_pages.size()).arg(newPages()), true);
+            else
+                setMessage(QStringLiteral("Готово: %1 фраз на %2 стр.").arg(m_phrases.size()).arg(m_pages.size()), true);
+            qInfo().noquote() << QStringLiteral("Поиск текста: %1 стр. за %2 с, %3, найдено фраз %4").arg(done).arg(timer.elapsed() / 1000.0, 0, 'f', 1)
+                                     .arg(m_device.isEmpty() ? QStringLiteral("—") : m_device).arg(*found);
+        });
+    });
+    return {};
+}
+
+void Chapter::stop() {
+    if (m_busy && m_cancel)
+        m_cancel->store(true);
 }

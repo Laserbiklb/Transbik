@@ -21,6 +21,11 @@ class PageView : public QQuickRhiItem {
     Q_PROPERTY(bool fitMode READ fitMode NOTIFY viewChanged)
     Q_PROPERTY(QSize pageSize READ pageSize NOTIFY pageLoaded)
     Q_PROPERTY(bool panning READ panning NOTIFY panningChanged)
+    // Где страница внутри элемента (в его точках, то есть в точках экрана): точка страницы (x, y) лежит в
+    // (originX + x·scale, originY + y·scale) — для рамок фраз поверх страницы
+    Q_PROPERTY(double originX READ originX NOTIFY viewChanged)
+    Q_PROPERTY(double originY READ originY NOTIFY viewChanged)
+    Q_PROPERTY(double scale READ pageScale NOTIFY viewChanged)
 public:
     explicit PageView(QQuickItem *parent = nullptr);
     ~PageView() override;
@@ -31,6 +36,9 @@ public:
     bool fitMode() const { return m_fit; }
     QSize pageSize() const { return m_image.size(); }
     bool panning() const { return m_panning; }
+    double originX() const { return ViewMath::snapOffset(m_view.offset.x(), dpr()); }
+    double originY() const { return ViewMath::snapOffset(m_view.offset.y(), dpr()); }
+    double pageScale() const { return m_view.zoom; }
 
     Q_INVOKABLE void fit(bool animated = true);
     Q_INVOKABLE void actualSize();

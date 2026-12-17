@@ -16,6 +16,10 @@ Rectangle {
     signal homeClicked()
     signal folderClicked()
     signal stepPicked(int step)
+    property bool canUndo: false
+    property bool canRedo: false
+    signal undoClicked()
+    signal redoClicked()
     height: Theme.titleBar
     color: Theme.deep
 
@@ -65,9 +69,9 @@ Rectangle {
             TToolTip { visible: nameArea.containsMouse; text: "Открыть папку главы" }
         }
         Item { visible: bar.chapter; width: 5; height: 18; anchors.verticalCenter: parent.verticalCenter; Rectangle { x: 2; width: 1; height: 18; color: Theme.line } }
-        // Отменить / вернуть — оживут вместе с первыми действиями, которые можно отменить
-        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: 0.45; enabled: false; icon: "M9 14 L4 9 L9 4 M4 9 L14 9 A6 6 0 0 1 14 21 L11 21"; tip: "Отменить · Ctrl+Z" }
-        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: 0.45; enabled: false; icon: "M15 14 L20 9 L15 4 M20 9 L10 9 A6 6 0 0 0 10 21 L13 21"; tip: "Вернуть · Ctrl+Y" }
+        // Отменить / вернуть
+        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: bar.canUndo ? 1 : 0.45; enabled: bar.canUndo; icon: "M9 14 L4 9 L9 4 M4 9 L14 9 A6 6 0 0 1 14 21 L11 21"; tip: "Отменить · Ctrl+Z"; onClicked: bar.undoClicked() }
+        IconButton { visible: bar.chapter; anchors.verticalCenter: parent.verticalCenter; opacity: bar.canRedo ? 1 : 0.45; enabled: bar.canRedo; icon: "M15 14 L20 9 L15 4 M20 9 L10 9 A6 6 0 0 0 10 21 L13 21"; tip: "Вернуть · Ctrl+Y"; onClicked: bar.redoClicked() }
     }
 
     // Шаги — посередине свободного места между левой и правой частью

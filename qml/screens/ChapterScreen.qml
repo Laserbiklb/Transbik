@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import Transbik
 
 // Экран главы: страницы слева, страница посередине, справа — фразы страницы.
@@ -31,6 +32,7 @@ Item {
                 required property int index
                 required property int number
                 required property string thumb
+                required property string state   // "" | waiting | working — пока идёт поиск
                 readonly property bool cur: index === Chapter.page
                 width: thumbs.width; height: 108 + 6 + 13
                 Rectangle {
@@ -44,6 +46,9 @@ Item {
                     color: Theme.paper
                     clip: true
                     Image { anchors.fill: parent; source: th.thumb; sourceSize: Qt.size(216, 216); asynchronous: true; fillMode: Image.PreserveAspectCrop; verticalAlignment: Image.AlignTop }
+                    // ещё не искали (ждёт очереди) — притушена; ищем сейчас — притушена и крутится кружок
+                    Rectangle { anchors.fill: parent; visible: th.state.length > 0; color: "#66151515" }
+                    Spinner { anchors.centerIn: parent; visible: th.state === "working"; size: 26; thickness: 2; ring: "#59ececec"; arc: "#ececec" }
                 }
                 TText { y: 114; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: th.number; size: 11; w: th.cur ? 700 : 500; color: th.cur ? Theme.text : Theme.faint }
                 MouseArea { anchors.fill: frame; onClicked: Chapter.page = th.index }
@@ -72,23 +77,75 @@ Item {
                 // Новая страница мягко проявляется
                 onPageLoaded: appear.restart()
                 NumberAnimation { id: appear; target: page; property: "opacity"; from: 0.4; to: 1; duration: Theme.motion; easing.type: Easing.OutCubic }
+                // рамки найденных фраз (на шаге «Найти текст»)
+                PhraseFrames { page: page; k: 1 / snap.xScale; visible: Chapter.step === 1 && page.pageSize.width > 0 }
             }
         }
 
-        // Кнопки шага «Найти текст» (сам поиск — на этапе «Основной путь»)
+        // Кнопки шага «Найти текст»
         Row {
             visible: !root.panelsHidden
             x: 16; y: 14
             spacing: 8
-            TButton { kind: "primary"; icon: Icons.play; text: "Найти текст"; on: false }
+            TButton {
+                visible: !Chapter.busy
+                kind: "primary"; icon: Icons.play
+                readonly property bool first: Chapter.searchedPages === 0
+                text: first ? "Найти текст" : "Найти на новых"
+                on: first || Chapter.newPages > 0
+                onClicked: root.find(false)
+            }
+            // идёт поиск: на месте кнопки — «Ищу текст…»
+            Rectangle {
+                visible: Chapter.busy
+                height: 34; width: busyRow.implicitWidth + 28; radius: 8
+                color: Theme.raised
+                Row {
+                    id: busyRow
+                    x: 12; anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
+                    Spinner { anchors.verticalCenter: parent.verticalCenter; size: 13 }
+                    TText { anchors.verticalCenter: parent.verticalCenter; text: "Ищу текст…"; w: 700; color: Theme.dim }
+                }
+            }
             Pill {
-                PillButton { icon: Icons.redo; text: "Искать заново"; on: false }
+                PillButton { icon: Icons.redo; text: "Искать заново"; on: !Chapter.busy && Chapter.searchedPages > 0; onClicked: redoDialog.open() }
                 PillButton { icon: Icons.plus; text: "Добавить фразу"; on: false }
-                PillButton { icon: Icons.down; iconSize: 12; text: "Звуки: переводить"; on: false }
+                PillButton {
+                    id: sfxBtn
+                    icon: Icons.down; iconSize: 12
+                    text: "Звуки: " + ({ translate: "переводить", erase: "только стирать", skip: "не трогать" })[Chapter.sfx]
+                    on: !Chapter.busy
+                    onClicked: sfxMenu.open()
+                }
                 Item {
                     width: lang.implicitWidth + 25; height: 28
                     Rectangle { width: 1; height: 28; color: Theme.line }
-                    TText { id: lang; x: 13; height: 28; verticalAlignment: Text.AlignVCenter; text: "Язык определится при поиске"; size: 12; color: Theme.faint }
+                    TText { id: lang; x: 13; height: 28; verticalAlignment: Text.AlignVCenter; size: 12; color: Theme.faint
+                        text: Chapter.searchedPages > 0 ? "Английский" : "Язык определится при поиске" }
+                }
+            }
+        }
+        // Звуки: переводить / только стирать / не трогать (для этой главы)
+        Popup {
+            id: sfxMenu
+            x: 16 + sfxBtn.x + 200; y: 14 + 34 + 6
+            padding: 4
+            background: Rectangle { radius: 10; color: Theme.raised; border.width: 1; border.color: Theme.line }
+            contentItem: Column {
+                Repeater {
+                    model: [{ v: "translate", t: "Переводить" }, { v: "erase", t: "Только стирать" }, { v: "skip", t: "Не трогать" }]
+                    Rectangle {
+                        required property var modelData
+                        width: 180; height: 28; radius: 6
+                        color: ma.containsMouse ? "#294d94ff" : "transparent"
+                        Row {
+                            leftPadding: 8; spacing: 8; height: 28
+                            Item { width: 14; height: 28; Icon { anchors.centerIn: parent; visible: Chapter.sfx === modelData.v; path: Icons.check; size: 12; stroke: 2.2; color: Theme.acc } }
+                            TText { height: 28; verticalAlignment: Text.AlignVCenter; text: modelData.t }
+                        }
+                        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; onClicked: { Chapter.sfx = modelData.v; sfxMenu.close() } }
+                    }
                 }
             }
         }
@@ -128,16 +185,32 @@ Item {
         }
     }
 
-    // ---- Справа: фразы страницы ----
+    // ---- Справа: фразы страницы и выбранная фраза ----
     Rectangle {
         id: side
         visible: !root.panelsHidden
         anchors.right: parent.right
-        width: Math.min(380, Math.max(340, parent.width - 108 - 960))
+        // как в макете: середина flex 999 1 480px, панель flex 1 1 340px (не шире 380) — панель почти всегда 340
+        readonly property real avail: parent.width - 108 - 2
+        width: avail >= 820 ? Math.min(380, 340 + (avail - 820) / 1000) : 340 * avail / 820
         height: parent.height
         color: Theme.panel
-        TText { x: 14; height: 40; verticalAlignment: Text.AlignVCenter; text: "Фразы страницы"; w: 600 }
+        readonly property bool searched: Chapter.searchedPages > 0 || Chapter.busy
+        readonly property var cur: { Chapter.selected; Chapter.phraseCount; return Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(Chapter.selected)) }
+
+        Item {
+            width: parent.width; height: 40
+            TText { x: 14; height: 40; verticalAlignment: Text.AlignVCenter; w: 600
+                text: "Фразы страницы" + (side.searched ? " <font color='" + Theme.faint + "'>" + Chapter.pagePhrases.count + "</font>" : "")
+                textFormat: Text.StyledText }
+            TText { anchors.right: parent.right; anchors.rightMargin: 14; height: 40; verticalAlignment: Text.AlignVCenter; size: 12; color: Theme.faint
+                visible: side.searched
+                text: Chapter.busy ? "пока найдено " + Chapter.phraseCount : "на главе " + Chapter.phraseCount }
+        }
+
+        // Ещё не искали
         Column {
+            visible: !side.searched
             anchors.centerIn: parent
             anchors.verticalCenterOffset: 20
             width: parent.width - 56
@@ -159,10 +232,137 @@ Item {
                 text: "Язык оригинала программа узнаёт сама и покажет над страницей. Поменять его, если ошиблась, — в настройках главы."
             }
         }
+
+        Column {
+            visible: side.searched
+            y: 40; width: parent.width
+            // список фраз страницы
+            ListView {
+                id: plist
+                width: parent.width
+                height: Math.min(contentHeight, side.height - 40 - (card.visible ? card.height + 13 : 0) - (busyNote.visible ? busyNote.height + 24 : 0))
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: Chapter.pagePhrases
+                currentIndex: Chapter.pagePhrases.indexOf(Chapter.selected)
+                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                delegate: Item {
+                    id: row
+                    required property int n
+                    required property string kind
+                    required property string text
+                    required property double score
+                    readonly property bool sel: Chapter.selected === n
+                    width: plist.width
+                    height: 8 + 18 + 16 + 8
+                    opacity: kind === "skip" ? 0.5 : 1
+                    Rectangle { anchors.fill: parent; color: ra.containsMouse && !row.sel ? "#2a2a2a" : "transparent" }
+                    Rectangle { width: 3; height: parent.height; color: row.sel ? Theme.acc : "transparent" }
+                    TText { x: 11; y: 8; width: 20; text: row.n; size: 12; w: 600; color: row.sel ? Theme.text : Theme.faint }
+                    Icon { x: 41; y: 9; path: row.kind === "sfx" ? Icons.boom : Icons.bubble; size: 14; color: Theme.faint }
+                    Column {
+                        x: 65; y: 8; width: parent.width - 65 - 14
+                        TText { width: parent.width; text: row.text; w: row.sel ? 700 : 500; elide: Text.ElideRight; lineHeight: 18; lineHeightMode: Text.FixedHeight }
+                        TText { width: parent.width; size: 12; color: Theme.faint; lineHeight: 16; lineHeightMode: Text.FixedHeight
+                            text: ({ dialog: "реплика", sfx: "звук", skip: "не трогать" })[row.kind] + " · " + Math.round(row.score * 100) + "%" }
+                    }
+                    MouseArea { id: ra; anchors.fill: parent; hoverEnabled: true; onClicked: Chapter.selected = row.n }
+                }
+            }
+            // на странице ничего не нашлось
+            TText {
+                visible: !Chapter.busy && Chapter.pagePhrases.count === 0
+                x: 14; width: parent.width - 28; topPadding: 4
+                wrapMode: Text.WordWrap; color: Theme.dim; lineHeight: 1.5 * 13; lineHeightMode: Text.FixedHeight
+                text: "На этой странице текст не найден."
+            }
+            // пока идёт поиск — правка недоступна
+            Item {
+                width: parent.width; height: busyNote.visible ? busyNote.height + 24 : 0
+                Rectangle {
+                    id: busyNote
+                    visible: Chapter.busy
+                    x: 14; y: 12; width: parent.width - 28; height: noteText.height + 24
+                    radius: 8; color: Theme.raised
+                    Icon { x: 12; y: 13; path: Icons.warn; size: 14; color: Theme.dim }
+                    TText { id: noteText; x: 36; y: 12; width: parent.width - 48; size: 12; color: Theme.dim; wrapMode: Text.WordWrap
+                        lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
+                        text: "Пока идёт поиск, рамки и страницы не правятся — «Подожди, пока закончится текущая работа». Листать и смотреть можно, найденное появляется сразу." }
+                }
+            }
+            // выбранная фраза
+            Item {
+                width: parent.width; height: card.visible ? card.height + 13 : 0
+                Rectangle { y: 6; width: parent.width; height: 1; color: Theme.line; visible: card.visible }
+                Column {
+                    id: card
+                    visible: !Chapter.busy && side.cur.n !== undefined
+                    x: 14; y: 13 + 8; width: parent.width - 28
+                    spacing: 12
+                    bottomPadding: 16
+                    Item {
+                        width: parent.width; height: 30
+                        TText { anchors.verticalCenter: parent.verticalCenter; text: "Фраза " + side.cur.n; size: 14; w: 700 }
+                        IconButton { anchors.right: parent.right; icon: Icons.dots; tip: "Ещё: удалить фразу"; opacity: 0.45; enabled: false }
+                    }
+                    TText { topPadding: 4; text: "РАСПОЗНАННЫЙ ТЕКСТ"; size: 11; w: 600; color: Theme.faint; font.letterSpacing: 0.66 }
+                    Rectangle {
+                        width: parent.width; height: 58; radius: 8
+                        color: Theme.raised
+                        border.width: textEdit.activeFocus ? 1.5 : 0; border.color: Theme.acc
+                        TextEdit {
+                            id: textEdit
+                            x: 11; y: 9; width: parent.width - 22; height: parent.height - 18
+                            text: side.cur.text !== undefined ? side.cur.text : ""
+                            font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold
+                            color: Theme.text; selectionColor: "#664d94ff"; selectedTextColor: Theme.text
+                            wrapMode: TextEdit.Wrap; clip: true
+                            // правка сохраняется, когда уходишь из поля (или Ctrl+Enter)
+                            onActiveFocusChanged: if (!activeFocus && side.cur.n !== undefined) Chapter.setPhraseText(side.cur.n, text.replace(/\s+/g, " ").trim())
+                            Keys.onPressed: (e) => { if ((e.key === Qt.Key_Return || e.key === Qt.Key_Enter) && (e.modifiers & Qt.ControlModifier)) { focus = false; e.accepted = true } }
+                            Keys.onEscapePressed: { text = side.cur.text; focus = false }
+                        }
+                    }
+                    Row {
+                        spacing: 8
+                        readonly property real sc: side.cur.score !== undefined ? side.cur.score : 0
+                        Rectangle { anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
+                            color: parent.sc >= 0.8 ? Theme.ok : parent.sc >= 0.5 ? Theme.warn : Theme.err }
+                        TText { text: "Уверенность распознавания " + Math.round(parent.sc * 100) + "%"; size: 12; color: Theme.faint }
+                    }
+                    TText { topPadding: 4; text: "ТИП"; size: 11; w: 600; color: Theme.faint; font.letterSpacing: 0.66 }
+                    Segmented {
+                        width: parent.width   // плашка во всю ширину, кнопки слева — как в макете
+                        items: [{ text: "Реплика", value: "dialog" }, { text: "Звук", value: "sfx" }, { text: "Не трогать", value: "skip" }]
+                        value: side.cur.kind
+                        onPicked: (v) => Chapter.setPhraseKind(side.cur.n, v)
+                    }
+                    TText {
+                        width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap
+                        lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
+                        text: "«Не трогать» — не переводится и не стирается. Рамку двигай и тяни за углы на странице — текст в ней прочитается заново. Удалить фразу — правой кнопкой или «⋯»."
+                    }
+                }
+            }
+        }
+    }
+
+    FindRedoDialog { id: redoDialog; onRedoAll: root.find(true); onFindNew: root.find(false) }
+
+    // Найти текст; нет моделей — сказать, где их взять (окно скачивания появится следующим шагом)
+    signal findMessage(string text)
+    function find(everything) {
+        const err = Chapter.findText(everything)
+        if (err === "models") root.findMessage("Нет моделей поиска текста в папке программы (models). Окно скачивания — следующим шагом.")
+        else if (err.length > 0) root.findMessage(err)
     }
 
     // ↑ ↓ и Page Up / Page Down — предыдущая и следующая страница; Ctrl+S — сохранить сейчас
     Shortcut { sequences: ["Up", "PgUp"]; enabled: root.visible; onActivated: Chapter.page = Chapter.page - 1 }
     Shortcut { sequences: ["Down", "PgDown"]; enabled: root.visible; onActivated: Chapter.page = Chapter.page + 1 }
     Shortcut { sequences: [StandardKey.Save]; enabled: root.visible; onActivated: Chapter.save() }
+    // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) — отменить и вернуть; Esc — снять выбор фразы
+    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.undo() }
+    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.redo() }
+    Shortcut { sequences: ["Esc"]; enabled: root.visible && Chapter.selected > 0 && !textEdit.activeFocus; onActivated: Chapter.selected = 0 }
 }

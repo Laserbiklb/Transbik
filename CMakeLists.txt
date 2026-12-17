@@ -105,7 +105,7 @@ if(WIN32)
     target_compile_definitions(Transbik2 PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
     target_compile_definitions(tbcore PRIVATE _WIN32_WINNT=0x0A00 NOMINMAX)
     target_link_libraries(tbcore PUBLIC dbghelp)
-    target_link_libraries(Transbik2 PRIVATE dwmapi user32 shell32)
+    target_link_libraries(Transbik2 PRIVATE dwmapi user32)
 endif()
 
 # ---- Автотесты ----

@@ -292,6 +292,17 @@ bool App::devCheckClient(QQuickWindow *window, const QString &what) {
     const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
     bool ok = qAbs(qw - cw) <= 1 && qAbs(qh - ch) <= 1;
     QString line = QStringLiteral("Окно %1: рисую %2 × %3, окно Windows %4 × %5").arg(what).arg(qw).arg(qh).arg(cw).arg(ch);
+    {   // как Qt видит окно: место и размер содержимого, поля рамки
+        const QMargins m = window->frameMargins();
+        RECT wr0;
+        GetWindowRect(hwnd, &wr0);
+        POINT c0{0, 0};
+        ClientToScreen(hwnd, &c0);
+        line += QStringLiteral(" [Qt: %1,%2 %3 × %4, поля %5,%6,%7,%8; Windows: окно %9,%10–%11,%12, содержимое с %13,%14]")
+                    .arg(window->x()).arg(window->y()).arg(window->width()).arg(window->height())
+                    .arg(m.left()).arg(m.top()).arg(m.right()).arg(m.bottom())
+                    .arg(wr0.left).arg(wr0.top).arg(wr0.right).arg(wr0.bottom).arg(c0.x).arg(c0.y);
+    }
     // развёрнутое окно должно стоять ровно в рабочей области экрана (не заходить за край)
     if (IsZoomed(hwnd)) {
         RECT wr;
@@ -302,9 +313,11 @@ bool App::devCheckClient(QQuickWindow *window, const QString &what) {
         const RECT &a = mi.rcWork;
         line += QStringLiteral(", окно на экране %1,%2–%3,%4, рабочая область %5,%6–%7,%8")
                     .arg(wr.left).arg(wr.top).arg(wr.right).arg(wr.bottom).arg(a.left).arg(a.top).arg(a.right).arg(a.bottom);
-        if (wr.left != a.left || wr.top != a.top || wr.right != a.right || wr.bottom != a.bottom) {
+        POINT c{0, 0};
+        ClientToScreen(hwnd, &c);
+        if (c.x != a.left || c.y != a.top || c.x + cw != a.right || c.y + ch != a.bottom) {
             ok = false;
-            line += QStringLiteral(" — развёрнутое окно не совпадает с рабочей областью");
+            line += QStringLiteral(" — содержимое развёрнутого окна не совпадает с рабочей областью");
         }
     }
     if (ok)

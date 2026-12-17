@@ -97,16 +97,19 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
     case WM_NCCALCSIZE: {
         if (msg->wParam != TRUE)
             return false;
-        *result = 0; // вся площадь окна — наша, системной рамки и заголовка нет (и в развёрнутом — см. WM_GETMINMAXINFO)
-        return true;
-    }
-    case WM_GETMINMAXINFO: {
-        // наименьший размер окна — как задан в QML (рамки нет, поэтому размер окна = размер содержимого)
-        auto *mmi = reinterpret_cast<MINMAXINFO *>(msg->lParam);
-        const qreal dpr = m_window->devicePixelRatio();
-        mmi->ptMinTrackSize.x = std::max<LONG>(mmi->ptMinTrackSize.x, LONG(std::ceil(m_window->minimumWidth() * dpr)));
-        mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, LONG(std::ceil(m_window->minimumHeight() * dpr)));
-        *result = 0;
+        if (IsZoomed(hwnd)) {
+            // Развёрнутое окно Windows выдвигает за край экрана на толщину рамки — возвращаем его в экран.
+            auto *p = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
+            const UINT dpi = GetDpiForWindow(hwnd);
+            const int pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + pad;
+            const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + pad;
+            p->rgrc[0].left += fx;
+            p->rgrc[0].right -= fx;
+            p->rgrc[0].top += fy;
+            p->rgrc[0].bottom -= fy;
+        }
+        *result = 0; // вся площадь окна — наша, системной рамки и заголовка нет
         return true;
     }
     case WM_WINDOWPOSCHANGED:
@@ -120,50 +123,6 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
                                      .arg(wr.left).arg(wr.top).arg(wr.right).arg(wr.bottom).arg(cr.right).arg(cr.bottom);
         }
         return false;
-    case WM_WINDOWPOSCHANGING: {
-        // Развёрнутое окно — ровно рабочая область своего экрана. Windows выдвигает развёрнутое окно со стилем
-        // заголовка за край на толщину рамки (размер из WM_GETMINMAXINFO она при этом увеличивает), а срезать запас
-        // в WM_NCCALCSIZE нельзя: Qt не узнаёт о срезанном и рисует меньше окна — справа и снизу чёрные полосы.
-        // Поэтому место и размер развёрнутого окна ставятся здесь, и оно устроено как обычное: окно = содержимое.
-        auto *wp = reinterpret_cast<WINDOWPOS *>(msg->lParam);
-        if (qEnvironmentVariableIsSet("TRANSBIK_DEV_WINPOS")) { // для проверки окна на Windows: что приходит
-            WINDOWPLACEMENT pl{};
-            pl.length = sizeof(pl);
-            GetWindowPlacement(hwnd, &pl);
-            qInfo().noquote() << QStringLiteral("WM_WINDOWPOSCHANGING: развёрнуто %1, showCmd %2, %3,%4 %5 × %6, флаги %7")
-                                     .arg(IsZoomed(hwnd)).arg(pl.showCmd).arg(wp->x).arg(wp->y).arg(wp->cx).arg(wp->cy).arg(wp->flags, 0, 16);
-        }
-        if (!IsZoomed(hwnd) || (wp->flags & SWP_NOSIZE && wp->flags & SWP_NOMOVE))
-            return false;
-        RECT target{wp->x, wp->y, wp->x + wp->cx, wp->y + wp->cy};
-        HMONITOR mon = (wp->flags & SWP_NOMOVE) ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
-                                                : MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (!GetMonitorInfoW(mon, &mi))
-            return false;
-        RECT work = mi.rcWork;
-        // панель задач, которая прячется сама: оставить у её края 1 точку, иначе её не вызвать мышью
-        APPBARDATA ab{};
-        ab.cbSize = sizeof(ab);
-        if (SHAppBarMessage(ABM_GETSTATE, &ab) & ABS_AUTOHIDE) {
-            ab.hWnd = FindWindowW(L"Shell_TrayWnd", nullptr);
-            if (ab.hWnd && SHAppBarMessage(ABM_GETTASKBARPOS, &ab) && MonitorFromWindow(ab.hWnd, MONITOR_DEFAULTTONEAREST) == mon) {
-                switch (ab.uEdge) {
-                case ABE_LEFT: work.left += 1; break;
-                case ABE_TOP: work.top += 1; break;
-                case ABE_RIGHT: work.right -= 1; break;
-                default: work.bottom -= 1; break;
-                }
-            }
-        }
-        wp->x = work.left;
-        wp->y = work.top;
-        wp->cx = work.right - work.left;
-        wp->cy = work.bottom - work.top;
-        wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
-        return false; // дальше — как обычно (Qt и Windows)
-    }
     case WM_NCHITTEST: {
         const POINT pt{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};
         RECT wr;

@@ -115,6 +115,13 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
         // в WM_NCCALCSIZE нельзя: Qt не узнаёт о срезанном и рисует меньше окна — справа и снизу чёрные полосы.
         // Поэтому место и размер развёрнутого окна ставятся здесь, и оно устроено как обычное: окно = содержимое.
         auto *wp = reinterpret_cast<WINDOWPOS *>(msg->lParam);
+        if (qEnvironmentVariableIsSet("TRANSBIK_DEV_WINPOS")) { // для проверки окна на Windows: что приходит
+            WINDOWPLACEMENT pl{};
+            pl.length = sizeof(pl);
+            GetWindowPlacement(hwnd, &pl);
+            qInfo().noquote() << QStringLiteral("WM_WINDOWPOSCHANGING: развёрнуто %1, showCmd %2, %3,%4 %5 × %6, флаги %7")
+                                     .arg(IsZoomed(hwnd)).arg(pl.showCmd).arg(wp->x).arg(wp->y).arg(wp->cx).arg(wp->cy).arg(wp->flags, 0, 16);
+        }
         if (!IsZoomed(hwnd) || (wp->flags & SWP_NOSIZE && wp->flags & SWP_NOMOVE))
             return false;
         RECT target{wp->x, wp->y, wp->x + wp->cx, wp->y + wp->cy};

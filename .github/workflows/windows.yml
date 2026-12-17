@@ -96,7 +96,9 @@ jobs:
           rem ---- Запуск сразу развёрнутым (как запомнилось с прошлого раза): рисует на всё окно, без чёрных полос ----
           mkdir "%RUNNER_TEMP%\tbmax\data"
           echo {"window/maximized": true, "window/rect": [80, 50, 1440, 900]} > "%RUNNER_TEMP%\tbmax\data\settings.json"
+          set TRANSBIK_DEV_WINPOS=1
           start "" /wait build\Transbik2.exe --dev-home "%RUNNER_TEMP%\tbmax" --dev-action maxstart
+          set TRANSBIK_DEV_WINPOS=
           type "%RUNNER_TEMP%\tbmax\data\logs\transbik.log"
           findstr /c:"maxstart-ok" "%RUNNER_TEMP%\tbmax\data\logs\transbik.log" >nul || (echo Запуск развёрнутым: программа рисует не на всё окно & exit /b 1)
           rem ---- Движок страницы на настоящей видеокарте Windows: показанное на экране сверяется с эталоном ----

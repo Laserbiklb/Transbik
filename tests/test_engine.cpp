@@ -23,6 +23,10 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include "core/Project.h"
+#include "engine/Numbered.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QtTest>
@@ -659,6 +663,54 @@ constexpr int kBlurMiddleTolerance = 11; // от 2,1 до 2,9 Photoshop счит
 class TestEngine : public QObject {
     Q_OBJECT
 private slots:
+    // Картинка «С номерами»: уменьшение до 1800 по длинной стороне, красные рамки, номера в плашках не за краем
+    void numberedImage() {
+        QFile ff(QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf"));
+        QVERIFY(ff.open(QIODevice::ReadOnly));
+        const QByteArray font = ff.readAll();
+        QImage page(3000, 2000, QImage::Format_RGB32);
+        page.fill(QColor(240, 240, 240));
+        const QList<Numbered::Item> items{{7, 600, 400, 900, 300}, {123, 0, 0, 300, 200}, {9, 2700, 1800, 300, 200}};
+        const QImage out = Numbered::render(page, items, font);
+        QCOMPARE(out.size(), QSize(1800, 1200));
+        const double s = 0.6;
+        const int fs = std::max(16, int(1200 * 0.022)); // 26
+        const int lw = std::max(2, fs / 9);             // 2
+        auto red = [](QRgb c) { return qRed(c) > 230 && qGreen(c) < 30 && qBlue(c) > 40 && qBlue(c) < 80; };
+        // рамка фразы 7: линия внутри рамки, на нижнем крае и правом крае
+        QVERIFY(red(out.pixel(int(600 * s + 300), int((400 + 300) * s) - lw / 2 - 1)));
+        QVERIFY(red(out.pixel(int((600 + 900) * s) - 1, int(400 * s + 100))));
+        QVERIFY(!red(out.pixel(int((600 + 900) * s) + 2, int(400 * s + 100)))); // снаружи рамки — фон
+        // плашки: белые цифры внутри красной плашки; у углов страницы плашка прижата и не обрезана
+        int white = 0, redBox = 0;
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 80; ++x) {
+                const QRgb c = out.pixel(x, y);
+                white += qRed(c) > 245 && qGreen(c) > 245 && qBlue(c) > 245;
+                redBox += red(c);
+            }
+        QVERIFY2(white > 60 && redBox > 300, qPrintable(QStringLiteral("белых %1, красных %2").arg(white).arg(redBox)));
+        // у правого нижнего угла плашка номера 9 не выходит за край — справа внизу есть красное у самой рамки
+        QVERIFY(red(out.pixel(1799 - lw / 2, 1199 - lw / 2)));
+        // страница меньше 1800 — не увеличивается
+        QCOMPARE(Numbered::render(QImage(1200, 1700, QImage::Format_RGB32), {}, font).size(), QSize(1200, 1700));
+        // для сравнения со старым Transbik (только у разработчика): TRANSBIK_NUMBERED_CASES — JSON [{page, out, items:[[n,x,y,w,h]]}]
+        const QString cases = qEnvironmentVariable("TRANSBIK_NUMBERED_CASES");
+        if (!cases.isEmpty()) {
+            QFile cf(cases);
+            QVERIFY(cf.open(QIODevice::ReadOnly));
+            for (const QJsonValue v : QJsonDocument::fromJson(cf.readAll()).array()) {
+                const QJsonObject o = v.toObject();
+                QList<Numbered::Item> its;
+                for (const QJsonValue iv : o.value("items").toArray()) {
+                    const QJsonArray a = iv.toArray();
+                    its << Numbered::Item{a[0].toInt(), a[1].toInt(), a[2].toInt(), a[3].toInt(), a[4].toInt()};
+                }
+                QVERIFY(Numbered::render(QImage(o.value("page").toString()), its, font).save(o.value("out").toString(), "JPG", Numbered::kJpegQuality));
+            }
+        }
+    }
+
     // ---- Режимы наложения: числа, которые даёт Photoshop ----
     void blendChannels() {
         using Blend::channel;

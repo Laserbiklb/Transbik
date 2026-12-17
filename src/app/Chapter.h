@@ -190,6 +190,17 @@ private:
     void readDone(const ReadJob &job, const QString &text, const QString &orient, double score, bool simple, bool ok);
     QRect clampBox(int x, int y, int w, int h) const;
     QSet<int> readingSet() const;
+    // ---- Картинки «С номерами» (папка комикса\Transbik\С номерами) ----
+    // После поиска и каждой правки (через секунду тишины) в фоне перерисовываются страницы, у которых поменялись
+    // рамки, номера или сам файл; картинки страниц, которых нет в главе (или где не искали), удаляются.
+    QTimer m_numTimer;
+    QHash<QString, QString> m_numSig;           // pid → отпечаток нарисованного (хранится в проекте)
+    bool m_numBusy = false, m_numAgain = false, m_numFailShown = false;
+    QByteArray m_numFont;
+    void writeNumbered();
+public:
+    Q_INVOKABLE QString numberedDir() const;    // где лежат картинки «С номерами»
+private:
     void setMessage(const QString &text, bool ok = false);
     void setBusy(bool on, const QString &title = {});
     void pageStateChanged(int page);

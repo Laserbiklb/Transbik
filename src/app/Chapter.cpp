@@ -15,6 +15,12 @@
 #include "engine/TextFind.h"
 #include "engine/Ml.h"
 #include "core/Download.h"
+#include "engine/Numbered.h"
+#include <QImageWriter>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QSaveFile>
 #include <QMutex>
 #include <QThreadPool>
 
@@ -35,6 +41,9 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
     m_place.setSingleShot(true);
     m_place.setInterval(400);
     connect(&m_place, &QTimer::timeout, this, &Chapter::savePlace);
+    m_numTimer.setSingleShot(true);
+    m_numTimer.setInterval(1000);
+    connect(&m_numTimer, &QTimer::timeout, this, &Chapter::writeNumbered);
     m_readerIdle.setSingleShot(true);
     m_readerIdle.setInterval(120000);
     connect(&m_readerIdle, &QTimer::timeout, this, [this] {
@@ -123,6 +132,13 @@ QString Chapter::open(const QString &id, const QString &folder) {
         m_pids << pg.pid;
     m_phrases = m_project.phrases();
     m_searched = m_project.searched();
+    m_numSig.clear();
+    {
+        const QJsonObject o = QJsonDocument::fromJson(m_project.meta(QStringLiteral("numbered")).toString().toUtf8()).object();
+        for (auto it = o.begin(); it != o.end(); ++it)
+            m_numSig.insert(it.key(), it.value().toString());
+    }
+    m_numFailShown = false;
     m_sfx = m_project.meta(QStringLiteral("sfx"), m_settings ? m_settings->value(QStringLiteral("find/sfx"), QStringLiteral("translate")) : QStringLiteral("translate")).toString();
     m_selected = 0;
     m_undo.clear();
@@ -141,6 +157,7 @@ QString Chapter::open(const QString &id, const QString &folder) {
     emit stepChanged();
     emit saveStateChanged();
     startPrints(rec);
+    m_numTimer.start(); // проверить картинки «С номерами» (папку могли почистить, страницы — поменять)
     return {};
 }
 
@@ -180,6 +197,7 @@ void Chapter::close() {
     m_pids.clear();
     m_phrases.clear();
     m_searched.clear();
+    m_numTimer.stop();
     ++m_readEpoch;
     m_readingCount.clear();
     m_fresh.clear();
@@ -276,6 +294,7 @@ void Chapter::phrasesEdited() {
     refreshPage();
     emit phrasesChanged();
     touch();
+    m_numTimer.start(); // картинки «С номерами» — через секунду тишины
 }
 
 int Chapter::searchedPages() const {
@@ -880,4 +899,133 @@ void Chapter::modelsDone(bool ok, const QString &message) {
     }
     if (m_readingCount.isEmpty())
         startPendingFind();
+}
+
+// ---------------------------------------------------------------- картинки «С номерами»
+
+QString Chapter::numberedDir() const {
+    return m_folder.isEmpty() ? QString() : QDir(m_folder).filePath(QStringLiteral("Transbik/С номерами"));
+}
+
+void Chapter::writeNumbered() {
+    if (!isOpen())
+        return;
+    if (m_busy) { // идёт поиск: нарисуем, когда закончится
+        m_numTimer.start();
+        return;
+    }
+    if (m_numBusy) { // прошлые ещё пишутся — потом ещё раз
+        m_numAgain = true;
+        return;
+    }
+    if (m_numFont.isEmpty()) {
+        QFile f(QStringLiteral(":/qt/qml/Transbik/assets/fonts/Inter-Bold.ttf"));
+        if (f.open(QIODevice::ReadOnly))
+            m_numFont = f.readAll();
+    }
+    struct Job { QString pid, path, out, sig; QList<Numbered::Item> items; };
+    QList<Job> jobs;
+    QSet<QString> keep;     // имена картинок, которые должны быть
+    QSet<QString> searchedPids;
+    for (const Project::Searched &sp : std::as_const(m_searched))
+        searchedPids << sp.pid;
+    const QString dir = numberedDir();
+    for (int i = 0; i < m_pages.size(); ++i) {
+        const QString pid = m_pids.value(i);
+        if (!searchedPids.contains(pid))
+            continue; // где не искали — картинки нет
+        const QFileInfo fi(m_pages[i]);
+        const QString name = fi.completeBaseName() + QStringLiteral(".jpg");
+        if (keep.contains(name)) { // «1.png» и «1.jpg» в одной главе — вторая не поместится под тем же именем
+            qWarning().noquote() << "С номерами: у двух страниц одно имя" << name;
+            continue;
+        }
+        keep << name;
+        QList<Numbered::Item> items;
+        QJsonArray sigItems;
+        for (const Project::Phrase &p : std::as_const(m_phrases))
+            if (p.pid == pid && p.kind != QLatin1String("skip")) {
+                items << Numbered::Item{p.n, p.x, p.y, p.w, p.h};
+                sigItems << QJsonArray{p.n, p.x, p.y, p.w, p.h};
+            }
+        // отпечаток: что нарисовано и с какого файла (у файла — размер и время)
+        const QString sig = QString::fromUtf8(QJsonDocument(QJsonArray{1, name, fi.size(), fi.lastModified().toMSecsSinceEpoch(), sigItems}).toJson(QJsonDocument::Compact));
+        const QString out = QDir(dir).filePath(name);
+        if (m_numSig.value(pid) != sig || !QFile::exists(out))
+            jobs << Job{pid, m_pages[i], out, sig, items};
+    }
+    // лишние картинки: страницы убрали, переименовали или там не искали
+    QStringList stale;
+    if (QDir(dir).exists())
+        for (const QString &f : QDir(dir).entryList({QStringLiteral("*.jpg")}, QDir::Files))
+            if (!keep.contains(f))
+                stale << QDir(dir).filePath(f);
+    if (jobs.isEmpty() && stale.isEmpty())
+        return;
+    m_numBusy = true;
+    const QByteArray font = m_numFont;
+    const quint64 epoch = m_readEpoch;
+    QPointer<Chapter> self(this);
+    QtConcurrent::run([=] {
+        QElapsedTimer t;
+        t.start();
+        QString err;
+        QHash<QString, QString> done;
+        for (const QString &f : stale)
+            if (!QFile::remove(f) && err.isEmpty())
+                err = QStringLiteral("не удаляется «%1»").arg(QDir::toNativeSeparators(f));
+        if (!jobs.isEmpty() && !QDir().mkpath(dir))
+            err = QStringLiteral("не создаётся папка «%1»").arg(QDir::toNativeSeparators(dir));
+        for (const Job &j : jobs) {
+            if (!err.isEmpty() && done.isEmpty() && err.startsWith(QStringLiteral("не создаётся")))
+                break;
+            QImageReader r(j.path);
+            r.setAutoTransform(false); // рамки — в точках файла, как при поиске
+            const QImage page = r.read();
+            if (page.isNull()) {
+                if (err.isEmpty())
+                    err = QStringLiteral("не читается картинка «%1»").arg(QFileInfo(j.path).fileName());
+                continue;
+            }
+            const QImage img = Numbered::render(page, j.items, font);
+            // целиком или никак: недописанный файл не появится (сначала временный, потом подмена)
+            QSaveFile file(j.out);
+            QImageWriter w(&file, "jpg");
+            w.setQuality(Numbered::kJpegQuality);
+            if (!file.open(QIODevice::WriteOnly) || !w.write(img) || !file.commit()) {
+                if (err.isEmpty())
+                    err = QStringLiteral("не записывается «%1»: %2").arg(QDir::toNativeSeparators(j.out), file.errorString().isEmpty() ? w.errorString() : file.errorString());
+                continue;
+            }
+            done.insert(j.pid, j.sig);
+        }
+        const qint64 ms = t.elapsed();
+        QMetaObject::invokeMethod(self, [=] {
+            if (!self)
+                return;
+            self->m_numBusy = false;
+            if (epoch != self->m_readEpoch || !self->isOpen())
+                return; // главу закрыли
+            for (auto it = done.cbegin(); it != done.cend(); ++it)
+                self->m_numSig.insert(it.key(), it.value());
+            QJsonObject o;
+            for (auto it = self->m_numSig.cbegin(); it != self->m_numSig.cend(); ++it)
+                o.insert(it.key(), it.value());
+            self->m_project.setMeta(QStringLiteral("numbered"), QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)));
+            qInfo().noquote() << QStringLiteral("С номерами: %1 стр. за %2 мс, удалено лишних %3").arg(done.size()).arg(ms).arg(stale.size());
+            if (!err.isEmpty()) {
+                qWarning().noquote() << "С номерами:" << err;
+                if (!self->m_numFailShown) { // сказать один раз, не на каждую правку
+                    self->m_numFailShown = true;
+                    self->setMessage(QStringLiteral("Не получилось записать картинки «С номерами»: %1").arg(err));
+                }
+            } else {
+                self->m_numFailShown = false;
+            }
+            if (self->m_numAgain) {
+                self->m_numAgain = false;
+                self->m_numTimer.start();
+            }
+        }, Qt::QueuedConnection);
+    });
 }

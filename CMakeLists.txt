@@ -28,8 +28,25 @@ qt_add_library(tbcore STATIC
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
 # zlib — распаковка дополнения CUDA (архивы .whl) по частям, без загрузки DLL в память целиком
-find_package(ZLIB REQUIRED)
-target_link_libraries(tbcore PRIVATE ZLIB::ZLIB)
+# (zlib 1.4 из vcpkg приходит со своим описанием для CMake и другими именами файлов — сначала оно)
+find_package(ZLIB CONFIG QUIET)
+if(TARGET ZLIB::ZLIBSTATIC)
+    set(TB_ZLIB ZLIB::ZLIBSTATIC)
+elseif(TARGET ZLIB::ZLIB)
+    set(TB_ZLIB ZLIB::ZLIB)
+else()
+    find_path(TB_ZLIB_INC zlib.h)
+    find_library(TB_ZLIB_LIB NAMES zs z zlib zlibstatic)
+    if(NOT TB_ZLIB_INC OR NOT TB_ZLIB_LIB)
+        message(FATAL_ERROR "Не найдена zlib (zlib.h и библиотека)")
+    endif()
+    add_library(tb_zlib INTERFACE)
+    target_include_directories(tb_zlib INTERFACE "${TB_ZLIB_INC}")
+    target_link_libraries(tb_zlib INTERFACE "${TB_ZLIB_LIB}")
+    set(TB_ZLIB tb_zlib)
+endif()
+message(STATUS "zlib: ${TB_ZLIB} ${TB_ZLIB_LIB}")
+target_link_libraries(tbcore PRIVATE ${TB_ZLIB})
 
 # ---- Программа ----
 qt_add_executable(Transbik2 WIN32

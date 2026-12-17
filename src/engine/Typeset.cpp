@@ -2157,6 +2157,11 @@ std::optional<BubbleLayout> layoutBubble(const QString &text, const QString &pat
 
 QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     QList<BubblePart> out;
+    if (opt.vertical) { // столбик не делится между половинками пузыря
+        if (auto one = layoutBubble(text, path, whole, opt))
+            out << BubblePart{text, *one};
+        return out;
+    }
     // слова чистого текста и оформление каждого знака: куски для половинок собираем заново вместе с пометками
     const StyledText styled = decodeStyled(text, false);
     QStringList words;
@@ -2335,6 +2340,161 @@ QList<BubblePart> layoutBubbleParts(const QString &text, const QString &path, co
     return best->parts;
 }
 
+// Буквы столбиком (BubbleOptions::vertical): одна буква — одна строка, по центру; между словами промежуток в половину
+// высоты буквы (в старом Transbik промежутка не было и слова сливались). Размер — самый крупный, при котором столбик
+// весь в свободном месте: в рамке — целиком в ней, в пузыре — с воздухом до края, как у обычных строк.
+// Столбик стоит в самом просторном месте: по вертикали — посередине свободного участка в этом месте.
+static constexpr double kColumnWordGap = 0.5; // промежуток между словами столбика, в высотах буквы
+static std::optional<BubbleLayout> layoutColumnIn(const QString &marked, const QString &path, const Mask &free, const BubbleOptions &opt) {
+    const StyledText styled = decodeStyled(marked, opt.boldAll);
+    // буквы столбика и где начинается новое слово
+    QList<int> at;          // номер знака в тексте
+    QList<bool> wordStart;
+    bool gap = false;
+    for (int i = 0; i < styled.text.size(); ++i) {
+        if (styled.text[i].isSpace()) {
+            gap = !at.isEmpty();
+            continue;
+        }
+        at << i;
+        wordStart << gap;
+        gap = false;
+    }
+    if (at.isEmpty() || free.empty())
+        return std::nullopt;
+    const int W = free.w, H = free.h;
+    const std::vector<float> dt = edgeDistance(free);
+    // самое просторное место: точка, дальше всех от края
+    int bx = -1, by = -1;
+    float best = -1;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (dt[size_t(y) * W + x] > best) {
+                best = dt[size_t(y) * W + x];
+                bx = x;
+                by = y;
+            }
+    if (bx < 0 || best <= 0)
+        return std::nullopt;
+    const double ratio = capRatio(path);
+    const double pitchK = qMax(1.1, opt.spacing);
+    // Всё о столбике этого размера: строки (буквы), их ширина, верх каждой от верха столбика, высота столбика,
+    // запас над первой буквой (Й, Ё) и под последней (Щ, Р)
+    struct Col { int size = 0; double cap = 0; QStringList lines; QList<QList<BubbleLayout::Run>> runs; QList<double> tops, widths; double up = 0, down = 0, height = 0; };
+    auto column = [&](int size) {
+        Col c;
+        c.size = size;
+        const auto font = fontAt(path, size);
+        if (!font)
+            return c;
+        c.cap = size * ratio;
+        double top = 0;
+        double prevBottom = 0;
+        for (int k = 0; k < at.size(); ++k) {
+            const int i = at[k];
+            const QString ch = styled.text.mid(i, 1);
+            BubbleLayout::Run r{ch, styled.style.value(i), styled.color.value(i, -1), styled.fix.value(i, -1)};
+            const QRect b = font->bbox(ch); // от базовой линии: b.top() < 0 — выше
+            const double over = qMax(0.0, -b.top() - c.cap), under = qMax(0.0, double(b.bottom() + 1));
+            if (k > 0) {
+                // обычный шаг; буквам с хвостами и значками — сколько нужно, чтобы не столкнуться (обводки сливаются)
+                const double need = prevBottom + over + qMax(1.5, c.cap * 0.09) + opt.stroke;
+                top += qMax(c.cap * pitchK + (wordStart[k] ? c.cap * kColumnWordGap : 0.0), c.cap + need);
+            } else {
+                c.up = over;
+            }
+            prevBottom = under;
+            c.lines << ch;
+            c.runs << QList<BubbleLayout::Run>{r};
+            c.tops << top;
+            c.widths << runWidthOf(r, path, size, c.cap, opt.letterAdj);
+        }
+        c.down = prevBottom;
+        c.height = c.tops.last() + c.cap;
+        return c;
+    };
+    // Помещается ли столбик с серединой (x, cy): каждая буква с обводкой и воздухом — внутри свободного места
+    auto fits = [&](const Col &c, double cy, double air) {
+        const double y0 = cy - c.height / 2.0;
+        if (y0 - c.up - opt.stroke < -0.5 || y0 + c.height + c.down + opt.stroke > H - 0.5)
+            return false;
+        for (int k = 0; k < c.lines.size(); ++k) {
+            const double half = c.widths[k] / 2.0 + opt.stroke + air;
+            const int ry0 = int(std::floor(y0 + c.tops[k] - (k == 0 ? c.up : 0) - opt.stroke));
+            const int ry1 = int(std::ceil(y0 + c.tops[k] + c.cap + (k + 1 == c.lines.size() ? c.down : 0) + opt.stroke));
+            const int x0 = int(std::floor(bx - half)), x1 = int(std::ceil(bx + half));
+            if (x0 < 0 || x1 >= W)
+                return false;
+            for (int y = qMax(0, ry0); y <= qMin(H - 1, ry1); ++y)
+                for (int x = x0; x <= x1; x += qMax(1, (x1 - x0) / 8)) // края строки и середина
+                    if (!free.at(x, y))
+                        return false;
+            for (int y = qMax(0, ry0); y <= qMin(H - 1, ry1); ++y)
+                if (!free.at(x1, y))
+                    return false;
+        }
+        return true;
+    };
+    // середина свободного участка по вертикали в этом месте
+    int vy0 = by, vy1 = by;
+    while (vy0 > 0 && free.at(bx, vy0 - 1))
+        --vy0;
+    while (vy1 + 1 < H && free.at(bx, vy1 + 1))
+        ++vy1;
+    const double cy = (vy0 + vy1) / 2.0;
+    auto airOf = [&](const Col &c) { // воздух в долях ширины буквы, как у строк
+        double sum = 0;
+        for (double w : c.widths)
+            sum += w;
+        return opt.minAir * sum / qMax(1, int(c.widths.size()));
+    };
+    // самый крупный размер, при котором столбик помещается (поиск делением пополам; дальше — проверка соседних)
+    int lo = 4, hi = qMax(5, qMin(opt.maxSize, int(H / (ratio * qMax(1, int(at.size())))) * 2 + 8));
+    std::optional<Col> found;
+    {
+        const Col c = column(lo);
+        if (!c.lines.isEmpty() && fits(c, cy, airOf(c)))
+            found = c;
+    }
+    if (!found)
+        return std::nullopt;
+    while (hi - lo > 1) {
+        const int mid = (lo + hi) / 2;
+        const Col c = column(mid);
+        if (!c.lines.isEmpty() && fits(c, cy, airOf(c))) {
+            lo = mid;
+            found = c;
+        } else {
+            hi = mid;
+        }
+    }
+    const Col &c = *found;
+    BubbleLayout out;
+    out.layout.font = fontAt(path, c.size);
+    out.layout.lines = c.lines;
+    out.layout.cap = c.cap;
+    out.layout.pitch = c.lines.size() > 1 ? c.tops.last() / (c.lines.size() - 1) : c.cap * pitchK;
+    out.layout.shrink = 1.0;
+    // центр блока строк: по ширине — ось столбика; по высоте — середина от верха первой до низа последней буквы
+    out.layout.center = QPointF(bx, cy);
+    out.tops = c.tops;
+    out.runs = c.runs;
+    out.letterAdj = opt.letterAdj;
+    {
+        double sum = 0;
+        for (double w : c.widths)
+            sum += w;
+        out.letter = sum / qMax(1, int(c.widths.size())); // средняя ширина буквы столбика
+    }
+    out.air = airOf(c); // воздух, который столбик гарантированно держит до края (в рамке — 0)
+    out.fits = true;
+    out.align = 0;
+    for (quint8 f : styled.style)
+        if (f & kStyleBold)
+            out.boldPath = styleSibling(path, true, false);
+    return out;
+}
+
 static std::optional<BubbleLayout> layoutOne(const QString &text, const QString &path, const Mask &whole, const BubbleOptions &opt) {
     if (splitWs(decodeStyled(text).text).isEmpty() || whole.empty())
         return std::nullopt;
@@ -2388,7 +2548,7 @@ static std::optional<BubbleLayout> layoutOne(const QString &text, const QString 
             lay->layout.center = QPointF(mx + du * co + dv * si, my - du * si + dv * co);
         }
     };
-    auto out = layoutBubbleIn(text, path, m, opt);
+    auto out = opt.vertical ? layoutColumnIn(text, path, m, opt) : layoutBubbleIn(text, path, m, opt);
     back(out);
     for (int grow = 0; !out && grow < 5; ++grow) {
         // совсем не помещается (фраза длинная, пузырь крошечный): кладём по прямоугольнику пузыря, с каждым кругом шире,
@@ -2400,7 +2560,7 @@ static std::optional<BubbleLayout> layoutOne(const QString &text, const QString 
         box.bits.assign(size_t(box.w) * box.h, 1);
         BubbleOptions loose = opt;
         loose.minAir = 0.0;
-        out = layoutBubbleIn(text, path, box, loose);
+        out = loose.vertical ? layoutColumnIn(text, path, box, loose) : layoutBubbleIn(text, path, box, loose);
         if (out) {
             out->layout.center = *out->layout.center - QPointF(padX, padY);
             out->fits = false;

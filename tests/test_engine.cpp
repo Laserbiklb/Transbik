@@ -4605,6 +4605,75 @@ private slots:
         }
     }
 
+    // Буквы столбиком: одна буква — одна строка, пробелы пропадают, между словами промежуток, столбик внутри места
+    void verticalColumn() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        for (double stroke : {0.0, 3.0}) {
+            Typeset::BubbleOptions o;
+            o.spacing = 1.2;
+            o.stroke = stroke;
+            o.vertical = true;
+            const QSizeF frame(40, 260);
+            const auto lay = Typeset::layoutFrame(QStringLiteral("АХ! ОХ!"), font, QPointF(100, 200), frame, 0, o);
+            QVERIFY(lay);
+            QVERIFY(lay->fits);
+            QCOMPARE(lay->layout.lines, QStringList({"А", "Х", "!", "О", "Х", "!"}));
+            const double cap = lay->layout.cap;
+            QCOMPARE(lay->tops.size(), 6);
+            for (int i = 1; i < 6; ++i)
+                QVERIFY(lay->tops[i] - lay->tops[i - 1] >= cap * 1.2 - 1e-6);
+            // между словами промежуток больше, чем внутри слова
+            QVERIFY(lay->tops[3] - lay->tops[2] > lay->tops[2] - lay->tops[1] + cap * 0.3);
+            // столбик целиком в рамке, буквы крупные: занимают почти всю высоту или ширину рамки
+            const double bh = lay->tops.last() + cap;
+            QVERIFY(bh + 2 * stroke <= frame.height() + 0.5);
+            QVERIFY(std::abs(lay->layout.center->x() - 100) <= 1.0);
+            QVERIFY(std::abs(lay->layout.center->y() - 200) <= 1.0);
+            double widest = 0;
+            for (const QString &ch : lay->layout.lines)
+                widest = qMax(widest, double(lay->layout.font->length(ch)));
+            QVERIFY(widest + 2 * stroke <= frame.width() + 1.0);
+            QVERIFY2(bh + 2 * stroke >= frame.height() * 0.85 || widest + 2 * stroke >= frame.width() * 0.85,
+                     qPrintable(QString("обводка %1: столбик %2×%3 в рамке 40×260").arg(stroke).arg(widest).arg(bh)));
+            // и рисуется: картинка выше, чем шире
+            Typeset::Style st;
+            st.fill = "#000000";
+            if (stroke > 0) {
+                st.stroke = "#ffffff";
+                st.strokeW = stroke;
+            }
+            const auto r = Typeset::renderBubble(*lay, font, st);
+            int x0 = r.layer.width(), x1 = -1, y0 = r.layer.height(), y1 = -1;
+            for (int y = 0; y < r.layer.height(); ++y)
+                for (int x = 0; x < r.layer.width(); ++x)
+                    if (qAlpha(r.layer.pixel(x, y)) > 0) {
+                        x0 = qMin(x0, x);
+                        x1 = qMax(x1, x);
+                        y0 = qMin(y0, y);
+                        y1 = qMax(y1, y);
+                    }
+            QVERIFY2(y1 - y0 > (x1 - x0) * 4, qPrintable(QString("краска %1×%2").arg(x1 - x0 + 1).arg(y1 - y0 + 1)));
+        }
+        // в пузыре (овал): воздух до края, столбик посередине
+        Typeset::Mask m;
+        m.w = 80;
+        m.h = 300;
+        m.bits.resize(size_t(m.w) * m.h);
+        for (int y = 0; y < m.h; ++y)
+            for (int x = 0; x < m.w; ++x) {
+                const double u = (x - 39.5) / 40.0, v = (y - 149.5) / 150.0;
+                m.bits[size_t(y) * m.w + x] = u * u + v * v <= 1.0;
+            }
+        Typeset::BubbleOptions o;
+        o.vertical = true;
+        o.minAir = 1.0;
+        const auto lay = Typeset::layoutBubble(QStringLiteral("ОЙ"), font, m, o);
+        QVERIFY(lay);
+        QCOMPARE(lay->layout.lines.size(), 2);
+        QVERIFY(std::abs(lay->layout.center->x() - 39.5) <= 1.5);
+        QVERIFY(lay->air >= lay->letter * 0.99);
+    }
+
     // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
     // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
     // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).
@@ -4654,6 +4723,7 @@ private slots:
                 o.stroke = stroked ? c["strokeW"].toDouble() : 0.0;
                 o.angle = g["angle"].toDouble();
                 o.boldAll = c["boldAll"].toBool();
+                o.vertical = g["vertical"].toBool();
                 const QString align = g["align"].toString("center");
                 const int al = align == QLatin1String("left") ? -1 : align == QLatin1String("right") ? 1 : 0;
                 const QPointF center = QPointF(origin) + QPointF(g["cx"].toDouble(), g["cy"].toDouble());

@@ -127,7 +127,7 @@ qt_add_library(tbengine STATIC
 qt_add_resources(tbengine "tbengine_hyphen" PREFIX "/hyphen" BASE assets/hyphen FILES assets/hyphen/hyph-ru.tex)
 target_include_directories(tbengine PUBLIC src)
 target_link_libraries(tbengine PUBLIC tbcore Qt6::Core Qt6::Gui Qt6::GuiPrivate Qt6::Concurrent)
-# Свои кодировщики готовых файлов: libjpeg-turbo (JPG) и libwebp (WebP)
+# Свои кодировщики готовых файлов: libjpeg-turbo (JPG), libwebp (WebP), libdeflate (сжатие PNG)
 # FreeType — ровно той же версии, что в старом Transbik (Pillow 13.0.0 несёт FreeType 2.14.3): от версии зависят
 # точки букв (например, две точки над «ё»), а вёрстка и рисование должны совпадать со старой программой.
 include(FetchContent)
@@ -144,7 +144,14 @@ set(BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS_SAVED}")
 set_target_properties(freetype PROPERTIES POSITION_INDEPENDENT_CODE ON)
 find_package(JPEG REQUIRED)
 find_package(WebP CONFIG REQUIRED)
-target_link_libraries(tbengine PRIVATE JPEG::JPEG WebP::webp WebP::libwebpmux freetype)
+# libdeflate — сжатие PNG: в 2–3 раза быстрее zlib при том же или меньшем весе файла
+find_package(libdeflate CONFIG REQUIRED)
+if(TARGET libdeflate::libdeflate_static)
+    set(TB_DEFLATE libdeflate::libdeflate_static)
+else()
+    set(TB_DEFLATE libdeflate::libdeflate_shared)
+endif()
+target_link_libraries(tbengine PRIVATE JPEG::JPEG WebP::webp WebP::libwebpmux ${TB_DEFLATE} freetype)
 # На Windows шейдеры собираются заранее (в готовый код Direct3D): первое открытие главы не ждёт их сборки
 if(WIN32)
     set(TB_SHADER_PRECOMPILE PRECOMPILE)

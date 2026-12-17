@@ -1118,6 +1118,100 @@ private slots:
         QCOMPARE(decoded(hard).convertToFormat(QImage::Format_RGB888), page);
     }
 
+    // Свой PNG (libdeflate) против прежнего (Qt): точки, прозрачность, профиль, плотность — те же, вес не больше
+    void exportPngLikeQt() {
+        auto rgbOf = [](const QImage &i) { return i.convertToFormat(QImage::Format_RGBA8888); };
+        QList<QImage> pics;
+        pics << comicPage(600, 900) << comicPage(1200, 1800);
+        QImage one(1, 1, QImage::Format_RGB888);
+        one.fill(QColor(10, 20, 30));
+        pics << one;
+        QImage tall(1, 777, QImage::Format_RGB888), wide(999, 1, QImage::Format_RGB888);
+        for (int y = 0; y < 777; ++y)
+            tall.setPixelColor(0, y, QColor(y % 256, (y * 7) % 256, 255 - y % 256));
+        for (int x = 0; x < 999; ++x)
+            wide.setPixelColor(x, 0, QColor((x * 3) % 256, x % 256, 128));
+        pics << tall << wide;
+        QImage noise(300, 200, QImage::Format_RGB888);
+        quint32 seed = 7;
+        for (int y = 0; y < 200; ++y) {
+            uchar *row = noise.scanLine(y);
+            for (int x = 0; x < 900; ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                row[x] = uchar(seed >> 24);
+            }
+        }
+        pics << noise;
+        QImage glass = comicPage(400, 300).convertToFormat(QImage::Format_RGBA8888);
+        for (int y = 0; y < 300; ++y)
+            for (int x = 0; x < 400; ++x)
+                if ((x / 20 + y / 20) % 3 == 0)
+                    glass.setPixelColor(x, y, QColor(x % 256, y % 256, 50, (x + y) % 256));
+        pics << glass;
+        QImage opaqueAlpha = comicPage(300, 200).convertToFormat(QImage::Format_ARGB32); // канал есть, но всё непрозрачно — пишется без канала
+        pics << opaqueAlpha << comicPage(200, 100).convertToFormat(QImage::Format_Grayscale8);
+        Export::Meta m;
+        m.colorSpace = QColorSpace(QColorSpace::AdobeRgb);
+        m.dotsPerMeterX = m.dotsPerMeterY = 11811;
+        qint64 mine = 0, qt = 0;
+        for (int i = 0; i < pics.size(); ++i)
+            for (int level : {6, 9})
+                for (bool withMeta : {false, true}) {
+                    const QImage &pic = pics[i];
+                    const QByteArray a = Export::encodePng(pic, level, withMeta ? m : Export::Meta{}), b = Export::encodePngQt(pic, level, withMeta ? m : Export::Meta{});
+                    QVERIFY(a.startsWith("\x89PNG\r\n\x1a\n"));
+                    const QImage da = decoded(a), db = decoded(b);
+                    const QString what = QString("картинка %1, сила %2%3").arg(i).arg(level).arg(withMeta ? ", с профилем" : "");
+                    QVERIFY2(!da.isNull(), qPrintable(what));
+                    QVERIFY2(rgbOf(da) == rgbOf(db), qPrintable(what));
+                    QCOMPARE(da.hasAlphaChannel(), db.hasAlphaChannel());
+                    QCOMPARE(da.dotsPerMeterX(), db.dotsPerMeterX());
+                    QCOMPARE(da.dotsPerMeterY(), db.dotsPerMeterY());
+                    QCOMPARE(da.colorSpace(), db.colorSpace());
+                    if (withMeta)
+                        QCOMPARE(da.colorSpace().description(), QString("Adobe RGB"));
+                    if (i != 5) { // шум не сжимается ни тем, ни другим
+                        mine += a.size();
+                        qt += b.size();
+                    }
+                    QVERIFY2(a.size() <= b.size() * 1.02 + 200, qPrintable(QString("%1: %2 против %3 байт").arg(what).arg(a.size()).arg(b.size())));
+                }
+        qInfo().noquote() << QString("вес своего PNG к Qt: %1").arg(double(mine) / qt, 0, 'f', 3);
+        QVERIFY(mine <= qt);
+        // строгая проверка файла сторонней читалкой не нужна: Qt (libpng) проверяет контрольные суммы всех блоков
+    }
+
+    // Фильтры строк PNG по 16 байт сразу — байт в байт как простым способом
+    void pngFilterSimd() {
+        quint32 seed = 99;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return seed >> 24; };
+        int checked = 0;
+        for (int bpp : {3, 4})
+            for (int w : {1, 2, 3, 5, 6, 7, 11, 16, 17, 31, 64, 101, 257}) {
+                QImage img(w, 9, bpp == 4 ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+                for (int y = 0; y < 9; ++y) {
+                    uchar *row = img.scanLine(y);
+                    for (int x = 0; x < w * bpp; ++x)
+                        row[x] = y < 3 ? uchar(rnd()) : y < 6 ? uchar((x * 37 + y * 11) % 256) : uchar(x % 2 ? 0 : 255);
+                }
+                QCOMPARE(Export::detail::pngFilteredRows(img, bpp, true), Export::detail::pngFilteredRows(img, bpp, false));
+                ++checked;
+            }
+        const QImage page = comicPage(1200, 1800).convertToFormat(QImage::Format_RGB888);
+        QCOMPARE(Export::detail::pngFilteredRows(page, 3, true), Export::detail::pngFilteredRows(page, 3, false));
+        // все тройки a, b, c — Paeth без ошибки на краях чисел
+        QImage all(256 * 3, 3, QImage::Format_RGB888);
+        for (int c = 0; c < 256; c += 5) {
+            for (int x = 0; x < 256 * 3; ++x) {
+                all.scanLine(0)[x] = uchar(c);
+                all.scanLine(1)[x] = uchar(x / 3);
+                all.scanLine(2)[x] = uchar((x / 3 * 7 + c) % 256);
+            }
+            QCOMPARE(Export::detail::pngFilteredRows(all, 3, true), Export::detail::pngFilteredRows(all, 3, false));
+        }
+        qInfo().noquote() << QString("сверено картинок: %1").arg(checked + 1 + 52);
+    }
+
     void exportJpg() {
         const QImage page = comicPage(600, 900);
         const QByteArray hi = Export::encodeJpg(page, 90), lo = Export::encodeJpg(page, 50), top = Export::encodeJpg(page, 100);

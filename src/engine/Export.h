@@ -45,6 +45,12 @@ Result encode(const QImage &page, const Options &options, const Meta &meta = {})
 
 // Отдельные кодировщики (для подбора и автотестов). level PNG: 0…9. Пустой результат — ошибка.
 QByteArray encodePng(const QImage &page, int level, const Meta &meta = {});
+// PNG силами Qt (libpng + zlib) — прежний способ, для автотеста своего
+QByteArray encodePngQt(const QImage &page, int level, const Meta &meta = {});
+namespace detail {
+// Строки PNG после фильтров (байт фильтра + строка); simd — по 16 байт сразу, иначе простой способ (для автотеста)
+QByteArray pngFilteredRows(const QImage &img, int bpp, bool simd);
+}
 QByteArray encodeJpg(const QImage &page, int quality, const Meta &meta = {});
 QByteArray encodeWebp(const QImage &page, int quality, bool lossless, const Meta &meta = {});
 

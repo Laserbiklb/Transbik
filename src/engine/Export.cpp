@@ -1,10 +1,13 @@
 #include "Export.h"
 #include <QBuffer>
+#include <QColorSpace>
 #include <QImageWriter>
 #include <QSaveFile>
+#include <QSysInfo>
 #include <cmath>
 #include <csetjmp>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 extern "C" {
@@ -12,13 +15,20 @@ extern "C" {
 }
 #include <webp/encode.h>
 #include <webp/mux.h>
+#include <libdeflate.h>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 namespace Export {
 namespace {
 bool hasAlpha(const QImage &img) {
     if (!img.hasAlphaChannel())
         return false;
-    const QImage a = img.convertToFormat(QImage::Format_RGBA8888);
+    // у этих форматов прозрачность — четвёртый байт точки (ARGB32 в памяти: B, G, R, A), смотрим без копии
+    const bool direct = img.format() == QImage::Format_RGBA8888 || img.format() == QImage::Format_RGBA8888_Premultiplied ||
+                        ((img.format() == QImage::Format_ARGB32 || img.format() == QImage::Format_ARGB32_Premultiplied) && QSysInfo::ByteOrder == QSysInfo::LittleEndian);
+    const QImage a = direct ? img : img.convertToFormat(QImage::Format_RGBA8888);
     for (int y = 0; y < a.height(); ++y) {
         const uchar *p = a.constScanLine(y) + 3;
         for (int x = 0; x < a.width(); ++x, p += 4)
@@ -56,7 +66,225 @@ void jpegFail(j_common_ptr c) { longjmp(reinterpret_cast<JpegError *>(c->err)->j
 
 QString extension(Format f) { return f == Format::Png ? QStringLiteral("png") : f == Format::Jpg ? QStringLiteral("jpg") : QStringLiteral("webp"); }
 
+namespace {
+// --- Свой PNG: те же точки, что у Qt, но сжатие libdeflate (в 2–3 раза быстрее zlib при том же или меньшем весе) ---
+void putU32(QByteArray &out, quint32 v) {
+    const char b[4] = {char(v >> 24), char(v >> 16), char(v >> 8), char(v)};
+    out.append(b, 4);
+}
+void putChunk(QByteArray &out, const char type[4], const char *data, qsizetype n) {
+    putU32(out, quint32(n));
+    const qsizetype at = out.size();
+    out.append(type, 4);
+    if (n > 0)
+        out.append(data, n);
+    putU32(out, quint32(libdeflate_crc32(0, out.constData() + at, size_t(n + 4))));
+}
+inline int paethPredict(int a, int b, int c) {
+    const int p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+    return (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+}
+// сумма байтов строки как знаковых чисел по модулю (простые циклы — компилятор считает по 16–32 байта сразу)
+unsigned long long rowWeight(const uint8_t *v, size_t n) {
+    unsigned long long sum = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const int x = int8_t(v[i]);
+        sum += unsigned(x < 0 ? -x : x);
+    }
+    return sum;
+}
+// Пять вариантов фильтра одной строки (0 — без, 1 — левый, 2 — верхний, 3 — среднее, 4 — Paeth), простой способ
+void filtersScalar(const uint8_t *cur, const uint8_t *up, size_t from, size_t stride, size_t k, uint8_t *const f[5]) {
+    for (size_t i = from; i < stride; ++i) {
+        const int x = cur[i], a = i >= k ? cur[i - k] : 0, b = up[i], c = i >= k ? up[i - k] : 0;
+        f[0][i] = uint8_t(x);
+        f[1][i] = uint8_t(x - a);
+        f[2][i] = uint8_t(x - b);
+        f[3][i] = uint8_t(x - ((a + b) >> 1));
+        f[4][i] = uint8_t(x - paethPredict(a, b, c));
+    }
+}
+#if defined(__SSE2__) || defined(_M_X64)
+// То же по 16 байт сразу (SSE2 есть у любого 64-битного процессора x86). Paeth — в 16-битных числах, как у libpng
+inline __m128i absDiff16(__m128i x, __m128i y) {
+    const __m128i d = _mm_sub_epi16(x, y);
+    return _mm_max_epi16(d, _mm_sub_epi16(_mm_setzero_si128(), d));
+}
+inline __m128i paeth8(__m128i a, __m128i b, __m128i c) { // 8 чисел по 16 бит
+    const __m128i pa = absDiff16(b, c), pb = absDiff16(a, c);
+    const __m128i pc = absDiff16(_mm_add_epi16(a, b), _mm_add_epi16(c, c));
+    // a, если pa <= pb и pa <= pc; иначе b, если pb <= pc; иначе c
+    const __m128i useA = _mm_andnot_si128(_mm_or_si128(_mm_cmpgt_epi16(pa, pb), _mm_cmpgt_epi16(pa, pc)), _mm_set1_epi16(-1));
+    const __m128i useB = _mm_andnot_si128(_mm_cmpgt_epi16(pb, pc), _mm_set1_epi16(-1));
+    const __m128i bc = _mm_or_si128(_mm_and_si128(useB, b), _mm_andnot_si128(useB, c));
+    return _mm_or_si128(_mm_and_si128(useA, a), _mm_andnot_si128(useA, bc));
+}
+void filtersSimd(const uint8_t *cur, const uint8_t *up, size_t stride, size_t k, uint8_t *const f[5]) {
+    const size_t start = qMin(k, stride);
+    filtersScalar(cur, up, 0, start, k, f);
+    const __m128i zero = _mm_setzero_si128(), one = _mm_set1_epi8(1);
+    size_t i = start;
+    for (; i + 16 <= stride; i += 16) {
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(cur + i));
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(cur + i - k));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(up + i));
+        const __m128i c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(up + i - k));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(f[0] + i), x);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(f[1] + i), _mm_sub_epi8(x, a));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(f[2] + i), _mm_sub_epi8(x, b));
+        // среднее вниз: avg_epu8 округляет вверх, вычитаем младший бит (a xor b)
+        const __m128i avg = _mm_sub_epi8(_mm_avg_epu8(a, b), _mm_and_si128(_mm_xor_si128(a, b), one));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(f[3] + i), _mm_sub_epi8(x, avg));
+        const __m128i lo = paeth8(_mm_unpacklo_epi8(a, zero), _mm_unpacklo_epi8(b, zero), _mm_unpacklo_epi8(c, zero));
+        const __m128i hi = paeth8(_mm_unpackhi_epi8(a, zero), _mm_unpackhi_epi8(b, zero), _mm_unpackhi_epi8(c, zero));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(f[4] + i), _mm_sub_epi8(x, _mm_packus_epi16(lo, hi)));
+    }
+    filtersScalar(cur, up, i, stride, k, f);
+}
+unsigned long long rowWeightSimd(const uint8_t *v, size_t n) {
+    __m128i acc = _mm_setzero_si128();
+    const __m128i zero = _mm_setzero_si128();
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(v + i));
+        // |байт как знаковое| = min(x, 256 − x) в беззнаковых
+        const __m128i w = _mm_min_epu8(x, _mm_sub_epi8(zero, x));
+        acc = _mm_add_epi64(acc, _mm_sad_epu8(w, zero));
+    }
+    alignas(16) unsigned long long parts[2];
+    _mm_store_si128(reinterpret_cast<__m128i *>(parts), acc);
+    return parts[0] + parts[1] + rowWeight(v + i, n - i);
+}
+constexpr bool kSimd = true;
+#else
+constexpr bool kSimd = false;
+#endif
+// Фильтр каждой строки — как libpng по умолчанию: из пяти тот, у которого меньше сумма байтов по модулю
+std::vector<uint8_t> filterRows(const QImage &img, int bpp, bool simd) {
+    const int W = img.width(), H = img.height();
+    const size_t stride = size_t(W) * bpp, k = size_t(bpp);
+    std::vector<uint8_t> out(size_t(H) * (stride + 1));
+    std::vector<uint8_t> zero(stride, 0), buf[5];
+    for (auto &v : buf)
+        v.resize(stride + 16);
+    uint8_t *const f[5] = {buf[0].data(), buf[1].data(), buf[2].data(), buf[3].data(), buf[4].data()};
+    simd = simd && kSimd;
+    for (int y = 0; y < H; ++y) {
+        const uint8_t *cur = img.constScanLine(y), *up = y > 0 ? img.constScanLine(y - 1) : zero.data();
+#if defined(__SSE2__) || defined(_M_X64)
+        if (simd)
+            filtersSimd(cur, up, stride, k, f);
+        else
+#endif
+            filtersScalar(cur, up, 0, stride, k, f);
+        int best = 0;
+        unsigned long long bestSum = ~0ull;
+        for (int t = 0; t < 5; ++t) {
+#if defined(__SSE2__) || defined(_M_X64)
+            const unsigned long long sum = simd ? rowWeightSimd(f[t], stride) : rowWeight(f[t], stride);
+#else
+            const unsigned long long sum = rowWeight(f[t], stride);
+#endif
+            if (sum < bestSum) {
+                bestSum = sum;
+                best = t;
+            }
+        }
+        uint8_t *o = out.data() + size_t(y) * (stride + 1);
+        o[0] = uint8_t(best);
+        std::memcpy(o + 1, f[best], stride);
+    }
+    return out;
+}
+// Имя профиля в iCCP: латиница 1–79 знаков, как пишет Qt (описание цветового пространства)
+QByteArray iccName(const QColorSpace &cs) {
+    QByteArray n;
+    for (QChar ch : cs.description()) {
+        const ushort u = ch.unicode();
+        if (u >= 32 && u <= 126 && !(u == ' ' && (n.isEmpty() || n.endsWith(' '))))
+            n.append(char(u));
+    }
+    while (n.endsWith(' '))
+        n.chop(1);
+    if (n.isEmpty())
+        n = "ICC Profile";
+    return n.left(79);
+}
+}
+
+// Сила сжатия PNG (как у zlib 0…9) → уровень libdeflate. Обычная (6) — 7: быстрее Qt и легче;
+// самая сильная (9) — 10: легче, чем zlib 9
+int deflateLevelFor(int level) {
+    level = qBound(0, level, 9);
+    return level == 9 ? 10 : level == 6 ? 7 : level;
+}
+
 QByteArray encodePng(const QImage &page, int level, const Meta &meta) {
+    QImage img = hasAlpha(page) ? page.convertToFormat(QImage::Format_RGBA8888) : page.convertToFormat(QImage::Format_RGB888);
+    if (img.isNull() || img.width() <= 0 || img.height() <= 0)
+        return {};
+    const bool alpha = img.format() == QImage::Format_RGBA8888;
+    const std::vector<uint8_t> raw = filterRows(img, alpha ? 4 : 3, true);
+    libdeflate_compressor *c = libdeflate_alloc_compressor(deflateLevelFor(level));
+    if (!c)
+        return {};
+    QByteArray z(qsizetype(libdeflate_zlib_compress_bound(c, raw.size())), Qt::Uninitialized);
+    const size_t zn = libdeflate_zlib_compress(c, raw.data(), raw.size(), z.data(), size_t(z.size()));
+    libdeflate_free_compressor(c);
+    if (zn == 0)
+        return {};
+    QByteArray out;
+    out.reserve(qsizetype(zn) + 4096);
+    out.append("\x89PNG\r\n\x1a\n", 8);
+    QByteArray ihdr;
+    putU32(ihdr, quint32(img.width()));
+    putU32(ihdr, quint32(img.height()));
+    ihdr.append(char(8));                 // 8 бит на канал
+    ihdr.append(char(alpha ? 6 : 2));     // RGBA или RGB
+    ihdr.append(char(0)).append(char(0)).append(char(0));
+    putChunk(out, "IHDR", ihdr.constData(), ihdr.size());
+    if (meta.colorSpace.isValid()) {
+        const QByteArray icc = meta.colorSpace.iccProfile();
+        if (!icc.isEmpty()) {
+            // профиль сжимается обычным zlib-потоком (как требует PNG)
+            libdeflate_compressor *pc = libdeflate_alloc_compressor(9);
+            if (pc) {
+                QByteArray pz(qsizetype(libdeflate_zlib_compress_bound(pc, size_t(icc.size()))), Qt::Uninitialized);
+                const size_t pn = libdeflate_zlib_compress(pc, icc.constData(), size_t(icc.size()), pz.data(), size_t(pz.size()));
+                libdeflate_free_compressor(pc);
+                if (pn > 0) {
+                    QByteArray body = iccName(meta.colorSpace);
+                    body.append(char(0)).append(char(0)); // конец имени, способ сжатия 0
+                    body.append(pz.constData(), qsizetype(pn));
+                    putChunk(out, "iCCP", body.constData(), body.size());
+                }
+            }
+        }
+    }
+    // плотность точек — как Qt: из картинки (свою задаёт Meta)
+    const int dpmX = meta.dotsPerMeterX > 0 && meta.dotsPerMeterY > 0 ? meta.dotsPerMeterX : img.dotsPerMeterX();
+    const int dpmY = meta.dotsPerMeterX > 0 && meta.dotsPerMeterY > 0 ? meta.dotsPerMeterY : img.dotsPerMeterY();
+    if (dpmX > 0 && dpmY > 0) {
+        QByteArray phys;
+        putU32(phys, quint32(dpmX));
+        putU32(phys, quint32(dpmY));
+        phys.append(char(1)); // точек на метр
+        putChunk(out, "pHYs", phys.constData(), phys.size());
+    }
+    // данные кусками по 1 МБ
+    const qsizetype part = 1 << 20;
+    for (qsizetype at = 0; at < qsizetype(zn); at += part)
+        putChunk(out, "IDAT", z.constData() + at, qMin(part, qsizetype(zn) - at));
+    putChunk(out, "IEND", nullptr, 0);
+    return out;
+}
+
+QByteArray detail::pngFilteredRows(const QImage &img, int bpp, bool simd) {
+    const std::vector<uint8_t> v = filterRows(img, bpp, simd);
+    return QByteArray(reinterpret_cast<const char *>(v.data()), qsizetype(v.size()));
+}
+
+QByteArray encodePngQt(const QImage &page, int level, const Meta &meta) {
     QImage img = hasAlpha(page) ? page.convertToFormat(QImage::Format_RGBA8888) : page.convertToFormat(QImage::Format_RGB888);
     if (meta.colorSpace.isValid())
         img.setColorSpace(meta.colorSpace);

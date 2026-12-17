@@ -1,6 +1,7 @@
 #include "WindowChrome.h"
 #include <QGuiApplication>
 #include <QPlatformSurfaceEvent>
+#include <QDebug>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -134,6 +135,9 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
         const qreal dpr = m_window->devicePixelRatio();
         mmi->ptMinTrackSize.x = std::max<LONG>(mmi->ptMinTrackSize.x, LONG(std::ceil(m_window->minimumWidth() * dpr)));
         mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, LONG(std::ceil(m_window->minimumHeight() * dpr)));
+        static int logged = 0;
+        if (logged++ < 3) // для проверки окна на Windows: что получила Windows
+            qInfo().noquote() << QStringLiteral("WM_GETMINMAXINFO: место %1,%2 размер %3 × %4").arg(mmi->ptMaxPosition.x).arg(mmi->ptMaxPosition.y).arg(mmi->ptMaxSize.x).arg(mmi->ptMaxSize.y);
         *result = 0;
         return true;
     }

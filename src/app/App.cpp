@@ -290,12 +290,27 @@ bool App::devCheckClient(QQuickWindow *window, const QString &what) {
     const qreal dpr = window->devicePixelRatio();
     const int qw = qRound(window->width() * dpr), qh = qRound(window->height() * dpr);
     const int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-    const bool ok = qAbs(qw - cw) <= 1 && qAbs(qh - ch) <= 1;
-    const QString line = QStringLiteral("Окно %1: рисую %2 × %3, окно Windows %4 × %5").arg(what).arg(qw).arg(qh).arg(cw).arg(ch);
+    bool ok = qAbs(qw - cw) <= 1 && qAbs(qh - ch) <= 1;
+    QString line = QStringLiteral("Окно %1: рисую %2 × %3, окно Windows %4 × %5").arg(what).arg(qw).arg(qh).arg(cw).arg(ch);
+    // развёрнутое окно должно стоять ровно в рабочей области экрана (не заходить за край)
+    if (IsZoomed(hwnd)) {
+        RECT wr;
+        GetWindowRect(hwnd, &wr);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+        const RECT &a = mi.rcWork;
+        line += QStringLiteral(", окно на экране %1,%2–%3,%4, рабочая область %5,%6–%7,%8")
+                    .arg(wr.left).arg(wr.top).arg(wr.right).arg(wr.bottom).arg(a.left).arg(a.top).arg(a.right).arg(a.bottom);
+        if (wr.left != a.left || wr.top != a.top || wr.right != a.right || wr.bottom != a.bottom) {
+            ok = false;
+            line += QStringLiteral(" — развёрнутое окно не совпадает с рабочей областью");
+        }
+    }
     if (ok)
         qInfo().noquote() << line;
     else
-        qWarning().noquote() << line << "— чёрные полосы";
+        qWarning().noquote() << line << (qAbs(qw - cw) > 1 || qAbs(qh - ch) > 1 ? "— чёрные полосы" : "");
     return ok;
 #else
     Q_UNUSED(window) Q_UNUSED(what)

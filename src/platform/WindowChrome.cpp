@@ -109,6 +109,17 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
         *result = 0;
         return true;
     }
+    case WM_WINDOWPOSCHANGED:
+        if (qEnvironmentVariableIsSet("TRANSBIK_DEV_WINPOS")) {
+            auto *wp = reinterpret_cast<WINDOWPOS *>(msg->lParam);
+            RECT wr, cr;
+            GetWindowRect(hwnd, &wr);
+            GetClientRect(hwnd, &cr);
+            qInfo().noquote() << QStringLiteral("WM_WINDOWPOSCHANGED: развёрнуто %1, %2,%3 %4 × %5, флаги %6; окно %7,%8–%9,%10, содержимое %11 × %12")
+                                     .arg(IsZoomed(hwnd)).arg(wp->x).arg(wp->y).arg(wp->cx).arg(wp->cy).arg(wp->flags, 0, 16)
+                                     .arg(wr.left).arg(wr.top).arg(wr.right).arg(wr.bottom).arg(cr.right).arg(cr.bottom);
+        }
+        return false;
     case WM_WINDOWPOSCHANGING: {
         // Развёрнутое окно — ровно рабочая область своего экрана. Windows выдвигает развёрнутое окно со стилем
         // заголовка за край на толщину рамки (размер из WM_GETMINMAXINFO она при этом увеличивает), а срезать запас

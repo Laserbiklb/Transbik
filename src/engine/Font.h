@@ -24,6 +24,8 @@ public:
     // ("ls" — слева на базовой линии, "ms" — по центру, "rs" — справа), startX/startY — дробная часть места.
     struct TextMask { QImage image; int offsetX = 0, offsetY = 0; };
     TextMask mask(const QString &text, double stroke = 0, const QString &anchor = QStringLiteral("ls"), double startX = 0, double startY = 0) const;
+    // То же без запоминания букв — каждая буква загружается и строится заново (для автотеста запоминания)
+    TextMask maskExact(const QString &text, double stroke = 0, const QString &anchor = QStringLiteral("ls"), double startX = 0, double startY = 0) const;
     // Маска строки, нарисованной сразу под углом (градусы, против часовой стрелки): каждая буква строится из своего
     // контура уже повёрнутой, поэтому края чёткие (поворот готовой картинки их размывает). Привязка — начало базовой линии.
     // shear — наклон букв вправо (доля высоты), для курсива, когда наклонного файла шрифта нет
@@ -35,13 +37,15 @@ public:
     // Нарисуется ли знак этим шрифтом — как has_glyph у старого кода (пробел считается нарисованным)
     bool draws(char32_t ch) const;
 
+    struct Impl; // внутренности FreeType (открыто только для помощников в Font.cpp)
+
 private:
     FontFace() = default;
-    struct Impl;
     std::unique_ptr<Impl> d;
     QString m_path;
     int m_size = 0;
     mutable QHash<QString, double> m_lengths; // одни и те же куски меряются тысячи раз
+    mutable QHash<QString, QRect> m_boxes;    // и рамки тоже
 };
 
 // Нарисовать текст на картинке RGBA (без умножения на прозрачность) — как ImageDraw.text в Pillow:

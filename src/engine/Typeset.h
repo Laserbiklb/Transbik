@@ -147,6 +147,10 @@ struct BubblePart { QString text; BubbleLayout layout; };
 QList<BubblePart> layoutBubbleParts(const QString &text, const QString &fontPath, const Mask &bubble, const BubbleOptions &options = {});
 // Точное расстояние от каждой свободной точки до края свободного места (за границей маски — занято)
 std::vector<float> edgeDistance(const Mask &free);
+namespace detail {
+// Тот же расчёт всегда общим способом (для автотеста быстрого пути)
+std::vector<float> edgeDistanceExact(const Mask &free);
+}
 
 // Нарисовать перевод — как render() старого Transbik без ручных правок и эффектов.
 // text — после prepareText и markStyles; origin — левый верхний угол куска страницы, в чьих координатах geom и free.

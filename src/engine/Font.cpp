@@ -1,4 +1,5 @@
 #include "Font.h"
+#include <QDateTime>
 #include <QFile>
 #include <QMutex>
 #include <ft2build.h>
@@ -34,7 +35,91 @@ struct FontFace::Impl {
     FT_Face face = nullptr;
     QByteArray data; // файл шрифта целиком: путь с русскими буквами на Windows FreeType сам не откроет
     bool kerning = false;
+    // Числа каждой буквы этого размера: загрузка буквы в FreeType (с подгонкой под точки) — самая долгая часть
+    // измерения строк, а раскладка меряет одни и те же буквы тысячи раз. Числа те же, что дала бы новая загрузка.
+    struct Metrics { bool ok = false; long advance = 0; bool boxOk = false; FT_BBox box{}; };
+    QHash<quint64, Metrics> metrics; // ключ — буква и способ загрузки
+    QHash<quint64, long> kern; // кернинг пары букв, уже в точках
+    QHash<uint, FT_UInt> index;
+    const Metrics &glyph(FT_UInt i, FT_Int32 flags = FT_LOAD_DEFAULT) {
+        const quint64 key = (quint64(quint32(flags)) << 32) | i;
+        auto it = metrics.find(key);
+        if (it != metrics.end())
+            return *it;
+        Metrics m;
+        if (!FT_Load_Glyph(face, i, flags)) {
+            m.ok = true;
+            m.advance = face->glyph->metrics.horiAdvance;
+            FT_Glyph g;
+            if (!FT_Get_Glyph(face->glyph, &g)) {
+                FT_Glyph_Get_CBox(g, FT_GLYPH_BBOX_PIXELS, &m.box);
+                m.boxOk = true;
+                FT_Done_Glyph(g);
+            }
+        }
+        return *metrics.insert(key, m);
+    }
+    // Готовая картинка буквы: от места на строке не зависит
+    struct Bitmap { bool ok = false; int left = 0, top = 0, width = 0, rows = 0; bool gray = false; QByteArray pixels; };
+    QHash<quint64, Bitmap> bitmaps;
+    static void copyBitmap(Bitmap &b, const FT_Bitmap &src, int left, int top) {
+        b.ok = true;
+        b.left = left;
+        b.top = top;
+        b.width = int(src.width);
+        b.rows = int(src.rows);
+        b.gray = src.buffer && src.pixel_mode == FT_PIXEL_MODE_GRAY;
+        if (b.gray) {
+            b.pixels.resize(qsizetype(b.width) * b.rows);
+            const unsigned char *row = src.buffer;
+            for (int y = 0; y < b.rows; ++y, row += src.pitch)
+                std::memcpy(b.pixels.data() + qsizetype(y) * b.width, row, size_t(b.width));
+        }
+    }
+    const Bitmap &bitmap(FT_UInt i, FT_Int32 flags) {
+        const quint64 key = (quint64(quint32(flags)) << 32) | i;
+        auto it = bitmaps.find(key);
+        if (it != bitmaps.end())
+            return *it;
+        Bitmap b;
+        if (!FT_Load_Glyph(face, i, flags))
+            copyBitmap(b, face->glyph->bitmap, face->glyph->bitmap_left, face->glyph->bitmap_top);
+        return *bitmaps.insert(key, b);
+    }
+    // Буква с обводкой толщины strokeFixed (26.6), как FT_Glyph_StrokeBorder + FT_Glyph_To_Bitmap в maskExact
+    QHash<QPair<quint64, FT_Fixed>, Bitmap> strokes;
+    const Bitmap &stroked(FT_UInt i, FT_Int32 flags, FT_Fixed strokeFixed);
+    FT_UInt charIndex(uint ch) {
+        auto it = index.find(ch);
+        if (it != index.end())
+            return *it;
+        return *index.insert(ch, FT_Get_Char_Index(face, ch));
+    }
 };
+
+const FontFace::Impl::Bitmap &FontFace::Impl::stroked(FT_UInt i, FT_Int32 flags, FT_Fixed strokeFixed) {
+    const QPair<quint64, FT_Fixed> key{(quint64(quint32(flags)) << 32) | i, strokeFixed};
+    auto it = strokes.find(key);
+    if (it != strokes.end())
+        return *it;
+    Bitmap b;
+    FT_Stroker stroker = nullptr;
+    if (!FT_Stroker_New(library(), &stroker)) {
+        FT_Stroker_Set(stroker, strokeFixed, FT_STROKER_LINECAP_ROUND, FT_STROKER_LINEJOIN_ROUND, 0);
+        FT_Glyph glyph = nullptr;
+        if (!FT_Load_Glyph(face, i, flags) && !FT_Get_Glyph(face->glyph, &glyph)) {
+            FT_Vector origin{0, 0};
+            if (!FT_Glyph_StrokeBorder(&glyph, stroker, 0, 1) && !FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, &origin, 1)) {
+                const FT_BitmapGlyph bg = FT_BitmapGlyph(glyph);
+                copyBitmap(b, bg->bitmap, bg->left, bg->top);
+            }
+        }
+        if (glyph)
+            FT_Done_Glyph(glyph);
+        FT_Stroker_Done(stroker);
+    }
+    return *strokes.insert(key, b);
+}
 
 FontFace::~FontFace() {
     QMutexLocker lock(&g_ft);
@@ -48,12 +133,31 @@ std::shared_ptr<FontFace> FontFace::load(const QString &path, int size, QString 
             *error = why;
         return std::shared_ptr<FontFace>();
     };
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return fail(QStringLiteral("Не удалось открыть шрифт «%1»").arg(path));
+    // Файл шрифта читается один раз на все размеры: раскладка открывает один шрифт в десятках размеров
+    // (байты общие, QByteArray их не копирует); файл поменялся на диске — читается заново
+    static QMutex filesLock;
+    static QHash<QString, std::pair<QDateTime, QByteArray>> files;
+    QByteArray data;
+    {
+        QMutexLocker fl(&filesLock);
+        const QFileInfo info(path);
+        const QDateTime stamp = info.lastModified();
+        auto it = files.constFind(path);
+        if (it != files.constEnd() && it->first == stamp && it->second.size() == info.size()) {
+            data = it->second;
+        } else {
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly))
+                return fail(QStringLiteral("Не удалось открыть шрифт «%1»").arg(path));
+            data = f.readAll();
+            if (files.size() > 64)
+                files.clear();
+            files.insert(path, {stamp, data});
+        }
+    }
     std::shared_ptr<FontFace> font(new FontFace);
     font->d = std::make_unique<Impl>();
-    font->d->data = f.readAll();
+    font->d->data = data;
     font->m_path = path;
     font->m_size = size;
     QMutexLocker lock(&g_ft);
@@ -93,25 +197,41 @@ struct Glyph {
 };
 // Раскладка «basic» из Pillow: буква за буквой, ширина — metrics.horiAdvance со сглаживанием по сетке,
 // кернинг из таблицы шрифта прибавляется к предыдущей букве (в Pillow — уже округлённым до точек числом).
-QList<Glyph> layoutBasic(FT_Face face, bool kerning, const QString &text) {
+// Числа букв и кернинга берутся из запомненных у шрифта (те же, что при новой загрузке).
+QList<Glyph> layoutBasicImpl(FT_Face face, bool kerning, const QString &text, auto &&glyphOf, auto &&indexOf, auto &&kernOf) {
     QList<Glyph> out;
     FT_UInt last = 0;
     const QList<uint> ucs = text.toUcs4();
+    out.reserve(ucs.size());
     for (uint ch : ucs) {
-        Glyph g{FT_Get_Char_Index(face, ch), 0};
-        if (FT_Load_Glyph(face, g.index, FT_LOAD_DEFAULT))
+        Glyph g{indexOf(ch), 0};
+        const auto &m = glyphOf(g.index);
+        if (!m.ok)
             return {};
-        if (kerning && last && g.index && !out.isEmpty()) {
-            FT_Vector delta;
-            if (!FT_Get_Kerning(face, last, g.index, FT_KERNING_DEFAULT, &delta))
-                out.last().advance += pixel(delta.x);
-        }
-        g.advance = face->glyph->metrics.horiAdvance;
+        if (kerning && last && g.index && !out.isEmpty())
+            out.last().advance += kernOf(last, g.index);
+        g.advance = m.advance;
         last = g.index;
         out << g;
     }
+    (void)face;
     return out;
 }
+}
+
+static QList<Glyph> layoutBasic(FontFace::Impl *d, const QString &text) {
+    return layoutBasicImpl(d->face, d->kerning, text, [d](FT_UInt i) -> const FontFace::Impl::Metrics & { return d->glyph(i); },
+                           [d](uint ch) { return d->charIndex(ch); },
+                           [d](FT_UInt a, FT_UInt b) {
+                               const quint64 key = (quint64(a) << 32) | b;
+                               auto it = d->kern.find(key);
+                               if (it != d->kern.end())
+                                   return *it;
+                               FT_Vector delta;
+                               const long v = FT_Get_Kerning(d->face, a, b, FT_KERNING_DEFAULT, &delta) ? 0 : pixel(delta.x);
+                               d->kern.insert(key, v);
+                               return v;
+                           });
 }
 
 double FontFace::length(const QString &text) const {
@@ -122,7 +242,7 @@ double FontFace::length(const QString &text) const {
     if (it != m_lengths.constEnd())
         return *it;
     long sum = 0;
-    for (const Glyph &g : layoutBasic(d->face, d->kerning, text))
+    for (const Glyph &g : layoutBasic(d.get(), text))
         sum += g.advance;
     const double v = double(sum) / 64.0;
     if (m_lengths.size() > 50000)
@@ -133,34 +253,124 @@ double FontFace::length(const QString &text) const {
 
 QRect FontFace::bbox(const QString &text) const {
     QMutexLocker lock(&g_ft);
+    const auto known = m_boxes.constFind(text);
+    if (known != m_boxes.constEnd())
+        return *known;
     long position = 0;
     long xMin = 0, xMax = 0, yMin = 0, yMax = 0;
-    for (const Glyph &g : layoutBasic(d->face, d->kerning, text)) {
+    for (const Glyph &g : layoutBasic(d.get(), text)) {
         const long px = pixel(position);
         position += g.advance;
         xMax = qMax(xMax, pixel(position));
-        if (FT_Load_Glyph(d->face, g.index, FT_LOAD_DEFAULT))
+        const Impl::Metrics &m = d->glyph(g.index);
+        if (!m.boxOk)
             continue;
-        FT_Glyph glyph;
-        if (FT_Get_Glyph(d->face->glyph, &glyph))
-            continue;
-        FT_BBox box;
-        FT_Glyph_Get_CBox(glyph, FT_GLYPH_BBOX_PIXELS, &box);
+        const FT_BBox &box = m.box;
         xMax = qMax(xMax, long(box.xMax + px));
         xMin = qMin(xMin, long(box.xMin + px));
         yMax = qMax(yMax, long(box.yMax));
         yMin = qMin(yMin, long(box.yMin));
-        FT_Done_Glyph(glyph);
     }
     // от базовой линии: верх — минус yMax, низ — минус yMin
-    return QRect(QPoint(int(xMin), int(-yMax)), QPoint(int(xMax) - 1, int(-yMin) - 1));
+    const QRect r(QPoint(int(xMin), int(-yMax)), QPoint(int(xMax) - 1, int(-yMin) - 1));
+    if (m_boxes.size() > 50000)
+        m_boxes.clear();
+    m_boxes.insert(text, r);
+    return r;
 }
 
+// То же, что maskExact, шаг в шаг, но числа и картинки букв (и с обводкой) берутся запомненные: от места на строке
+// они не зависят. Раскладка и рисование просят маски строк тысячи раз. Совпадение проверяет автотест fontMaskCached.
 FontFace::TextMask FontFace::mask(const QString &text, double stroke, const QString &anchorIn, double startX, double startY) const {
     QMutexLocker lock(&g_ft);
     TextMask out;
     FT_Face face = d->face;
-    const QList<Glyph> glyphs = layoutBasic(face, d->kerning, text);
+    const QList<Glyph> glyphs = layoutBasic(d.get(), text);
+    const FT_Int32 loadFlags = stroke != 0 ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
+    long position = 0, xMin = 0, xMax = 0, yMin = 0, yMax = 0;
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(position);
+        position += g.advance;
+        xMax = qMax(xMax, pixel(position));
+        const Impl::Metrics &m = d->glyph(g.index, loadFlags);
+        if (!m.ok || !m.boxOk)
+            return out;
+        xMax = qMax(xMax, long(m.box.xMax + px));
+        xMin = qMin(xMin, long(m.box.xMin + px));
+        yMax = qMax(yMax, long(m.box.yMax));
+        yMin = qMin(yMin, long(m.box.yMin));
+    }
+    const QString anchor = anchorIn.size() == 2 ? anchorIn : QStringLiteral("la");
+    long xAnchor = 0, yAnchor = 0;
+    if (!glyphs.isEmpty()) {
+        const char ax = anchor[0].toLatin1(), ay = anchor[1].toLatin1();
+        xAnchor = ax == 'm' ? pixel(position / 2) : ax == 'r' ? pixel(position) : 0;
+        const long asc = face->size->metrics.ascender, desc = face->size->metrics.descender;
+        yAnchor = ay == 'a' ? pixel(asc) : ay == 't' ? yMax : ay == 'm' ? pixel((asc + desc) / 2) : ay == 'b' ? yMin : ay == 'd' ? pixel(desc) : 0;
+    }
+    qint64 width = xMax - xMin, height = yMax - yMin;
+    const double xOffset = double(-xAnchor + xMin), yOffset = double(yAnchor - yMax);
+    width += qint64(std::ceil(stroke * 2 + startX));
+    height += qint64(std::ceil(stroke * 2 + startY));
+    out.offsetX = int(std::round(xOffset - stroke));
+    out.offsetY = int(std::round(yOffset - stroke));
+    out.image = QImage(int(qMax<qint64>(0, width)), int(qMax<qint64>(0, height)), QImage::Format_Grayscale8);
+    if (glyphs.isEmpty() || width <= 0 || height <= 0)
+        return out;
+    out.image.fill(0);
+    const FT_Fixed strokeFixed = FT_Fixed(std::round(stroke * 64));
+    long x = 0, bxMin = 0, byMax = 0;
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(x);
+        const Impl::Bitmap &b = d->bitmap(g.index, loadFlags | FT_LOAD_RENDER);
+        if (!b.ok)
+            return out;
+        byMax = qMax(byMax, long(b.top));
+        bxMin = qMin(bxMin, long(b.left + px));
+        x += g.advance;
+    }
+    x = long(std::round((double(-bxMin) + stroke + startX) * 64));
+    const long y = long(std::round((double(-byMax) + (-stroke) - startY) * 64));
+    const int W = out.image.width(), H = out.image.height();
+    for (const Glyph &g : glyphs) {
+        const long px = pixel(x), py = pixel(y);
+        const Impl::Bitmap &b = stroke != 0 ? d->stroked(g.index, loadFlags, strokeFixed) : d->bitmap(g.index, loadFlags | FT_LOAD_RENDER);
+        if (!b.ok)
+            break;
+        long yy = -(py + b.top);
+        const long xx = px + b.left;
+        if (b.gray && b.width > 0) {
+            long x0 = 0, x1 = long(b.width);
+            if (xx < 0)
+                x0 = -xx;
+            if (xx + x1 > W)
+                x1 = W - xx;
+            const unsigned char *source = reinterpret_cast<const unsigned char *>(b.pixels.constData());
+            for (int by = 0; by < b.rows; ++by, ++yy, source += b.width) {
+                if (yy < 0 || yy >= H)
+                    continue;
+                uchar *target = out.image.scanLine(int(yy)) + xx;
+                for (long k = x0; k < x1; ++k) {
+                    const unsigned int a = source[k];
+                    if (a > 0) {
+                        // буквы и обводки соседних букв накладываются друг на друга как полупрозрачные
+                        unsigned int tmp = target[k] * (255 - a) + 128;
+                        const unsigned int v = a + (((tmp >> 8) + tmp) >> 8);
+                        target[k] = target[k] > 0 ? uchar(v < 256 ? v : 255) : uchar(a);
+                    }
+                }
+            }
+        }
+        x += g.advance;
+    }
+    return out;
+}
+
+FontFace::TextMask FontFace::maskExact(const QString &text, double stroke, const QString &anchorIn, double startX, double startY) const {
+    QMutexLocker lock(&g_ft);
+    TextMask out;
+    FT_Face face = d->face;
+    const QList<Glyph> glyphs = layoutBasic(d.get(), text);
     FT_Int32 loadFlags = stroke != 0 ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
     // --- рамка текста и точка привязки (bounding_box_and_anchors) ---
     long position = 0, xMin = 0, xMax = 0, yMin = 0, yMax = 0;
@@ -305,7 +515,7 @@ FontFace::TextMask FontFace::maskRotated(const QString &text, double angle, doub
     QMutexLocker lock(&g_ft);
     TextMask out;
     FT_Face face = d->face;
-    const QList<Glyph> glyphs = layoutBasic(face, d->kerning, text);
+    const QList<Glyph> glyphs = layoutBasic(d.get(), text);
     if (glyphs.isEmpty())
         return out;
     const double rad = angle * 3.14159265358979323846 / 180.0, co = std::cos(rad), si = std::sin(rad);
@@ -459,7 +669,8 @@ std::shared_ptr<FontFace> fontAt(const QString &path, int size) {
     auto it = cache.constFind(key);
     if (it != cache.constEnd())
         return *it;
-    if (cache.size() > 256)
+    // (шрифт одного размера с запомненными буквами — десятки килобайт; одна глава просит сотни размеров)
+    if (cache.size() > 2048)
         cache.clear();
     auto f = FontFace::load(path, size);
     cache.insert(key, f);

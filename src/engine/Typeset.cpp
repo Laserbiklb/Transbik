@@ -1558,6 +1558,23 @@ Rendered render(const QString &textIn, const QString &path, const Geom &geomIn, 
 }
 // ------------------------------------------------------------------ новая раскладка в пузыре
 std::vector<float> edgeDistance(const Mask &free) {
+    // Всё свободно (рамка надписи): ближайшая занятая точка — край картинки прямо слева, справа, сверху или снизу,
+    // расстояние — целое число точек; общий расчёт даёт то же самое (проверено автотестом edgeDistanceFullRect)
+    if (!free.bits.empty() && std::all_of(free.bits.begin(), free.bits.end(), [](quint8 b) { return b != 0; })) {
+        const int W = free.w, H = free.h;
+        std::vector<float> out(size_t(W) * H);
+        for (int y = 0; y < H; ++y) {
+            const int dy = qMin(y + 1, H - y);
+            float *row = out.data() + size_t(y) * W;
+            for (int x = 0; x < W; ++x)
+                row[x] = float(qMin(dy, qMin(x + 1, W - x)));
+        }
+        return out;
+    }
+    return detail::edgeDistanceExact(free);
+}
+
+std::vector<float> detail::edgeDistanceExact(const Mask &free) {
     // Точное евклидово расстояние (Фельценсвальб — Хуттенлохер): сначала по столбцам, потом по строкам
     const int W = free.w, H = free.h;
     const float INF = 1e20f;

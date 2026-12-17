@@ -4709,6 +4709,73 @@ private slots:
         QCOMPARE(same->layout.font->size(), thick->layout.font->size());
     }
 
+    // Быстрый путь расстояния до края для рамки «всё свободно» даёт те же числа, что общий расчёт
+    void edgeDistanceFullRect() {
+        auto check = [](int w, int h) {
+            Typeset::Mask m;
+            m.w = w;
+            m.h = h;
+            m.bits.assign(size_t(w) * h, 1);
+            const auto fast = Typeset::edgeDistance(m), exact = Typeset::detail::edgeDistanceExact(m);
+            if (fast.size() != exact.size())
+                return false;
+            for (size_t i = 0; i < fast.size(); ++i)
+                if (fast[i] != exact[i])
+                    return false;
+            return true;
+        };
+        for (int w = 1; w <= 70; ++w)
+            for (int h = 1; h <= 70; ++h)
+                QVERIFY2(check(w, h), qPrintable(QString("%1×%2").arg(w).arg(h)));
+        quint32 seed = 12345;
+        auto next = [&](int lo, int hi) { seed = seed * 1664525u + 1013904223u; return lo + int((seed >> 8) % quint32(hi - lo + 1)); };
+        for (int i = 0; i < 300; ++i) {
+            const int w = next(1, 700), h = next(1, 700);
+            QVERIFY2(check(w, h), qPrintable(QString("%1×%2").arg(w).arg(h)));
+        }
+        QVERIFY(check(1, 2000) && check(2000, 1) && check(1200, 1800));
+        // не всё свободно — общий расчёт
+        Typeset::Mask m;
+        m.w = 30;
+        m.h = 20;
+        m.bits.assign(600, 1);
+        m.bits[205] = 0;
+        QVERIFY(Typeset::edgeDistance(m) == Typeset::detail::edgeDistanceExact(m));
+    }
+
+    // Маски строк с запомненными буквами — точка в точку как при загрузке каждой буквы заново
+    void fontMaskCached() {
+        QStringList files;
+        for (const QFileInfo &fi : QDir(QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts")).entryInfoList({"*.ttf", "*.otf"}, QDir::Files))
+            files << fi.absoluteFilePath();
+        const QString more = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (!more.isEmpty())
+            for (const QFileInfo &fi : QDir(more).entryInfoList({"*.ttf", "*.otf"}, QDir::Files))
+                files << fi.absoluteFilePath();
+        QVERIFY(!files.isEmpty());
+        const QStringList texts{"ЕЩЁ БЫ! НАВАЛИМСЯ НА НЕЁ!", "Hello, World ~ fjy", "Й", "ДЩЦ рдуфб", "AV Ta Wo Ty", "!", "Ё-моё…", "123 4567"};
+        const QStringList anchors{"ls", "ms", "rs", "la", "mm", "rd"};
+        int checked = 0;
+        for (const QString &file : files)
+            for (int size : {7, 13, 24, 41}) {
+                const auto font = fontAt(file, size);
+                QVERIFY(font);
+                for (int t = 0; t < texts.size(); ++t)
+                    for (double stroke : {0.0, 1.0, 2.5, 5.7}) {
+                        // одни и те же буквы дважды: второй раз — из запомненного
+                        for (int pass = 0; pass < 2; ++pass) {
+                            const QString &anchor = anchors[(t + pass) % anchors.size()];
+                            const double sx = pass ? 0.4 : 0.0, sy = pass ? 0.7 : 0.0;
+                            const auto a = font->mask(texts[t], stroke, anchor, sx, sy), b = font->maskExact(texts[t], stroke, anchor, sx, sy);
+                            QVERIFY2(a.image == b.image && a.offsetX == b.offsetX && a.offsetY == b.offsetY,
+                                     qPrintable(QString("%1 %2 «%3» обводка %4").arg(QFileInfo(file).fileName()).arg(size).arg(texts[t]).arg(stroke)));
+                            ++checked;
+                        }
+                    }
+            }
+        qInfo().noquote() << QString("сверено масок: %1, шрифтов: %2").arg(checked).arg(files.size());
+    }
+
     // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
     // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
     // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).

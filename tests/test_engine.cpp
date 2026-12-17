@@ -4574,6 +4574,37 @@ private slots:
         qInfo().noquote() << "трансформация против Photoshop, среднее отличие из 255 —" << report.join("; ");
     }
 
+    // Толстая обводка: обводки соседних строк сливаются, но между буквами строк — не меньше толщины обводки
+    // (решение 17 декабря; раньше обводка считалась дважды и буквы выходили почти вдвое мельче)
+    void strokeLinesMerge() {
+        const QString font = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf");
+        for (double stroke : {2.0, 4.0, 6.5}) {
+            Typeset::BubbleOptions o;
+            o.spacing = 1.2;
+            o.stroke = stroke;
+            const auto lay = Typeset::layoutFrame(QStringLiteral("ЕЩЁ БЫ! НАВАЛИМСЯ НА НЕЁ!"), font, QPointF(200, 100), QSizeF(110, 90), 0, o);
+            QVERIFY(lay);
+            QVERIFY(lay->layout.lines.size() >= 2);
+            const double cap = lay->layout.cap;
+            QList<double> tops = lay->tops;
+            if (tops.isEmpty())
+                for (int i = 0; i < lay->layout.lines.size(); ++i)
+                    tops << i * lay->layout.pitch;
+            for (int i = 1; i < tops.size(); ++i) {
+                const double step = tops[i] - tops[i - 1];
+                QVERIFY2(step >= cap * 1.1 + stroke - 1e-6, qPrintable(QString("обводка %1: шаг %2, высота букв %3").arg(stroke).arg(step).arg(cap)));
+            }
+            // без обводки буквы не больше, чем с ней, и разница — от ширины обводки, а не от шага строк
+            Typeset::BubbleOptions none = o;
+            none.stroke = 0;
+            const auto bare = Typeset::layoutFrame(QStringLiteral("ЕЩЁ БЫ! НАВАЛИМСЯ НА НЕЁ!"), font, QPointF(200, 100), QSizeF(110, 90), 0, none);
+            QVERIFY(bare);
+            QVERIFY(lay->layout.font->size() <= bare->layout.font->size());
+            QVERIFY2(lay->layout.font->size() >= bare->layout.font->size() * (stroke > 5 ? 0.6 : 0.75),
+                     qPrintable(QString("обводка %1: %2 против %3 без обводки").arg(stroke).arg(lay->layout.font->size()).arg(bare->layout.font->size())));
+        }
+    }
+
     // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
     // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
     // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).

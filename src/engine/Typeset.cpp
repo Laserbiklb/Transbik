@@ -2612,14 +2612,16 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
                 fixUnder = qMax(fixUnder, reach.second);
             }
         const double over = ext->second.first + fixOver, under = qMax(ext->second.second, anyUnder ? underGap(cap) + barThick(cap) : 0.0) + fixUnder;
-        const double pitch = qMax(cap * pitchK, cap * 1.1 + 2 * opt.stroke);
+        // Обводки соседних строк могут сливаться (как в оригиналах), но обводка строки не должна закрывать буквы
+        // другой строки: между буквами строк — не меньше одной толщины обводки (решение Дмитрия 17 декабря)
+        const double pitch = qMax(cap * pitchK, cap * 1.1 + opt.stroke);
         const double letter = font->length(letters) / qMax(1, int(letters.size())); // средняя ширина буквы этой фразы
         const double air = airK * letter + opt.stroke;
         // верх каждой строки: обычный шаг, а где паре строк нужно больше места (gapK) — больше
         std::vector<double> tops(size_t(n), 0.0);
         for (int i = 1; i < n; ++i) {
             const double k = int(gapK.size()) == n - 1 ? qMax(pitchK, gapK[size_t(i) - 1]) : pitchK;
-            tops[size_t(i)] = tops[size_t(i) - 1] + qMax(cap * k, cap * 1.1 + 2 * opt.stroke);
+            tops[size_t(i)] = tops[size_t(i) - 1] + qMax(cap * k, cap * 1.1 + opt.stroke);
         }
         const double bh = tops.back() + cap;
         const double top = cy - bh / 2.0;
@@ -2736,7 +2738,7 @@ static std::optional<BubbleLayout> layoutBubbleIn(const QString &marked, const Q
     // (для каждой пары соседних строк — свой ответ)
     auto needPitch = [&](const Cand &c) -> std::vector<double> {
         const auto font = fontAt(path, c.size);
-        const double gap = qMax(1.5, c.cap * 0.09) + 2 * opt.stroke;
+        const double gap = qMax(1.5, c.cap * 0.09) + opt.stroke; // обводки сливаются, буквы другой строки не закрываются
         std::vector<const Prof *> profs;
         for (int li = 0; li < c.br.lines.size(); ++li) {
             const QString &line = c.br.lines[li];

@@ -68,6 +68,7 @@ Item {
             required property string ru
             required property bool needs
             required property var errors
+            required property bool working
             property alias field: fld
             readonly property bool sel: Chapter.selected === n
             width: list.width
@@ -84,7 +85,7 @@ Item {
                     TText { anchors.verticalCenter: parent.verticalCenter; width: parent.width - 19; text: row.text; size: 12; color: Theme.faint; elide: Text.ElideRight }
                 }
                 TranslationField { id: fld; width: parent.width; n: row.n; ru: row.ru; kind: row.kind; needs: row.needs; selected: row.sel
-                    errors: row.errors
+                    errors: row.errors; working: row.working
                     onTabbed: (forward) => root.step(row.index, forward)
                     onSpellMenu: (err, sx, sy) => root.spellMenu(row.n, err, sx, sy) }
             }
@@ -101,13 +102,15 @@ Item {
     // «перевод съехал» после вставки, иначе — подсказка про ошибки (когда они есть)
     Rectangle {
         id: note
-        visible: Chapter.shiftNote.length > 0 || root.hasErrors
+        visible: Chapter.shiftNote.length > 0 || root.hasErrors || Chapter.method === "model"
         x: 14; y: list.count === 0 ? list.y + 40 : list.y + list.height + (Chapter.shiftNote.length > 0 ? 10 : 8)
         width: parent.width - 28; height: visible ? noteText.implicitHeight + 20 : 0
         radius: 8; color: Theme.raised
         TText { id: noteText; x: 12; y: 10; width: parent.width - 24; size: 12; color: Theme.dim; wrapMode: Text.WordWrap
             lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
-            text: Chapter.shiftNote.length > 0 ? Chapter.shiftNote : "Правая кнопка по подчёркнутому слову — варианты исправления и «Пропустить везде»." }
+            text: Chapter.shiftNote.length > 0 ? Chapter.shiftNote
+                : Chapter.method === "model" ? "Когда части готовы — совет: проверь фразы. Перед «Старт» программа сама выгрузит модель из LM Studio, чтобы памяти видеокарты хватило для Qwen."
+                : "Правая кнопка по подчёркнутому слову — варианты исправления и «Пропустить везде»." }
     }
 
     // Фразу выбрали на странице — её поле перевода получает фокус (сразу печатать)

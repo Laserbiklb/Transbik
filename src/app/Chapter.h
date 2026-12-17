@@ -1,6 +1,7 @@
 #pragma once
 #include "core/Project.h"
 #include "PhraseList.h"
+#include "core/ModelApi.h"
 #include <atomic>
 #include <memory>
 #include <QAbstractListModel>
@@ -60,6 +61,14 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(bool spellOn READ spellOn NOTIFY spellChanged)
     Q_PROPERTY(int spellCount READ spellCount NOTIFY spellChanged)
     Q_PROPERTY(QVariantList spellList READ spellList NOTIFY spellChanged)
+    // Перевод моделью: связь ({name, status: unknown|checking|ok|error, line, error}), части
+    // ([{title, sub, state: ""|wait|work|done|error}]), сколько фраз и страниц возьмёт «Перевести моделью»
+    Q_PROPERTY(QVariantMap modelState READ modelState NOTIFY modelChanged)
+    Q_PROPERTY(QVariantList modelParts READ modelParts NOTIFY modelChanged)
+    Q_PROPERTY(int modelTodo READ modelTodo NOTIFY modelChanged)
+    Q_PROPERTY(int modelTodoPages READ modelTodoPages NOTIFY modelChanged)
+    Q_PROPERTY(bool modelRunning READ modelRunning NOTIFY modelChanged)
+    Q_PROPERTY(QString method READ method WRITE setMethod NOTIFY methodChanged)   // chatgpt | model (настройка translate/method)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
 public:
     enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole };   // state: "" | waiting | working
@@ -155,6 +164,15 @@ public:
     Q_INVOKABLE void ignoreWord(const QString &word);
     // Ошибка из списка «Ошибки в главе»: открыть страницу фразы, выбрать её, подсказка внизу
     Q_INVOKABLE void showSpellError(int n, const QString &word);
+    QVariantMap modelState() const { return m_modelState; }
+    QVariantList modelParts() const;
+    int modelTodo() const;
+    int modelTodoPages() const;
+    bool modelRunning() const { return m_modelRunning; }
+    QString method() const;
+    void setMethod(const QString &m);
+    Q_INVOKABLE void checkModel();              // связь с моделью (адрес и ключ — из настроек)
+    Q_INVOKABLE QString translateModel();       // «Перевести моделью»: фразы без перевода; пусто — началось
     // Текст для ChatGPT — в буфер обмена: выбранная часть или (onlyMissing) все фразы без перевода одной частью.
     // Внизу окна — что скопировано. Пусто — скопировано; иначе почему нет.
     Q_INVOKABLE QString copyText(bool onlyMissing);
@@ -190,6 +208,8 @@ signals:
     void pastedChanged();
     void shiftNoteChanged();
     void spellChanged();
+    void modelChanged();
+    void methodChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -226,6 +246,18 @@ private:
     QSet<int> m_copied;                         // номера последнего скопированного текста (хранится в проекте)
     QString m_copiedName;                       // «части 2» или «текста „Только без перевода“»
     QSet<int> m_foreign;                        // последняя вставка: фразы получили строки не из скопированного текста
+    // Перевод моделью
+    struct ModelRun;
+    std::shared_ptr<ModelRun> m_run;
+    QVariantList m_runParts;                    // части последнего перевода и что с ними
+    bool m_modelRunning = false;
+    QVariantMap m_modelState;
+    ModelClient *m_model = nullptr, *m_modelCheck = nullptr;
+    QList<QList<ModelApi::Page>> modelBatches() const;
+    void modelNext();
+    void modelAnswered(bool ok, const QString &text, const QString &error);
+    void modelFinish(const QString &error, bool stopped = false);
+    void setWorking(const QSet<int> &numbers);
     // Проверка ошибок
     QVariantList m_spellList;
     QTimer m_spellTimer;                        // перевод поменялся — проверить (один раз за цикл событий)

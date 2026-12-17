@@ -110,6 +110,7 @@ Rectangle {
                 required property string ru
                 required property bool needs
                 required property var errors
+                required property bool working
                 readonly property bool sel: Chapter.selected === n
                 readonly property bool shown: root.match(row)
                 property alias field: fld
@@ -134,7 +135,7 @@ Rectangle {
                         width: root.ruW; height: parent.height
                         TranslationField { id: fld; table: true; width: parent.width - 14; anchors.verticalCenter: parent.verticalCenter
                             n: row.n; ru: row.ru; kind: row.kind; needs: row.needs; selected: row.sel
-                            errors: row.errors
+                            errors: row.errors; working: row.working
                             onTabbed: (forward) => root.step(row.index, forward)
                             onSpellMenu: (err, sx, sy) => root.spellMenu(row.n, err, sx, sy) }
                     }

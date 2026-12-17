@@ -1,0 +1,45 @@
+"""Пробная «модель» для проверок перевода моделью: отвечает как LM Studio (OpenAI-совместимый доступ).
+Запуск: python3 tools/fake_model.py ПОРТ. Модель в запросе задаёт поведение:
+  qwen3-14b (или пусто) — переводит сразу;  slow — части без страницы 1 отвечают через 60 с (снимок «переводится…»);
+  skip — в ответе на часть пропускает второй номер (программа должна спросить его ещё раз);
+  badkey — ошибка 401;  junk — ответ не списком."""
+import json, re, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+RU = {"WAIT UP!": "ПОДОЖДИ!", "WE'RE GOING TO BE LATE AGAIN.": "МЫ ОПЯТЬ ОПОЗДАЕМ.", "SPLASH": "ПЛЮХ", "LOOK AT THE SKY.": "ПОСМОТРИ НА НЕБО.",
+      "SO WHAT?": "И ЧТО?", "IT'S GOING TO POUR.": "СЕЙЧАС ХЛЫНЕТ.", "CLOSED": "-", "HEY! WHERE ARE YOU GOING?!": "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!",
+      "IT'S ABOUT TO RAIN...": "ДОЖДЬ ВОТ-ВОТ НАЧНЁТСЯ...", "BOOM!": "БУМ!", "I KNOW. I'LL BE QUICK.": "ЗНАЮ. Я БЫСТРО."}
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        if self.path.endswith("/v1/models"):
+            return self.send(200, {"object": "list", "data": [{"id": "qwen3-14b"}, {"id": "gemma-3-12b"}]})
+        if self.path.endswith("/api/v0/models"):
+            return self.send(200, {"data": [{"id": "qwen3-14b", "type": "llm", "state": "loaded"}, {"id": "gemma-3-12b", "type": "llm", "state": "not-loaded"}]})
+        self.send(404, {"error": "нет"})
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        model = body.get("model", "")
+        if model == "badkey":
+            return self.send(401, {"error": {"message": "Invalid API key"}})
+        user = body["messages"][1]["content"]
+        if model == "slow" and "=== Страница 1 ===" not in user:
+            time.sleep(60)   # первая часть — сразу, остальные — долго
+        if model == "junk":
+            return self.send(200, {"choices": [{"message": {"content": "Извини, я не могу это перевести."}}]})
+        lines = []
+        for l in user.splitlines():
+            m = re.match(r"^(\d+)\. (?:\[ЗВУК\] )?(.*)$", l)
+            if m:
+                lines.append(f"{m.group(1)}. {RU.get(m.group(2), m.group(2).lower().capitalize() + ' (ru)')}")
+        if model == "skip" and len(lines) > 1:
+            lines.pop(1)   # пропустить второй номер (повторный вопрос — только о нём, одной строкой)
+        text = "<think>Перевожу аккуратно.</think>\n" + "\n".join(lines)
+        self.send(200, {"choices": [{"message": {"role": "assistant", "content": text}}]})
+
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 18734), H).serve_forever()

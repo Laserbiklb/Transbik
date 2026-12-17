@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Transbik
 
-// Настройки → Перевод. «Моделью», «Язык оригинала» и «Модель» погашены, пока этих функций нет.
+// Настройки → Перевод. «Язык оригинала» и «Перед Qwen» погашены, пока этих функций нет.
 Grid {
     id: page
     readonly property bool wide: width >= 1000   // узкое окно — карточки в одну колонку
@@ -13,6 +13,9 @@ Grid {
     property string prompt: App.setting("translate/prompt", "")
     property bool spellOn: App.setting("spell/on", true)
     property var words: App.setting("spell/words", [])
+    property string method: App.setting("translate/method", "chatgpt")
+    property string url: App.setting("model/url", "")
+    property string modelName: App.setting("model/name", "")
     Connections {
         target: App
         function onSettingChanged(key) {
@@ -20,6 +23,9 @@ Grid {
             if (key === "translate/prompt") page.prompt = App.setting(key, "")
             if (key === "spell/on") page.spellOn = App.setting(key, true)
             if (key === "spell/words") page.words = App.setting(key, [])
+            if (key === "translate/method") page.method = App.setting(key, "chatgpt")
+            if (key === "model/url") page.url = App.setting(key, "")
+            if (key === "model/name") page.modelName = App.setting(key, "")
         }
     }
     spacing: 16
@@ -34,8 +40,9 @@ Grid {
                 label: "Способ"
                 Segmented {
                     itemHeight: 28
-                    items: [{ text: "Через ChatGPT", value: "chatgpt" }, { text: "Моделью", value: "model", on: false }]
-                    value: "chatgpt"
+                    items: [{ text: "Через ChatGPT", value: "chatgpt" }, { text: "Моделью", value: "model" }]
+                    value: page.method === "model" ? "model" : "chatgpt"
+                    onPicked: (v) => { if (!Chapter.busy) App.setSetting("translate/method", v) }
                 }
             }
             SettingsRow {
@@ -67,17 +74,41 @@ Grid {
         }
         SettingsCard {
             title: "Модель"
-            opacity: 0.45; enabled: false
-            SettingsRow { label: "Адрес"; TField { width: page.colWidth - 40 - 108; text: "http://127.0.0.1:1234/v1" } }
-            SettingsRow { label: "Модель"; TField { width: page.colWidth - 40 - 108; placeholderText: "пусто — загруженная" } }
+            // адрес любого сервиса с OpenAI-совместимым доступом; пусто — LM Studio на этом компьютере
+            SettingsRow { label: "Адрес"; TField { width: page.colWidth - 40 - 108; text: page.url.length > 0 ? page.url : "http://127.0.0.1:1234/v1"
+                onEditingFinished: App.setSetting("model/url", text.trim() === "http://127.0.0.1:1234/v1" ? "" : text.trim()) } }
+            SettingsRow { label: "Модель"; TField { width: page.colWidth - 40 - 108; text: page.modelName; placeholderText: "пусто — загруженная"
+                onEditingFinished: App.setSetting("model/name", text.trim()) } }
             SettingsRow {
                 label: "Ключ"
-                TField { width: 220; echoMode: TextInput.Password }
+                TField { width: 220; echoMode: TextInput.Password; placeholderText: "не нужен"; text: App.secret("model/key")
+                    onEditingFinished: App.setSecret("model/key", text) }
                 TText { anchors.verticalCenter: parent.verticalCenter; text: "только для платных сервисов"; size: 12; color: Theme.faint }
             }
-            SettingsRow { label: ""; TButton { text: "Проверить"; icon: Icons.check } }
+            SettingsRow {
+                label: ""
+                readonly property var st: Chapter.modelState
+                TButton { text: "Проверить"; icon: Icons.check; on: parent.parent.st.status !== "checking"; onClicked: Chapter.checkModel() }
+                Row {
+                    visible: parent.parent.st.status !== undefined && parent.parent.st.status !== "unknown"
+                    anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                    readonly property var st: parent.parent.st
+                    Spinner { visible: parent.st.status === "checking"; anchors.verticalCenter: parent.verticalCenter; size: 10 }
+                    Rectangle { visible: parent.st.status !== "checking"; anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3
+                        color: parent.st.status === "ok" ? Theme.ok : Theme.err }
+                    TText {
+                        anchors.verticalCenter: parent.verticalCenter; size: 12
+                        width: Math.min(implicitWidth, page.colWidth - 40 - 108 - 120); elide: Text.ElideRight
+                        color: parent.st.status === "ok" ? Theme.ok : parent.st.status === "error" ? Theme.err : Theme.faint
+                        text: parent.st.status === "checking" ? "проверяю…"
+                            : parent.st.status === "ok" ? parent.st.name + " отвечает" + (parent.st.model ? (parent.st.loaded ? " · загружена " : " · модель ") + parent.st.model : "")
+                            : (parent.st.line || "")
+                    }
+                }
+            }
             SettingsRow {
                 label: "Перед Qwen"
+                opacity: 0.45; enabled: false
                 TSwitch { anchors.verticalCenter: parent.verticalCenter; checked: true }
                 TText { anchors.verticalCenter: parent.verticalCenter; text: "Выгружать модель из LM Studio, чтобы хватило памяти" }
             }

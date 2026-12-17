@@ -3,6 +3,7 @@
 #include "core/Log.h"
 #include "core/Settings.h"
 #include "core/Translation.h"
+#include "core/ModelApi.h"
 #include "platform/WindowChrome.h"
 #include <QGuiApplication>
 #include <QScreen>
@@ -380,3 +381,11 @@ void App::setLineHeight(QQuickTextDocument *document, qreal px) {
 }
 
 QString App::defaultPrompt() const { return Translation::defaultPrompt(); }
+
+QString App::secret(const QString &key) const { return Secret::unprotect(m_settings->value(key).toString()); }
+
+void App::setSecret(const QString &key, const QString &plain) {
+    if (plain.trimmed() == secret(key))
+        return;
+    m_settings->setValue(key, Secret::protect(plain.trimmed()));
+}

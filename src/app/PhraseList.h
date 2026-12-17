@@ -20,7 +20,7 @@ class PhraseList : public QAbstractListModel {
     Q_PROPERTY(bool missingOnly READ missingOnly WRITE setMissingOnly NOTIFY missingOnlyChanged)
 public:
     enum Role { NRole = Qt::UserRole + 1, KindRole, TextRole, ScoreRole, XRole, YRole, WRole, HRole, ClsRole, ManualRole, ReadingRole, FreshRole,
-                RuRole, NeedsRole, PageRole, ErrorsRole };
+                RuRole, NeedsRole, PageRole, ErrorsRole, WorkingRole };
     explicit PhraseList(QObject *parent = nullptr) : QAbstractListModel(parent) {}
     int rowCount(const QModelIndex & = {}) const override { return int(m_items.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
@@ -39,6 +39,8 @@ public:
     // Ошибки в переводе фразы (роль errors: [{o, l, kind, what, fix}]); refreshErrors — проверка что-то нашла
     void setErrorsSource(std::function<QVariantList(const Project::Phrase &)> f) { m_errors = std::move(f); }
     void refreshErrors();
+    // Фразы, которые сейчас переводит модель (роль working — «переводится…»)
+    void setWorking(const QSet<int> &numbers);
     Q_INVOKABLE int indexOf(int n) const;
     Q_INVOKABLE QVariantMap get(int row) const;
 
@@ -57,4 +59,5 @@ private:
     bool m_missingOnly = false, m_sfxTranslate = true;
     QHash<QString, int> m_pages;
     std::function<QVariantList(const Project::Phrase &)> m_errors;
+    QSet<int> m_working;
 };

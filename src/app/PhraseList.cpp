@@ -22,6 +22,7 @@ QVariant PhraseList::data(const QModelIndex &index, int role) const {
     case NeedsRole: return needs(p);
     case PageRole: return m_pages.value(p.pid);
     case ErrorsRole: return m_errors ? m_errors(p) : QVariantList();
+    case WorkingRole: return m_working.contains(p.n);
     default: return {};
     }
 }
@@ -29,7 +30,7 @@ QVariant PhraseList::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> PhraseList::roleNames() const {
     return {{NRole, "n"}, {KindRole, "kind"}, {TextRole, "text"}, {ScoreRole, "score"}, {XRole, "bx"}, {YRole, "by"},
             {WRole, "bw"}, {HRole, "bh"}, {ClsRole, "cls"}, {ManualRole, "manual"},
-            {ReadingRole, "reading"}, {FreshRole, "fresh"}, {RuRole, "ru"}, {NeedsRole, "needs"}, {PageRole, "page"}, {ErrorsRole, "errors"}};
+            {ReadingRole, "reading"}, {FreshRole, "fresh"}, {RuRole, "ru"}, {NeedsRole, "needs"}, {PageRole, "page"}, {ErrorsRole, "errors"}, {WorkingRole, "working"}};
 }
 
 bool PhraseList::needs(const Project::Phrase &p) const { return Translation::needs(p, m_sfxTranslate); }
@@ -129,10 +130,18 @@ QVariantMap PhraseList::get(int row) const {
     return {{"n", p.n}, {"kind", p.kind}, {"text", p.en}, {"score", p.score}, {"bx", p.x}, {"by", p.y}, {"bw", p.w}, {"bh", p.h},
             {"cls", p.cls}, {"manual", p.manual},
             {"reading", m_reading.contains(p.n)}, {"fresh", m_fresh.contains(p.n)},
-            {"ru", p.ru}, {"needs", needs(p)}, {"page", m_pages.value(p.pid)}, {"errors", m_errors ? m_errors(p) : QVariantList()}};
+            {"ru", p.ru}, {"needs", needs(p)}, {"page", m_pages.value(p.pid)}, {"errors", m_errors ? m_errors(p) : QVariantList()}, {"working", m_working.contains(p.n)}};
 }
 
 void PhraseList::refreshErrors() {
     if (!m_items.isEmpty())
         emit dataChanged(index(0), index(int(m_items.size()) - 1), {ErrorsRole});
+}
+
+void PhraseList::setWorking(const QSet<int> &numbers) {
+    if (numbers == m_working)
+        return;
+    m_working = numbers;
+    if (!m_items.isEmpty())
+        emit dataChanged(index(0), index(int(m_items.size()) - 1), {WorkingRole});
 }

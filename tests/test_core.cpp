@@ -18,6 +18,7 @@
 #include "core/Thumbs.h"
 #include "core/Translation.h"
 #include "core/Spell.h"
+#include "core/ModelApi.h"
 #include <QUrlQuery>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -138,6 +139,71 @@ public:
         });
     }
     QString url() const { return QStringLiteral("http://127.0.0.1:%1/v2/check").arg(server.serverPort()); }
+};
+
+// Пробная «модель» с OpenAI-совместимым доступом: /models, /api/v0/models (как у LM Studio), /chat/completions
+class FakeModel : public QObject {
+public:
+    QTcpServer server;
+    QList<QJsonObject> asked;          // тела запросов /chat/completions
+    QStringList auth;                  // заголовок Authorization каждого запроса
+    int status = 200;
+    bool garbage = false;              // отвечать не JSON
+    bool slow = false;                 // не отвечать (для «Стопа»)
+    std::function<QString(const QString &user)> reply;
+    FakeModel() {
+        server.listen(QHostAddress::LocalHost);
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *s = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [this, s, buf] {
+                    *buf += s->readAll();
+                    const int end = int(buf->indexOf("\r\n\r\n"));
+                    if (end < 0)
+                        return;
+                    qsizetype len = 0;
+                    QString a;
+                    const QList<QByteArray> head = buf->left(end).split('\n');
+                    for (const QByteArray &l : head) {
+                        if (l.toLower().startsWith("content-length:"))
+                            len = l.mid(15).trimmed().toLongLong();
+                        if (l.toLower().startsWith("authorization:"))
+                            a = QString::fromUtf8(l.mid(14).trimmed());
+                    }
+                    if (buf->size() < end + 4 + len)
+                        return;
+                    const QString path = QString::fromLatin1(head.value(0).split(' ').value(1));
+                    const QByteArray body = buf->mid(end + 4, len);
+                    buf->clear();
+                    auth << a;
+                    if (slow)
+                        return;
+                    QByteArray out;
+                    int code = status;
+                    if (path.endsWith("/v1/models"))
+                        out = R"({"object":"list","data":[{"id":"qwen3-14b"},{"id":"gemma-3-12b"}]})";
+                    else if (path.endsWith("/api/v0/models"))
+                        out = R"({"data":[{"id":"qwen3-14b","type":"llm","state":"loaded"},{"id":"gemma-3-12b","type":"llm","state":"not-loaded"},{"id":"nomic","type":"embeddings","state":"loaded"}]})";
+                    else if (path.endsWith("/v1/chat/completions")) {
+                        const QJsonObject j = QJsonDocument::fromJson(body).object();
+                        asked << j;
+                        const QString user = j.value("messages").toArray().at(1).toObject().value("content").toString();
+                        out = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", reply(user)}}}}}}}).toJson();
+                    } else
+                        code = 404;
+                    if (garbage)
+                        out = "<html>not a model</html>";
+                    if (code != 200)
+                        out = R"({"error":{"message":"bad key"}})";
+                    s->write("HTTP/1.1 " + QByteArray::number(code) + " X\r\nContent-Type: application/json\r\nContent-Length: "
+                             + QByteArray::number(out.size()) + "\r\nConnection: close\r\n\r\n" + out);
+                    s->disconnectFromHost();
+                });
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url() const { return QStringLiteral("127.0.0.1:%1").arg(server.serverPort()); }
 };
 
 class TestCore : public QObject {
@@ -353,6 +419,151 @@ private slots:
     // ---- Дополнение CUDA ----
     // Распаковка архивов по частям: без сжатия, deflate (больше одного куска на входе и выходе), zip64,
     // порча данных (CRC), не архив, нет нужной записи, ненужные записи пропускаются
+    // ---- Перевод моделью ----
+    // Сверка со старым Transbik (tests/golden/model.json, tools/old_model_gen.py): адрес, инструкция, пачки,
+    // текст для модели, разбор ответа и чистка перевода на 200 случайных главах
+    void modelLikeOldTransbik() {
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/model.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject g = QJsonDocument::fromJson(f.readAll()).object();
+        QCOMPARE(ModelApi::systemPrompt(), g.value("system").toString());
+        const QJsonObject bases = g.value("base").toObject();
+        for (auto it = bases.begin(); it != bases.end(); ++it)
+            QVERIFY2(ModelApi::base(it.key()) == it.value().toString(), qPrintable(it.key() + " → " + ModelApi::base(it.key())));
+        int n = 0;
+        for (const QJsonValue &cv : g.value("cases").toArray()) {
+            const QJsonObject c = cv.toObject();
+            QList<ModelApi::Page> pages;
+            int pn = 0;
+            for (const QJsonValue &pv : c.value("pages").toArray()) {
+                ModelApi::Page p{++pn, {}};
+                for (const QJsonValue &iv : pv.toArray()) {
+                    Project::Phrase ph;
+                    ph.n = iv["n"].toInt();
+                    ph.kind = iv["kind"].toString();
+                    ph.en = iv["en"].toString();
+                    p.phrases << ph;
+                }
+                pages << p;
+            }
+            const QList<QList<ModelApi::Page>> b = ModelApi::batches(pages);
+            const QJsonArray wantB = c.value("batches").toArray(), wantT = c.value("texts").toArray();
+            QCOMPARE(b.size(), wantB.size());
+            for (int i = 0; i < b.size(); ++i) {
+                QJsonArray idx;
+                for (const ModelApi::Page &p : b[i])
+                    idx << p.number - 1;
+                QCOMPARE(idx, wantB[i].toArray());
+                QCOMPARE(ModelApi::userText(b[i]), wantT[i].toString());
+            }
+            QSet<int> want;
+            for (const QJsonValue &w : c.value("want").toArray())
+                want << w.toInt();
+            const QHash<int, QString> got = ModelApi::numbered(ModelApi::stripThink(c.value("answer").toString()), want);
+            const QJsonObject wantGot = c.value("got").toObject(), wantClean = c.value("clean").toObject();
+            QCOMPARE(got.size(), wantGot.size());
+            for (auto it = got.cbegin(); it != got.cend(); ++it) {
+                QCOMPARE(it.value(), wantGot.value(QString::number(it.key())).toString());
+                QCOMPARE(ModelApi::clean(it.value()), wantClean.value(QString::number(it.key())).toString());
+            }
+            ++n;
+        }
+        qInfo().noquote() << QStringLiteral("перевод моделью: %1 глав совпали со старым Transbik").arg(n);
+        QCOMPARE(ModelApi::serviceName(""), QStringLiteral("LM Studio"));
+        QCOMPARE(ModelApi::serviceName("http://localhost:11434"), QStringLiteral("Ollama"));
+        QCOMPARE(ModelApi::serviceName("https://openrouter.ai/api/v1"), QStringLiteral("OpenRouter"));
+        QCOMPARE(ModelApi::maxTokens(30), 6100);
+        QCOMPARE(ModelApi::maxTokens(200), 12000);
+    }
+    static bool modelWait(bool &done, int ms = 10000) {
+        QElapsedTimer t;
+        t.start();
+        while (!done && t.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done;
+    }
+    void modelClient() {
+        FakeModel fake;
+        fake.reply = [](const QString &user) {
+            QString out = "<think>думаю…\n1. не это</think>\n";
+            for (const QString &l : user.split('\n'))
+                if (!l.startsWith("===") && !l.isEmpty())
+                    out += l.section('.', 0, 0) + ". ПЕРЕВОД\n";
+            return out;
+        };
+        ModelClient c;
+        ModelApi::Config cfg{fake.url(), "", "", ""};
+        bool done = false, ok = false;
+        QStringList models, loaded;
+        QString error, text;
+        bool lm = false;
+        connect(&c, &ModelClient::checked, this, [&](bool o, const QStringList &m, const QStringList &l, bool isLm, const QString &e) { done = true; ok = o; models = m; loaded = l; lm = isLm; error = e; });
+        connect(&c, &ModelClient::answered, this, [&](bool o, const QString &t, const QString &e) { done = true; ok = o; text = t; error = e; });
+        c.check(cfg);
+        QVERIFY(modelWait(done));
+        QVERIFY2(ok, qPrintable(error));
+        QCOMPARE(models, (QStringList{"qwen3-14b", "gemma-3-12b"}));
+        QCOMPARE(loaded, QStringList{"qwen3-14b"});                        // загружена; не модель текста — не считается
+        QVERIFY(lm);                                                       // ответил на запрос LM Studio
+        // перевод: инструкция, температура, предел ответа, без «думающей» части
+        done = false;
+        c.ask({fake.url(), "qwen3-14b", "", ""}, "=== Страница 1 ===\n5. HEY\n6. [ЗВУК] BOOM", 2);
+        QVERIFY(modelWait(done));
+        QVERIFY2(ok, qPrintable(error));
+        QCOMPARE(text, QStringLiteral("5. ПЕРЕВОД\n6. ПЕРЕВОД"));
+        const QJsonObject body = fake.asked.last();
+        QCOMPARE(body.value("model").toString(), QStringLiteral("qwen3-14b"));
+        QCOMPARE(body.value("temperature").toDouble(), 0.3);
+        QCOMPARE(body.value("max_tokens").toInt(), 2740);
+        QCOMPARE(body.value("messages").toArray().at(0).toObject().value("content").toString(), ModelApi::systemPrompt());
+        QVERIFY(fake.auth.last().isEmpty());                               // без ключа — без заголовка
+        // ключ и своя инструкция
+        done = false;
+        c.ask({fake.url(), "", "sk-123", "Своя инструкция"}, "1. A", 1);
+        QVERIFY(modelWait(done));
+        QCOMPARE(fake.auth.last(), QStringLiteral("Bearer sk-123"));
+        QCOMPARE(fake.asked.last().value("messages").toArray().at(0).toObject().value("content").toString(), QStringLiteral("Своя инструкция"));
+        QVERIFY(!fake.asked.last().contains("model"));                     // пусто — та, что загружена
+        // сервис не принял ключ
+        fake.status = 401;
+        done = false;
+        c.ask(cfg, "1. A", 1);
+        QVERIFY(modelWait(done));
+        QVERIFY(!ok);
+        QVERIFY2(error.startsWith(QStringLiteral("Сервис не принял ключ (ошибка 401)")) && error.contains("bad key"), qPrintable(error));
+        // по адресу отвечает не модель
+        fake.status = 200;
+        fake.garbage = true;
+        done = false;
+        c.check(cfg);
+        QVERIFY(modelWait(done));
+        QVERIFY(!ok && error.startsWith(QStringLiteral("По этому адресу отвечает не модель")));
+        fake.garbage = false;
+        // «Стоп» — без ответа и без ошибки
+        fake.slow = true;
+        done = false;
+        c.ask(cfg, "1. A", 1);
+        QTest::qWait(200);
+        QVERIFY(c.busy());
+        c.stop();
+        QTest::qWait(300);
+        QVERIFY(!done && !c.busy());
+        // нет связи (порт закрыт) — подсказка про LM Studio для своего компьютера
+        QTcpServer dead;
+        dead.listen(QHostAddress::LocalHost);
+        const quint16 port = dead.serverPort();
+        dead.close();
+        done = false;
+        c.check({QStringLiteral("http://127.0.0.1:%1/v1").arg(port), "", "", ""});
+        QVERIFY(modelWait(done));
+        QVERIFY2(!ok && error.contains(QStringLiteral("Developer → Start server")), qPrintable(error));
+        // ключ: хранится не открытым текстом, читается обратно
+        const QString stored = Secret::protect("sk-секрет");
+        QVERIFY(!stored.contains("sk-") && !stored.isEmpty());
+        QCOMPARE(Secret::unprotect(stored), QStringLiteral("sk-секрет"));
+        QVERIFY(Secret::protect("").isEmpty() && Secret::unprotect("").isEmpty());
+    }
+
     // ---- Проверка ошибок ----
     static bool spellWait(SpellChecker &sc, int ms = 20000) {
         QElapsedTimer t;

@@ -60,6 +60,8 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
     });
     // подписи частей зависят от фраз (их число и страницы) и от того, переводятся ли звуки
     connect(this, &Chapter::phrasesChanged, this, &Chapter::partsChanged);
+    connect(this, &Chapter::phrasesChanged, this, &Chapter::modelChanged);
+    connect(this, &Chapter::sfxChanged, this, &Chapter::modelChanged);
     connect(this, &Chapter::sfxChanged, this, &Chapter::partsChanged);
     connect(&m_prints, &QFutureWatcher<Prints>::finished, this, [this] {
         const Prints r = m_prints.result();
@@ -81,6 +83,8 @@ void Chapter::init(Settings *settings) {
             m_spellTimer.start();
         if (key == QLatin1String("translate/perPart"))
             emit partsChanged();
+        if (key == QLatin1String("translate/method"))
+            emit methodChanged();
     });
     // Проверка ошибок: проверенные тексты и словарь — в data/cache (можно удалить без потерь)
     SpellChecker *sc = SpellChecker::instance();
@@ -234,6 +238,9 @@ void Chapter::startPrints(const QList<Project::Page> &pages) {
 void Chapter::close() {
     if (!isOpen())
         return;
+    if (m_modelRunning) // перевод моделью: готовые части уже записаны
+        stop();
+    m_runParts.clear();
     if (m_busy) { // глава закрывается — работа останавливается, найденное до этого остаётся
         if (m_cancel)
             m_cancel->store(true);
@@ -711,6 +718,11 @@ QString Chapter::findText(bool everything) {
 }
 
 void Chapter::stop() {
+    if (m_modelRunning) {   // перевод моделью: готовые части остаются
+        m_model->stop();
+        modelFinish({}, true);
+        return;
+    }
     if (m_busy && m_cancel)
         m_cancel->store(true);
 }
@@ -1519,4 +1531,301 @@ void Chapter::showSpellError(int n, const QString &word) {
         setPage(page);
     setSelected(n);
     setMessage(QStringLiteral("Ошибка в № %1: «%2» — правая кнопка по слову").arg(n).arg(word));
+}
+
+// ---------------------------------------------------------------- Перевод моделью
+
+namespace {
+ModelApi::Config modelConfig(Settings *s) {
+    ModelApi::Config c;
+    if (!s)
+        return c;
+    c.url = s->value(QStringLiteral("model/url")).toString();
+    c.model = s->value(QStringLiteral("model/name")).toString();
+    c.key = Secret::unprotect(s->value(QStringLiteral("model/key")).toString());
+    c.system = s->value(QStringLiteral("translate/prompt")).toString();   // своё задание — для ChatGPT и модели
+    return c;
+}
+}
+
+struct Chapter::ModelRun {
+    QList<QList<ModelApi::Page>> batches;
+    int k = 0;                      // какая часть переводится
+    int done = 0, total = 0, matched = 0;
+    QList<int> missing;
+    bool retry = false;             // идёт повторный вопрос о пропущенных номерах
+    QHash<int, QString> got;        // ответ по текущей части
+    bool remembered = false;        // шаг истории «Перевод моделью» уже есть
+    QElapsedTimer timer;
+};
+
+QList<QList<ModelApi::Page>> Chapter::modelBatches() const {
+    QList<ModelApi::Page> pages;
+    for (int i = 0; i < m_pids.size(); ++i) {
+        ModelApi::Page p{i + 1, {}};
+        for (const Project::Phrase &f : pagePhraseList(i))
+            if (Translation::needs(f, sfxTranslate()) && !f.en.trimmed().isEmpty() && f.ru.isEmpty())
+                p.phrases << f;
+        pages << p;
+    }
+    return ModelApi::batches(pages);
+}
+
+int Chapter::modelTodo() const {
+    int n = 0;
+    for (const auto &b : modelBatches())
+        for (const ModelApi::Page &p : b)
+            n += int(p.phrases.size());
+    return n;
+}
+
+int Chapter::modelTodoPages() const {
+    int n = 0;
+    for (const auto &b : modelBatches())
+        n += int(b.size());
+    return n;
+}
+
+namespace {
+QVariantMap partInfo(int k, const QList<ModelApi::Page> &b, const QString &state) {
+    int n = 0;
+    for (const ModelApi::Page &p : b)
+        n += int(p.phrases.size());
+    const int a = b.first().number, z = b.last().number;
+    return {{"title", QStringLiteral("Часть %1").arg(k + 1)}, {"count", n}, {"pages", int(b.size())},
+            {"sub", QStringLiteral("%1 · %2").arg(a == z ? QStringLiteral("стр. %1").arg(a) : QStringLiteral("стр. %1–%2").arg(a).arg(z),
+                                                   QStringLiteral("%1 %2").arg(n).arg(Translation::plural(n, QStringLiteral("фраза"), QStringLiteral("фразы"), QStringLiteral("фраз"))))},
+            {"state", state}};
+}
+}
+
+QString Chapter::method() const {
+    return m_settings && m_settings->value(QStringLiteral("translate/method")).toString() == QLatin1String("model") ? QStringLiteral("model") : QStringLiteral("chatgpt");
+}
+
+void Chapter::setMethod(const QString &m) {
+    if (m_settings && m != method())
+        m_settings->setValue(QStringLiteral("translate/method"), m == QLatin1String("model") ? QStringLiteral("model") : QStringLiteral("chatgpt"));
+}
+
+QVariantList Chapter::modelParts() const {
+    if (!m_runParts.isEmpty())
+        return m_runParts;   // последний перевод: что с какой частью
+    QVariantList out;
+    const auto b = modelBatches();
+    for (int k = 0; k < b.size(); ++k)
+        out << partInfo(k, b[k], QString());
+    return out;
+}
+
+void Chapter::setWorking(const QSet<int> &numbers) {
+    m_pagePhrases.setWorking(numbers);
+    m_allPhrases.setWorking(numbers);
+}
+
+void Chapter::checkModel() {
+    if (!m_modelCheck) {
+        m_modelCheck = new ModelClient(this);
+        connect(m_modelCheck, &ModelClient::checked, this, [this](bool ok, const QStringList &models, const QStringList &loaded, bool lmStudio, const QString &error) {
+            const ModelApi::Config c = modelConfig(m_settings);
+            QVariantMap st{{"name", lmStudio ? QStringLiteral("LM Studio") : ModelApi::serviceName(c.url)}};
+            if (!ok) {
+                st.insert("status", "error");
+                st.insert("line", error);
+                qInfo().noquote() << QStringLiteral("Модель: нет связи — %1").arg(error);
+            } else {
+                // модель — из настроек; пусто — та, что загружена (у LM Studio видно какая), иначе первая по адресу
+                QString name = c.model.trimmed();
+                if (name.isEmpty())
+                    name = !loaded.isEmpty() ? loaded.first() : models.value(0);
+                const bool isLoaded = loaded.contains(name);
+                st.insert("status", "ok");
+                st.insert("line", QStringLiteral("%1 · модель: %2%3").arg(ModelApi::base(c.url), name.isEmpty() ? QStringLiteral("нет") : name,
+                                                                           isLoaded ? QStringLiteral(" (загружена)") : QString()));
+                st.insert("models", models);
+                st.insert("model", name);
+                st.insert("loaded", isLoaded);
+                qInfo().noquote() << QStringLiteral("Модель: %1 отвечает, моделей %2, загружена %3").arg(st["name"].toString()).arg(models.size()).arg(loaded.join(", "));
+            }
+            m_modelState = st;
+            emit modelChanged();
+        });
+    }
+    const ModelApi::Config c = modelConfig(m_settings);
+    m_modelState = {{"name", ModelApi::serviceName(c.url)}, {"status", "checking"}, {"line", ModelApi::base(c.url)}};
+    emit modelChanged();
+    m_modelCheck->check(c);
+}
+
+QString Chapter::translateModel() {
+    if (!isOpen())
+        return QStringLiteral("Глава не открыта");
+    if (m_busy)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    auto run = std::make_shared<ModelRun>();
+    run->batches = modelBatches();
+    if (run->batches.isEmpty()) {
+        setMessage(QStringLiteral("Фраз без перевода нет — всё переведено."), true);
+        return {};
+    }
+    for (const auto &b : run->batches)
+        for (const ModelApi::Page &p : b)
+            run->total += int(p.phrases.size());
+    if (!m_model) {
+        m_model = new ModelClient(this);
+        connect(m_model, &ModelClient::answered, this, &Chapter::modelAnswered);
+    }
+    m_run = run;
+    m_runParts.clear();
+    for (int k = 0; k < run->batches.size(); ++k)
+        m_runParts << partInfo(k, run->batches[k], QStringLiteral("wait"));
+    clearPasted();
+    emit pastedChanged();
+    m_modelRunning = true;
+    run->timer.start();
+    setBusy(true, {});
+    m_busyTotal = run->total;
+    qInfo().noquote() << QStringLiteral("Перевод моделью: %1 фраз, частей %2, %3").arg(run->total).arg(run->batches.size()).arg(ModelApi::base(modelConfig(m_settings).url));
+    modelNext();
+    return {};
+}
+
+void Chapter::modelNext() {
+    ModelRun &r = *m_run;
+    const QList<ModelApi::Page> &b = r.batches[r.k];
+    QSet<int> nums;
+    for (const ModelApi::Page &p : b)
+        for (const Project::Phrase &f : p.phrases)
+            nums << f.n;
+    QVariantMap part = m_runParts[r.k].toMap();
+    part["state"] = QStringLiteral("work");
+    m_runParts[r.k] = part;
+    m_busyTitle = QStringLiteral("Перевожу моделью: часть %1 из %2 (%3). Локальная модель может думать несколько минут")
+                      .arg(r.k + 1).arg(r.batches.size()).arg(QStringLiteral("%1 %2").arg(nums.size()).arg(Translation::plural(int(nums.size()), QStringLiteral("фраза"), QStringLiteral("фразы"), QStringLiteral("фраз"))));
+    m_busyDone = r.done;
+    emit busyChanged();
+    emit modelChanged();
+    setWorking(nums);
+    r.retry = false;
+    r.got.clear();
+    m_model->ask(modelConfig(m_settings), ModelApi::userText(b), int(nums.size()));
+}
+
+void Chapter::modelAnswered(bool ok, const QString &text, const QString &error) {
+    if (!m_modelRunning || !m_run)
+        return;
+    ModelRun &r = *m_run;
+    if (!ok) {
+        modelFinish(error);
+        return;
+    }
+    const QList<ModelApi::Page> &b = r.batches[r.k];
+    QSet<int> want;
+    for (const ModelApi::Page &p : b)
+        for (const Project::Phrase &f : p.phrases)
+            if (!r.got.contains(f.n))
+                want << f.n;
+    const QHash<int, QString> got = ModelApi::numbered(text, want);
+    r.got.insert(got);
+    int items = 0;
+    for (const ModelApi::Page &p : b)
+        items += int(p.phrases.size());
+    QList<ModelApi::Page> again;
+    for (const ModelApi::Page &p : b) {
+        ModelApi::Page q{p.number, {}};
+        for (const Project::Phrase &f : p.phrases)
+            if (!r.got.contains(f.n))
+                q.phrases << f;
+        if (!q.phrases.isEmpty())
+            again << q;
+    }
+    int lost = 0;
+    for (const ModelApi::Page &p : again)
+        lost += int(p.phrases.size());
+    // часть номеров модель пропустила — спрашиваем только их, с той же страницей (один раз)
+    if (!r.retry && lost > 0 && lost < items) {
+        r.retry = true;
+        qInfo().noquote() << QStringLiteral("Перевод моделью: часть %1 — пропущено %2, спрашиваю ещё раз").arg(r.k + 1).arg(lost);
+        m_model->ask(modelConfig(m_settings), ModelApi::userText(again), lost);
+        return;
+    }
+    if (r.got.isEmpty()) {
+        modelFinish(QStringLiteral("Модель ответила не списком «номер. перевод». Попробуй другую модель или нажми ещё раз."));
+        return;
+    }
+    // первый готовый ответ — один шаг истории на весь перевод; «Отменить вставку» вернёт как было до модели
+    if (!r.remembered) {
+        remember(QStringLiteral("Перевод моделью"));
+        r.remembered = true;
+        m_pasteUndo.clear();
+    }
+    for (const ModelApi::Page &p : b)
+        for (const Project::Phrase &f : p.phrases) {
+            const int i = phraseIndex(f.n);
+            if (i < 0)
+                continue;
+            const auto it = r.got.constFind(f.n);
+            if (it == r.got.cend()) {
+                r.missing << f.n;
+                continue;
+            }
+            m_pasteUndo.insert(f.n, m_phrases[i].ru);
+            m_phrases[i].ru = ModelApi::clean(*it);
+            ++r.matched;
+        }
+    r.done += items;
+    QVariantMap part = m_runParts[r.k].toMap();
+    part["state"] = QStringLiteral("done");
+    m_runParts[r.k] = part;
+    const double secs = r.timer.elapsed() / 1000.0;
+    m_busyDone = r.done;
+    m_busyEta = r.done < r.total ? etaText(secs / r.done * (r.total - r.done)) : QString();
+    translationEdited();
+    save();   // перевод сохраняется после каждой части
+    qInfo().noquote() << QStringLiteral("Перевод моделью: часть %1 из %2 — %3 из %4 фраз, %5 с").arg(r.k + 1).arg(r.batches.size()).arg(r.got.size()).arg(items).arg(secs, 0, 'f', 1);
+    if (++r.k < r.batches.size())
+        modelNext();
+    else
+        modelFinish({});
+}
+
+void Chapter::modelFinish(const QString &error, bool stopped) {
+    if (!m_modelRunning)
+        return;
+    ModelRun &r = *m_run;
+    m_modelRunning = false;
+    if (r.k < m_runParts.size() && (stopped || !error.isEmpty())) {
+        QVariantMap part = m_runParts[r.k].toMap();
+        part["state"] = stopped ? QStringLiteral("wait") : QStringLiteral("error");
+        m_runParts[r.k] = part;
+    }
+    setWorking({});
+    setBusy(false);
+    QVariantList lines;
+    auto line = [&](const QString &t, bool dim) { lines << QVariantMap{{"text", t}, {"dim", dim}}; };
+    const QString count = QStringLiteral("Модель перевела %1 из %2 %3.").arg(r.matched).arg(r.total)
+                              .arg(Translation::plural(r.total, QStringLiteral("фразы"), QStringLiteral("фраз"), QStringLiteral("фраз")));
+    QString kind = QStringLiteral("ok");
+    if (!error.isEmpty()) {
+        kind = QStringLiteral("error");
+        line(error, false);
+        if (r.matched > 0)
+            line(count + QStringLiteral(" Готовые части остались."), true);
+        setMessage(error);
+    } else if (stopped) {
+        line(QStringLiteral("Остановлено. ") + count, false);
+        setMessage(QStringLiteral("Перевод моделью остановлен: ") + count.left(1).toLower() + count.mid(1));
+    } else {
+        line(count + (r.missing.isEmpty() ? QString() : QStringLiteral(" Без перевода остались: <w>№ %1</w>.").arg(Translation::ranges(r.missing))), false);
+        setMessage(QStringLiteral("Переведено моделью: %1 из %2").arg(r.matched).arg(r.total), r.missing.isEmpty());
+    }
+    if (r.matched > 0)
+        line(QStringLiteral("Проверь перевод в списке справа; «Отменить вставку» или Ctrl+Z вернёт как было."), true);
+    m_pasted = {{"kind", kind}, {"title", QString()}, {"lines", lines}, {"from", "model"}};
+    qInfo().noquote() << QStringLiteral("Перевод моделью: %1 — переведено %2 из %3 за %4 с").arg(!error.isEmpty() ? QStringLiteral("ошибка") : stopped ? QStringLiteral("остановлен") : QStringLiteral("готово"))
+                             .arg(r.matched).arg(r.total).arg(r.timer.elapsed() / 1000.0, 0, 'f', 1);
+    emit pastedChanged();
+    emit modelChanged();
+    if (r.matched > 0)
+        translationEdited(true);
 }

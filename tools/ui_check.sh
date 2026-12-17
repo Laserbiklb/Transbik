@@ -4,7 +4,9 @@ set -e
 T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
 # Проверка ошибок в переводе — только словарём на компьютере (LanguageTool «не отвечает»): снимки одинаковые, без интернета
 export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell settings-translate; do
+# Перевод моделью — пробная модель на своём компьютере (как LM Studio), см. tools/fake_model.py
+python3 "$D/fake_model.py" 18734 >/dev/null 2>&1 & FAKE=$!; trap 'kill $FAKE 2>/dev/null' EXIT; sleep 0.5
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model settings-translate; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
@@ -14,6 +16,11 @@ done
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_trcheck.png" translate-check "$T/home" 4000)
 echo "$out" | grep -q "translate-ok" || { echo "СБОЙ: проверка шага «Перевод»"; echo "$out" | grep "translate-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# Перевод моделью: перевод, повтор пропущенного номера, Ctrl+Z одним шагом, «Отменить вставку», ошибки, «Стоп»
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_modelcheck.png" translate-model-check "$T/home" 8000)
+echo "$out" | grep -q "model-ok" || { echo "СБОЙ: перевод моделью"; echo "$out" | grep "model-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Ошибки в переводе: найдена, исправление вариантом и Ctrl+Z, «Пропустить везде», выключение
 python3 "$D/make_test_data.py" "$T" >/dev/null

@@ -94,7 +94,8 @@ Window {
             onRemoved: (name) => undoToast.show("«" + name + "» убрана из списка. Папка на месте.")
         }
 
-        ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter"; onFindMessage: (t) => homeToast.show(t) }
+        ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter"; onFindMessage: (t) => homeToast.show(t)
+            onOpenSettings: (s) => settingsWindow.openSection(s) }
         Toast {
             id: homeToast
             anchors.horizontalCenter: parent.horizontalCenter
@@ -496,6 +497,78 @@ Window {
             chapterScreen.openSpellMenu(10, e, g.x, g.y - 4)
         }
     }
+    // Перевод моделью с пробной моделью (tools/fake_model.py на порту 18734):
+    // translate-model — как в макете TranslateModel (часть 1 готова, часть 2 переводится, стр. 8);
+    // translate-model-check — перевод, повтор пропущенного номера, Ctrl+Z одним шагом, «Отменить вставку», ошибки, «Стоп»
+    Timer {
+        id: devModel
+        interval: 300; repeat: true
+        property int n: 0
+        property bool bad: false
+        property bool check: App.devAction === "translate-model-check"
+        property int wait: 0
+        function ok(c, what) { if (!c) { bad = true; App.devLog("model-check: не прошло — " + what) } }
+        function ru(num) { return Chapter.allPhrases.get(Chapter.allPhrases.indexOf(num)).ru }
+        function translated() { let k = 0; for (let i = 0; i < Chapter.allPhrases.count; ++i) { const p = Chapter.allPhrases.get(i); if (p.needs && p.ru.length > 0) ++k } return k }
+        function runModel(model) { App.setSetting("model/name", model); return Chapter.translateModel() }
+        onTriggered: {
+            if (n === 0) {
+                Chapter.devTranslateDemo(false)
+                Chapter.step = 2
+                App.setSetting("model/url", "http://127.0.0.1:18734/v1")
+                Chapter.method = "model"
+                Chapter.page = 7
+                if (!check) { runModel("slow"); stop(); Chapter.selected = 31; return }
+                ok(Chapter.modelTodo === 47 && Chapter.modelParts.length === 2, "до перевода: фраз " + Chapter.modelTodo + ", частей " + Chapter.modelParts.length)
+                ok(runModel("") === "", "перевод начался")
+                n = 1
+                return
+            }
+            if (!check) return
+            if (Chapter.modelRunning && n !== 20) return            // ждём конца работы
+            if (n === 1) {
+                ok(translated() === 47 && ru(1) === "ПОДОЖДИ!" && ru(7) === "-" && ru(11) === "БУМ!" && ru(8) === "", "переведено " + translated() + ": " + ru(1) + " / " + ru(7))
+                ok(Chapter.pasted.kind === "ok" && Chapter.pasted.from === "model" && Chapter.pasted.lines[0].text === "Модель перевела 47 из 47 фраз.", "итог: " + JSON.stringify(Chapter.pasted))
+                ok(Chapter.message === "Переведено моделью: 47 из 47", "сообщение: " + Chapter.message)
+                ok(Chapter.modelParts.every(p => p.state === "done"), "части готовы")
+                ok(Chapter.modelState.status === "ok" && Chapter.modelState.model === "qwen3-14b" && Chapter.modelState.loaded, "связь: " + JSON.stringify(Chapter.modelState))
+                Chapter.undo()                                       // весь перевод моделью — один шаг
+                ok(translated() === 0, "Ctrl+Z: осталось переведённых " + translated())
+                Chapter.redo()
+                ok(translated() === 47 && Chapter.canUndoPaste, "Ctrl+Y")
+                Chapter.undoPaste()
+                ok(translated() === 0, "«Отменить вставку»: осталось " + translated())
+                ok(runModel("skip") === "", "перевод с пропуском")
+            }
+            if (n === 2) {
+                ok(translated() === 47, "пропущенный номер спрошен ещё раз: переведено " + translated())
+                Chapter.undoPaste()
+                ok(runModel("badkey") === "", "перевод с плохим ключом")
+            }
+            if (n === 3) {
+                ok(Chapter.pasted.kind === "error" && Chapter.pasted.lines[0].text.startsWith("Сервис не принял ключ (ошибка 401)") && translated() === 0, "ошибка ключа: " + JSON.stringify(Chapter.pasted))
+                ok(runModel("junk") === "", "ответ не списком")
+            }
+            if (n === 4) {
+                ok(Chapter.pasted.kind === "error" && Chapter.pasted.lines[0].text === "Модель ответила не списком «номер. перевод». Попробуй другую модель или нажми ещё раз.", "не список: " + JSON.stringify(Chapter.pasted))
+                ok(runModel("slow") === "", "медленная модель")
+                n = 19
+            }
+            if (n === 20) {
+                if (Chapter.modelParts[0].state !== "done") return   // ждём, пока готова часть 1
+                Chapter.stop()
+                ok(!Chapter.modelRunning && !Chapter.busy, "«Стоп» остановил")
+                const k = translated()
+                ok(k > 0 && k < 47, "готовые части остались: " + k)
+                ok(Chapter.message.startsWith("Перевод моделью остановлен: модель перевела"), "сообщение: " + Chapter.message)
+                ok(Chapter.save(), "запись")
+                App.devLog("Проверка перевода моделью" + (bad ? " [model-bad]" : " [model-ok]"))
+                stop()
+                return
+            }
+            ++n
+        }
+    }
     // Проверка ошибок в программе (словарь без интернета): ошибка найдена, исправление вариантом и Ctrl+Z,
     // «Пропустить это слово везде», выключение проверки
     Timer {
@@ -623,13 +696,14 @@ Window {
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
-        if (App.devAction.startsWith("translate")) devTranslate.start()
+        if (App.devAction.startsWith("translate-model")) devModel.start()
+        else if (App.devAction.startsWith("translate")) devTranslate.start()
         if (App.devAction === "winstates") devStates.start()
         if (App.devAction === "maxstart") devMaxStart.start()
         if (App.devAction === "sharp-check" || App.devAction === "sharp-check-panels") devSharp.start()

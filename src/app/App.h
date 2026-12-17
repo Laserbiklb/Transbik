@@ -50,6 +50,9 @@ public:
     Q_INVOKABLE void setLineHeight(QQuickTextDocument *document, qreal px);
     // Задание для ChatGPT по умолчанию (как в старом Transbik) — показывается в настройках «Перевод»
     Q_INVOKABLE QString defaultPrompt() const;
+    // Ключ сервиса модели: в настройках хранится зашифрованным (Windows — DPAPI)
+    Q_INVOKABLE QString secret(const QString &key) const;
+    Q_INVOKABLE void setSecret(const QString &key, const QString &plain);
     // Замер «от щелчка по главе до показанной первой страницы» (такой же, как добавлен в старый Transbik)
     void markOpenStart() { m_openTimer.start(); }
     qint64 takeOpenMs() { const qint64 ms = m_openTimer.isValid() ? m_openTimer.elapsed() : -1; m_openTimer.invalidate(); return ms; }

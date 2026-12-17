@@ -16,6 +16,7 @@ Item {
     property bool selected: false    // выбранная фраза — синяя рамка
     property bool table: false       // в таблице: поле без фона, фон и рамка — только у выбранной и при правке
     property var errors: []          // ошибки в переводе: [{o, l, kind, what, fix, word}]
+    property bool working: false     // фразу сейчас переводит модель — «переводится…»
     // правая кнопка по ошибке: err и точка на экране (для меню)
     signal spellMenu(var err, real sx, real sy)
     readonly property alias editing: edit.activeFocus
@@ -49,7 +50,7 @@ Item {
         radius: (root.table ? 7 : 8) + 1.5
         color: Theme.warn
         dash: [1.2, 2.13]                 // как в макете: штрих 3 точки, промежуток 2 (подобрано по снимку)
-        visible: root.missing && !edit.activeFocus
+        visible: root.missing && !edit.activeFocus && !root.working
     }
     TextEdit {
         id: edit
@@ -57,7 +58,8 @@ Item {
         width: parent.width - 20
         enabled: root.needs
         // поле без перевода тоже берёт фокус (Tab, щелчок) — поэтому прячется прозрачностью, а не visible
-        visible: root.needs
+        visible: root.needs && !root.working
+        readOnly: Chapter.busy           // пока идёт работа (перевод моделью), перевод не правится
         opacity: activeFocus || (root.ru.length > 0 && root.ru !== "-") ? 1 : 0
         text: root.ru
         font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold
@@ -120,10 +122,16 @@ Item {
             }
         }
     }
+    Row {
+        visible: root.working
+        x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+        Spinner { anchors.verticalCenter: parent.verticalCenter; size: 11 }
+        TText { anchors.verticalCenter: parent.verticalCenter; text: "переводится…"; w: 500; color: Theme.dim }
+    }
     // подписи вместо текста: нет перевода, как в оригинале, не переводится
     TText {
         x: 10; anchors.verticalCenter: parent.verticalCenter
-        visible: edit.opacity === 0
+        visible: edit.opacity === 0 && !root.working
         text: !root.needs ? "не переводится" : root.ru === "-" ? "как в оригинале" : "нет перевода"
         w: root.missing ? 500 : 600
         color: Theme.faint

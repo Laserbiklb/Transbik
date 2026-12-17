@@ -26,6 +26,7 @@ qt_add_library(tbcore STATIC
     src/core/Fingerprint.h src/core/Fingerprint.cpp
     src/core/Translation.h src/core/Translation.cpp
     src/core/Spell.h src/core/Spell.cpp
+    src/core/ModelApi.h src/core/ModelApi.cpp
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
@@ -41,6 +42,9 @@ FetchContent_MakeAvailable(hunspell)
 set(BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS_SAVED}")
 set_target_properties(hunspell PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(tbcore PRIVATE hunspell)
+if(WIN32)
+    target_link_libraries(tbcore PRIVATE crypt32)   # ключ сервиса модели — шифрование Windows (DPAPI)
+endif()
 set(TB_DICT_COMMIT 79195b017e6d70151337856c59e7d13d311d6630)
 set(TB_DICT_DIR "${CMAKE_BINARY_DIR}/dict")
 foreach(f "ru_RU.aff|38ce7d4af78e211e9bafe4bf7e3d6a2c420591136cb738ec6648f8fdf6524cd7"

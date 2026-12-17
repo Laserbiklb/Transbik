@@ -68,8 +68,11 @@ Item {
     }
 
     // ---- Шаг «Перевод»: панель слева и таблица всех фраз ----
+    signal openSettings(string section)
     TranslatePanel {
         id: trPanel
+        onOpenSettings: root.openSettings("translate")
+        onMessage: (t) => root.findMessage(t)
         table: root.showTable
         visible: root.translate && !root.panelsHidden
         x: rail.visible ? rail.width + 1 : 0

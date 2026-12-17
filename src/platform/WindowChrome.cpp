@@ -101,11 +101,25 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
         return true;
     }
     case WM_GETMINMAXINFO: {
-        // Развёрнутое окно — ровно рабочая область своего экрана. Обычно Windows выдвигает его за край на толщину
-        // рамки; срезать этот запас в WM_NCCALCSIZE нельзя: Qt не узнаёт о срезанном и рисует меньше окна —
-        // справа и снизу чёрные полосы (так было при запуске развёрнутым). Без выдвигания окно устроено как обычное.
+        // наименьший размер окна — как задан в QML (рамки нет, поэтому размер окна = размер содержимого)
         auto *mmi = reinterpret_cast<MINMAXINFO *>(msg->lParam);
-        HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        const qreal dpr = m_window->devicePixelRatio();
+        mmi->ptMinTrackSize.x = std::max<LONG>(mmi->ptMinTrackSize.x, LONG(std::ceil(m_window->minimumWidth() * dpr)));
+        mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, LONG(std::ceil(m_window->minimumHeight() * dpr)));
+        *result = 0;
+        return true;
+    }
+    case WM_WINDOWPOSCHANGING: {
+        // Развёрнутое окно — ровно рабочая область своего экрана. Windows выдвигает развёрнутое окно со стилем
+        // заголовка за край на толщину рамки (размер из WM_GETMINMAXINFO она при этом увеличивает), а срезать запас
+        // в WM_NCCALCSIZE нельзя: Qt не узнаёт о срезанном и рисует меньше окна — справа и снизу чёрные полосы.
+        // Поэтому место и размер развёрнутого окна ставятся здесь, и оно устроено как обычное: окно = содержимое.
+        auto *wp = reinterpret_cast<WINDOWPOS *>(msg->lParam);
+        if (!IsZoomed(hwnd) || (wp->flags & SWP_NOSIZE && wp->flags & SWP_NOMOVE))
+            return false;
+        RECT target{wp->x, wp->y, wp->x + wp->cx, wp->y + wp->cy};
+        HMONITOR mon = (wp->flags & SWP_NOMOVE) ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                                                : MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
         MONITORINFO mi{};
         mi.cbSize = sizeof(mi);
         if (!GetMonitorInfoW(mon, &mi))
@@ -125,21 +139,12 @@ bool WindowChrome::nativeEventFilter(const QByteArray &eventType, void *message,
                 }
             }
         }
-        mmi->ptMaxPosition.x = work.left - mi.rcMonitor.left;
-        mmi->ptMaxPosition.y = work.top - mi.rcMonitor.top;
-        mmi->ptMaxSize.x = work.right - work.left;
-        mmi->ptMaxSize.y = work.bottom - work.top;
-        mmi->ptMaxTrackSize.x = std::max<LONG>(mmi->ptMaxTrackSize.x, mmi->ptMaxSize.x);
-        mmi->ptMaxTrackSize.y = std::max<LONG>(mmi->ptMaxTrackSize.y, mmi->ptMaxSize.y);
-        // наименьший размер окна — как задан в QML (рамки нет, поэтому размер окна = размер содержимого)
-        const qreal dpr = m_window->devicePixelRatio();
-        mmi->ptMinTrackSize.x = std::max<LONG>(mmi->ptMinTrackSize.x, LONG(std::ceil(m_window->minimumWidth() * dpr)));
-        mmi->ptMinTrackSize.y = std::max<LONG>(mmi->ptMinTrackSize.y, LONG(std::ceil(m_window->minimumHeight() * dpr)));
-        static int logged = 0;
-        if (logged++ < 3) // для проверки окна на Windows: что получила Windows
-            qInfo().noquote() << QStringLiteral("WM_GETMINMAXINFO: место %1,%2 размер %3 × %4").arg(mmi->ptMaxPosition.x).arg(mmi->ptMaxPosition.y).arg(mmi->ptMaxSize.x).arg(mmi->ptMaxSize.y);
-        *result = 0;
-        return true;
+        wp->x = work.left;
+        wp->y = work.top;
+        wp->cx = work.right - work.left;
+        wp->cy = work.bottom - work.top;
+        wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
+        return false; // дальше — как обычно (Qt и Windows)
     }
     case WM_NCHITTEST: {
         const POINT pt{GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam)};

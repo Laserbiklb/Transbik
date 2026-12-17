@@ -1,5 +1,5 @@
 """Тестовые главы и папка программы для проверок — те же главы, что нарисованы в макете."""
-import json, os, sys, time
+import json, os, shutil, sys, time
 from PIL import Image, ImageDraw
 
 root = sys.argv[1] if len(sys.argv) > 1 else "/tmp/tbtest"
@@ -44,6 +44,8 @@ for k in range(1, 19):
     if not os.path.exists(p): page(p, k)
 for h, items in (("home", recent), ("home-empty", [])):
     os.makedirs(os.path.join(root, h, "data"), exist_ok=True)
+    # проекты глав — с чистого листа: фразы и перевод прошлой проверки не мешают следующей
+    shutil.rmtree(os.path.join(root, h, "data", "Проекты"), ignore_errors=True)
     json.dump(items, open(os.path.join(root, h, "data", "recent.json"), "w", encoding="utf-8"), ensure_ascii=False)
     json.dump({"picker/folder": chapters}, open(os.path.join(root, h, "data", "settings.json"), "w", encoding="utf-8"), ensure_ascii=False)
 print(root)

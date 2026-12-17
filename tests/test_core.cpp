@@ -16,6 +16,10 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include "core/Thumbs.h"
+#include "core/Translation.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -151,6 +155,158 @@ private slots:
         const DlResult r = dlRun(job);
         QVERIFY2(r.ok, qPrintable(r.error));
         QVERIFY(Download::ready(dir.path(), yml));
+    }
+
+    // ---- Шаг «Перевод» ----
+    // Сверка со старым Transbik (tests/golden/translate.json, tools/old_translate_gen.py): 300 случайных глав —
+    // части, текст для ChatGPT (обычный и «Только без перевода»), разбор ответа и итог вставки совпадают
+    void translateLikeOldTransbik() {
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/translate.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
+        const QString head = root["prompt"].toString();
+        QCOMPARE(head, Translation::defaultPrompt());
+        const QJsonArray cases = root["cases"].toArray();
+        QCOMPARE(cases.size(), 300);
+        int texts = 0, answers = 0;
+        for (int ci = 0; ci < cases.size(); ++ci) {
+            const QJsonObject c = cases[ci].toObject();
+            const QJsonObject data = c["data"].toObject();
+            QList<Translation::Page> pages;
+            QList<Project::Phrase> all;
+            const QJsonArray jp = data["pages"].toArray();
+            for (int i = 0; i < jp.size(); ++i) {
+                Translation::Page pg;
+                pg.number = i + 1;
+                pg.image = QFileInfo(jp[i].toObject()["file"].toString()).completeBaseName() + ".jpg";
+                for (const QJsonValue &v : jp[i].toObject()["items"].toArray()) {
+                    const QJsonObject it = v.toObject();
+                    Project::Phrase p;
+                    p.n = it["n"].toInt(); p.kind = it["kind"].toString(); p.en = it["en"].toString(); p.ru = it["ru"].toString();
+                    p.pid = QString::number(i);
+                    pg.phrases << p;
+                    all << p;
+                }
+                pages << pg;
+            }
+            const QString where = QStringLiteral("случай %1").arg(ci);
+            const QList<QList<int>> parts = Translation::parts(pages, data["opts"].toObject()["per_part"].toInt(), true);
+            const QJsonArray ex = c["export"].toArray();
+            QVERIFY2(parts.size() == ex.size(), qPrintable(where));
+            for (int k = 0; k < parts.size(); ++k) {
+                const Translation::Copy cp = Translation::copyText(pages, parts[k], false, true);
+                const QJsonObject e = ex[k].toObject();
+                QVERIFY2(cp.text == head + e["text"].toString(), qPrintable(where + " часть " + QString::number(k)));
+                QVERIFY2(cp.count == e["count"].toInt(), qPrintable(where));
+                QList<int> pn;
+                for (const QJsonValue &v : e["pages"].toArray()) pn << v.toInt();
+                QVERIFY2(cp.pages == pn, qPrintable(where));
+                ++texts;
+            }
+            // «Только без перевода»: одна часть из всех страниц, где есть фразы без перевода
+            QList<int> every;
+            for (int i = 0; i < pages.size(); ++i) every << i;
+            const Translation::Copy miss = Translation::copyText(pages, every, true, true);
+            const QJsonObject m = c["missing"].toObject();
+            QVERIFY2(miss.text == (m["text"].toString().isEmpty() ? QString() : head + m["text"].toString()), qPrintable(where + " без перевода"));
+            QVERIFY2(miss.count == m["count"].toInt(), qPrintable(where));
+            ++texts;
+            // разбор ответа
+            QList<int> expected;
+            for (const Project::Phrase &p : all) if (p.kind != "skip") expected << p.n;
+            const QMap<int, QString> parsed = Translation::parseAnswer(c["answer"].toString(), expected);
+            const QJsonObject jparsed = c["parsed"].toObject();
+            QVERIFY2(parsed.size() == jparsed.size(), qPrintable(where));
+            for (auto it = jparsed.begin(); it != jparsed.end(); ++it)
+                QVERIFY2(parsed.value(it.key().toInt(), "<нет>") == it.value().toString(), qPrintable(where + " №" + it.key() + ": " + parsed.value(it.key().toInt())));
+            // итог вставки
+            QList<Project::Phrase> after = all;
+            const Translation::Pasted r = Translation::paste(after, c["answer"].toString(), true);
+            const QJsonObject res = c["result"].toObject();
+            auto ints = [](const QJsonValue &v) { QList<int> o; for (const QJsonValue &x : v.toArray()) o << x.toInt(); return o; };
+            QVERIFY2(r.matched == res["matched"].toInt(), qPrintable(where));
+            QVERIFY2(r.got == res["got"].toInt(), qPrintable(where));
+            QVERIFY2(r.missing == ints(res["missing"]), qPrintable(where));
+            QVERIFY2(r.replaced == ints(res["replaced"]), qPrintable(where));
+            QVERIFY2(r.suspicious == res["suspicious"].toBool(), qPrintable(where));
+            QVERIFY2(r.unknown == ints(res["unknown"]), qPrintable(where));
+            int k = 0;
+            const QJsonArray ja = c["after"].toArray();
+            for (int i = 0; i < ja.size(); ++i)
+                for (const QJsonValue &v : ja[i].toArray()) {
+                    QVERIFY2(after[k].ru == v.toString(), qPrintable(where + " №" + QString::number(after[k].n) + ": " + after[k].ru + " ≠ " + v.toString()));
+                    ++k;
+                }
+            const QJsonObject undo = c["undo"].toObject();
+            QVERIFY2(r.before.size() == undo.size(), qPrintable(where));
+            for (auto it = undo.begin(); it != undo.end(); ++it)
+                QVERIFY2(r.before.value(it.key().toInt(), "<нет>") == it.value().toString(), qPrintable(where));
+            ++answers;
+        }
+        qInfo("перевод: %d текстов и %d ответов совпали со старым Transbik", texts, answers);
+    }
+
+    // Новое по сравнению со старым Transbik: звуки, которые не переводятся; «перевод съехал»; прямые кавычки;
+    // текст оригинала одной строкой; номера и слова по числу
+    void translateNew() {
+        using namespace Translation;
+        QCOMPARE(ranges({52, 37, 38, 39, 480, 40, 38}), QString("37–40, 52, 480"));
+        QCOMPARE(ranges({}), QString());
+        QCOMPARE(plural(1, "фраза", "фразы", "фраз"), QString("фраза"));
+        QCOMPARE(plural(3, "фраза", "фразы", "фраз"), QString("фразы"));
+        QCOMPARE(plural(11, "фраза", "фразы", "фраз"), QString("фраз"));
+        QCOMPARE(plural(22, "фраза", "фразы", "фраз"), QString("фразы"));
+        QCOMPARE(plural(112, "фраза", "фразы", "фраз"), QString("фраз"));
+        QCOMPARE(clean("\"ТАК\""), QString("ТАК"));
+        QCOMPARE(clean("\"А\" И \"Б\""), QString("\"А\" И \"Б\""));
+        QCOMPARE(clean("«ДВА» И «ДВА»"), QString("«ДВА» И «ДВА»"));
+        QCOMPARE(clean("[ЗВУК] БУМ"), QString("БУМ"));
+        QCOMPARE(clean("  пропуск "), QString("-"));
+        QCOMPARE(clean("(надпись)"), QString("-"));
+
+        auto ph = [](int n, const char *kind, const char *en, const char *ru = "") {
+            Project::Phrase p; p.n = n; p.kind = kind; p.en = en; p.ru = ru; return p;
+        };
+        QList<Page> pages{{1, "01.jpg", {ph(1, "dialog", "HELLO\n  THERE"), ph(2, "sfx", "BOOM")}},
+                          {2, "02.jpg", {ph(3, "sfx", "BAM")}},
+                          {3, "03.jpg", {ph(4, "skip", "©"), ph(5, "dialog", "BYE", "ПОКА")}}};
+        // звуки не переводятся: страница 2 (только звук) не входит в части, звуков нет в тексте
+        QCOMPARE(parts(pages, 10, false), (QList<QList<int>>{{0, 2}}));
+        QCOMPARE(parts(pages, 1, true), (QList<QList<int>>{{0}, {1}, {2}}));
+        Copy c = copyText(pages, {0, 2}, false, false);
+        QCOMPARE(c.numbers, (QList<int>{1, 5}));
+        QVERIFY(c.text.contains("\n1. HELLO THERE\n"));      // оригинал одной строкой
+        QVERIFY(!c.text.contains("[ЗВУК] BOOM"));   // звука нет (слово BOOM есть в самой инструкции)
+        QVERIFY(c.text.contains("В этом сообщении 2 фраз с номерами: 1, 5."));
+        c = copyText(pages, {0, 1, 2}, true, true);
+        QCOMPARE(c.numbers, (QList<int>{1, 2, 3}));
+        QVERIFY(c.text.contains("2. [ЗВУК] BOOM"));
+        QCOMPARE(c.pages, (QList<int>{1, 2}));
+        QCOMPARE(copyText(pages, {2}, true, false).text, QString());   // на стр. 3 переводить нечего
+        // своя инструкция вместо стандартной
+        QVERIFY(copyText(pages, {0}, false, true, "  Своя инструкция  ").text.startsWith("Своя инструкция\n\nВ этом сообщении 2 фраз"));
+
+        // вставка: звук при «не переводить» не трогается и не считается «без перевода»
+        QList<Project::Phrase> all;
+        for (const Page &p : pages) all << p.phrases;
+        Pasted r = paste(all, "1. ПРИВЕТ\n2. БАХ\n5. ДО ВСТРЕЧИ", false, {1, 5});
+        QCOMPARE(r.matched, 2);
+        QVERIFY(all[1].ru.isEmpty() && all[2].ru.isEmpty());
+        QVERIFY(r.missing.isEmpty());
+        QCOMPARE(r.replaced, QList<int>{5});
+        QCOMPARE(r.before.value(1), QString());
+        QCOMPARE(r.before.value(5), QString("ПОКА"));
+        QVERIFY(r.foreign.isEmpty());
+        // ChatGPT начал нумерацию с 1: строки достались фразам не из скопированной части
+        all[0].ru.clear();
+        r = paste(all, "1. А\n3. Б", true, {3, 5});
+        QCOMPARE(r.foreign, QList<int>{1});
+        QCOMPARE(r.missing, QList<int>{2});
+        // одинаковый перевод — не изменение
+        r = paste(all, "3. Б", true);
+        QCOMPARE(r.matched, 1);
+        QVERIFY(r.before.isEmpty());
+        QVERIFY(r.foreign.isEmpty());   // скопированное неизвестно — «съехал» не считается
     }
 
     // ---- Дополнение CUDA ----
@@ -618,9 +774,13 @@ private slots:
         Project::Phrase a;
         a.n = 1; a.pid = "p1"; a.ord = 0; a.x = 10; a.y = 20; a.w = 300; a.h = 80; a.cls = "text_bubble"; a.kind = "dialog";
         a.en = "HEY! WHERE ARE YOU GOING?!"; a.orient = "h"; a.simple = true; a.score = 0.98; a.det = 0.91;
+        a.ru = "ЭЙ! ТЫ КУДА\nСОБРАЛСЯ?!";
         Project::Phrase b = a;
         b.n = 7; b.ord = 1; b.kind = "sfx"; b.en = "BOOM!"; b.orient = "stack"; b.simple = false; b.manual = true; b.cls = "text_free";
-        list << a << b;
+        b.ru = "-";
+        Project::Phrase c = a;
+        c.n = 9; c.ord = 2; c.ru.clear();
+        list << a << b << c;
         const QList<Project::Searched> seen{{"p1", 1234, 5678}, {"p2", 0, 0}};
         {
             Project p;
@@ -660,6 +820,36 @@ private slots:
         QCOMPARE(p.meta("schema").toInt(), Project::kSchema);
         QVERIFY(p.setFound(list, seen));
         QCOMPARE(p.phrases(), list);
+        p.close();
+
+        // проект схемы 4 (фразы без перевода) открывается, фразы на месте, перевод пустой
+        const QString v4 = dir.filePath("Проекты/v4");
+        {
+            Project q4;
+            QVERIFY(q4.open(v4));
+            QVERIFY(q4.setMeta("schema", 4));
+        }
+        {
+            QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", "v4");
+            db.setDatabaseName(v4 + "/project.sqlite");
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(q.exec("DROP TABLE phrases"));
+            QVERIFY(q.exec("CREATE TABLE phrases (n INTEGER PRIMARY KEY, pid TEXT NOT NULL, ord INTEGER, x INTEGER, y INTEGER, "
+                           "w INTEGER, h INTEGER, cls TEXT, kind TEXT, en TEXT, orient TEXT, simple INTEGER, manual INTEGER, score REAL, det REAL)"));
+            QVERIFY(q.exec("INSERT INTO phrases VALUES(5, 'p1', 0, 1, 2, 3, 4, 'text_bubble', 'dialog', 'HI', 'h', 1, 0, 0.5, 0.6)"));
+            db.close();
+        }
+        QSqlDatabase::removeDatabase("v4");
+        Project q4;
+        QVERIFY(q4.open(v4));
+        QCOMPARE(q4.meta("schema").toInt(), Project::kSchema);
+        QCOMPARE(q4.phrases().size(), 1);
+        QCOMPARE(q4.phrases()[0].n, 5);
+        QCOMPARE(q4.phrases()[0].en, QString("HI"));
+        QVERIFY(q4.phrases()[0].ru.isEmpty());
+        QVERIFY(q4.setFound(list, seen));
+        QCOMPARE(q4.phrases(), list);
     }
 
     void movedChapter() {

@@ -5,6 +5,7 @@
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QQuickTextDocument>
 
 class Settings;
 class WindowChrome;
@@ -45,6 +46,8 @@ public:
     // Первый раз — по центру окна over (или экрана). Если заголовок не попадает ни на один экран — тоже по центру.
     Q_INVOKABLE void placeWindow(QQuickWindow *window, const QString &key, int defaultWidth, int defaultHeight, QQuickWindow *over = nullptr);
     Q_INVOKABLE void windowReady();
+    // Высота строки в поле ввода (у TextEdit в Qt её нет): ставится всем абзацам, вызывать при каждой смене текста
+    Q_INVOKABLE void setLineHeight(QQuickTextDocument *document, qreal px);
     // Замер «от щелчка по главе до показанной первой страницы» (такой же, как добавлен в старый Transbik)
     void markOpenStart() { m_openTimer.start(); }
     qint64 takeOpenMs() { const qint64 ms = m_openTimer.isValid() ? m_openTimer.elapsed() : -1; m_openTimer.invalidate(); return ms; }

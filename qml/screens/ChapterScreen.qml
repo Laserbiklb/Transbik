@@ -3,18 +3,26 @@ import QtQuick.Controls.Basic
 import Transbik
 
 // Экран главы: страницы слева, страница посередине, справа — фразы страницы.
+// Шаг «Перевод»: между страницами и страницей — панель перевода; вместо страницы можно открыть таблицу всех фраз.
 Item {
     id: root
     property alias view: page
+    property alias translatePanel: trPanel
     property bool panelsHidden: false   // Tab: спрятать все панели, видна только страница
     property bool adding: false         // «Добавить фразу»: обвести текст мышью
+    property bool table: false          // шаг «Перевод»: открыта таблица всех фраз главы
+    readonly property bool translate: Chapter.step === 2
+    readonly property bool showTable: translate && table
+    // идёт ввод текста (поле перевода, ответ ChatGPT, распознанный текст) — клавиши окна ему не мешают
+    readonly property bool typing: { const f = Window.activeFocusItem; return f !== null && f.cursorRectangle !== undefined }
     onVisibleChanged: if (!visible) adding = false
+    Connections { target: Chapter; function onStepChanged() { root.adding = false; root.table = false } }
     Connections { target: Chapter; function onBusyChanged() { if (Chapter.busy) root.adding = false } function onPageChanged() { frames.cancel() } }
 
     // ---- Страницы слева: миниатюры ----
     Rectangle {
         id: rail
-        visible: !root.panelsHidden
+        visible: !root.panelsHidden && !root.showTable
         width: 108; height: parent.height
         color: Theme.panel
         TText { x: 12; height: 40; verticalAlignment: Text.AlignVCenter; text: "Страницы"; size: 12; w: 600; color: Theme.dim }
@@ -59,11 +67,28 @@ Item {
         }
     }
 
+    // ---- Шаг «Перевод»: панель слева и таблица всех фраз ----
+    TranslatePanel {
+        id: trPanel
+        table: root.showTable
+        visible: root.translate && !root.panelsHidden
+        x: rail.visible ? rail.width + 1 : 0
+        height: parent.height
+    }
+    TranslateTable {
+        visible: root.showTable && !root.panelsHidden
+        x: trPanel.x + trPanel.width + 1
+        width: parent.width - x; height: parent.height
+        onBack: root.table = false
+    }
+
     // ---- Страница посередине ----
     Rectangle {
         id: center
-        x: root.panelsHidden ? 0 : rail.width + 1
-        width: root.panelsHidden ? parent.width : parent.width - rail.width - side.width - 2
+        visible: !root.showTable || root.panelsHidden
+        readonly property real leftEdge: root.panelsHidden ? 0 : rail.width + 1 + (trPanel.visible ? trPanel.width + 1 : 0)
+        x: leftEdge
+        width: root.panelsHidden ? parent.width : parent.width - leftEdge - side.width - 1
         height: parent.height
         color: Theme.deep
 
@@ -84,7 +109,7 @@ Item {
                 PhraseFrames {
                     id: frames
                     page: page; k: 1 / snap.xScale
-                    visible: Chapter.step === 1 && page.pageSize.width > 0
+                    visible: (Chapter.step === 1 || Chapter.step === 2) && page.pageSize.width > 0
                     adding: root.adding
                     onMessage: (t) => root.findMessage(t)
                     onAddDone: root.adding = false
@@ -94,9 +119,16 @@ Item {
             }
         }
 
+        // Кнопки шага «Перевод»: таблица всех фраз; «Найти и заменить» — погашена, пока не сделана
+        Pill {
+            visible: !root.panelsHidden && root.translate
+            x: 16; y: 14
+            PillButton { icon: Icons.al; text: "Таблица всех фраз главы"; onClicked: root.table = true }
+            PillButton { icon: Icons.find; text: "Найти и заменить"; on: false }
+        }
         // Кнопки шага «Найти текст»
         Row {
-            visible: !root.panelsHidden
+            visible: !root.panelsHidden && Chapter.step === 1
             x: 16; y: 14
             spacing: 8
             TButton {
@@ -164,6 +196,7 @@ Item {
         }
 
         TText {
+            visible: Chapter.step === 1
             x: 16; anchors.bottom: parent.bottom; anchors.bottomMargin: 14
             size: 12; w: 500; color: Theme.faint
             text: "Стр. " + (Chapter.page + 1) + " из " + Chapter.pageCount + (page.pageSize.width > 0 ? " · " + page.pageSize.width + " × " + page.pageSize.height : "")
@@ -211,17 +244,23 @@ Item {
     // ---- Справа: фразы страницы и выбранная фраза ----
     Rectangle {
         id: side
-        visible: !root.panelsHidden
+        visible: !root.panelsHidden && !root.showTable
         anchors.right: parent.right
-        // как в макете: середина flex 999 1 480px, панель flex 1 1 340px (не шире 380) — панель почти всегда 340
-        readonly property real avail: parent.width - 108 - 2
-        width: avail >= 820 ? Math.min(380, 340 + (avail - 820) / 1000) : 340 * avail / 820
+        // как в макете: середина flex 999 1 480px, панель flex 1 1 340px (не шире 380) — панель почти всегда 340;
+        // на шаге «Перевод» не шире 400, слева ещё панель перевода 330
+        readonly property real avail: parent.width - 108 - 2 - (root.translate ? 330 + 1 : 0)
+        readonly property real basis: 340
+        readonly property real most: root.translate ? 400 : 380
+        width: avail >= 480 + basis ? Math.min(most, basis + (avail - 480 - basis) / 1000) : basis * avail / (480 + basis)
         height: parent.height
         color: Theme.panel
         readonly property bool searched: Chapter.searchedPages > 0 || Chapter.busy
         readonly property var cur: { Chapter.selected; Chapter.phraseCount; return Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(Chapter.selected)) }
 
+        TranslateSide { anchors.fill: parent; visible: root.translate; active: root.translate && root.visible }
+
         Item {
+            visible: Chapter.step === 1
             width: parent.width; height: 40
             TText { x: 14; height: 40; verticalAlignment: Text.AlignVCenter; w: 600
                 text: "Фразы страницы" + (side.searched ? " <font color='" + Theme.faint + "'>" + Chapter.pagePhrases.count + "</font>" : "")
@@ -233,7 +272,7 @@ Item {
 
         // Ещё не искали
         Column {
-            visible: !side.searched
+            visible: !side.searched && Chapter.step === 1
             anchors.centerIn: parent
             anchors.verticalCenterOffset: 20
             width: parent.width - 56
@@ -257,7 +296,7 @@ Item {
         }
 
         Column {
-            visible: side.searched
+            visible: side.searched && Chapter.step === 1
             y: 40; width: parent.width
             // список фраз страницы
             ListView {
@@ -455,15 +494,15 @@ Item {
     Shortcut { sequences: ["Down", "PgDown"]; enabled: root.visible; onActivated: Chapter.page = Chapter.page + 1 }
     Shortcut { sequences: [StandardKey.Save]; enabled: root.visible; onActivated: Chapter.save() }
     // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) — отменить и вернуть; Esc — снять выбор фразы
-    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.undo() }
-    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: root.visible && !textEdit.activeFocus; onActivated: Chapter.redo() }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: root.visible && !root.typing; onActivated: Chapter.undo() }
+    Shortcut { sequences: [StandardKey.Redo, "Ctrl+Y"]; enabled: root.visible && !root.typing; onActivated: Chapter.redo() }
     // Esc по порядку: отменить перетаскивание рамки, выйти из «Добавить фразу», снять выбор фразы
     Shortcut {
         sequences: ["Esc"]
-        enabled: root.visible && !textEdit.activeFocus && (frames.dragging || root.adding || Chapter.selected > 0)
-        onActivated: { if (frames.cancel()) return; if (root.adding) { root.adding = false; return } Chapter.selected = 0 }
+        enabled: root.visible && !root.typing && (frames.dragging || root.adding || Chapter.selected > 0 || root.showTable)
+        onActivated: { if (frames.cancel()) return; if (root.adding) { root.adding = false; return } if (Chapter.selected > 0) { Chapter.selected = 0; return } root.table = false }
     }
     // Delete — удалить выбранную фразу (то же, что «Удалить фразу» в меню)
-    Shortcut { sequences: [StandardKey.Delete]; enabled: root.visible && !textEdit.activeFocus && !Chapter.busy && Chapter.selected > 0 && !frames.dragging
+    Shortcut { sequences: [StandardKey.Delete]; enabled: root.visible && !root.typing && Chapter.step === 1 && !Chapter.busy && Chapter.selected > 0 && !frames.dragging
         onActivated: Chapter.removePhrase(Chapter.selected) }
 }

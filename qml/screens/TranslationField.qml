@@ -1,0 +1,93 @@
+import QtQuick
+import Transbik
+
+// Поле перевода фразы — в списке справа и в таблице всей главы.
+// Пусто — «нет перевода» (жёлтый пунктир); «-» — «как в оригинале»; фразе не нужен перевод — «не переводится».
+// Правка сохраняется, когда уходишь из поля. У звука одна строка: Enter — готово; у реплики Enter — новая строка,
+// Ctrl+Enter — готово. Esc — вернуть как было. Tab / Shift+Tab — следующее и прошлое поле.
+Item {
+    id: root
+    required property int n
+    required property string ru
+    required property string kind
+    required property bool needs
+    property bool selected: false    // выбранная фраза — синяя рамка
+    property bool table: false       // в таблице: поле без фона, фон и рамка — только у выбранной и при правке
+    readonly property alias editing: edit.activeFocus
+    readonly property bool missing: needs && ru.length === 0
+    implicitHeight: Math.max(table ? 30 : 34, edit.implicitHeight + (table ? 12 : 16))
+    function focusField() { if (needs) edit.forceActiveFocus() }
+    // Tab / Shift+Tab: список сам переводит фокус к соседней фразе, которой нужен перевод
+    signal tabbed(bool forward)
+    // уйти из поля: фокус — окну, а не списку (иначе Tab и другие клавиши окна не срабатывают)
+    function leave() {
+        const top = root.Window.contentItem
+        for (let p = edit; p && p !== top; p = p.parent)
+            if (p.activeFocus) p.focus = false
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: root.table ? 7 : 8
+        color: !root.table || root.selected || edit.activeFocus ? Theme.raised : "transparent"
+    }
+    // рамка — снаружи поля, как обводка в макете
+    Rectangle {
+        anchors.fill: parent; anchors.margins: -1.5
+        radius: (root.table ? 7 : 8) + 1.5
+        color: "transparent"
+        border.width: 1.5; border.color: Theme.acc
+        visible: root.needs && (root.selected || edit.activeFocus) && !(root.missing && !edit.activeFocus && !root.table)
+    }
+    DashedRect {
+        anchors.fill: parent; anchors.margins: -1.5
+        radius: (root.table ? 7 : 8) + 1.5
+        color: Theme.warn
+        dash: [1.2, 2.13]                 // как в макете: штрих 3 точки, промежуток 2 (подобрано по снимку)
+        visible: root.missing && !edit.activeFocus
+    }
+    TextEdit {
+        id: edit
+        x: 10; y: root.table ? 6 : 8
+        width: parent.width - 20
+        enabled: root.needs
+        // поле без перевода тоже берёт фокус (Tab, щелчок) — поэтому прячется прозрачностью, а не visible
+        visible: root.needs
+        opacity: activeFocus || (root.ru.length > 0 && root.ru !== "-") ? 1 : 0
+        text: root.ru
+        font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold
+        color: Theme.text; selectionColor: "#734d94ff"; selectedTextColor: Theme.text
+        wrapMode: TextEdit.Wrap
+        selectByMouse: true
+        // 18 точек на строку, как в макете
+        topPadding: 1; bottomPadding: 1
+        onActiveFocusChanged: {
+            if (activeFocus) { if (Chapter.selected !== root.n) Chapter.selected = root.n; return }
+            Chapter.setTranslation(root.n, text)
+            text = Qt.binding(() => root.ru)
+        }
+        Keys.onPressed: (e) => {
+            const enter = e.key === Qt.Key_Return || e.key === Qt.Key_Enter
+            if (enter && (root.kind === "sfx" || (e.modifiers & Qt.ControlModifier))) { root.leave(); e.accepted = true; return }
+            if (e.key === Qt.Key_Escape) { text = root.ru; root.leave(); e.accepted = true; return }
+            if (e.key === Qt.Key_Tab || e.key === Qt.Key_Backtab) {
+                root.tabbed(e.key === Qt.Key_Tab && !(e.modifiers & Qt.ShiftModifier))
+                e.accepted = true
+            }
+        }
+    }
+    // подписи вместо текста: нет перевода, как в оригинале, не переводится
+    TText {
+        x: 10; anchors.verticalCenter: parent.verticalCenter
+        visible: edit.opacity === 0
+        text: !root.needs ? "не переводится" : root.ru === "-" ? "как в оригинале" : "нет перевода"
+        w: root.missing ? 500 : 600
+        color: Theme.faint
+    }
+    MouseArea {
+        anchors.fill: parent
+        enabled: !edit.activeFocus
+        cursorShape: root.needs ? Qt.IBeamCursor : Qt.ArrowCursor
+        onClicked: { if (root.needs) edit.forceActiveFocus(); else Chapter.selected = root.n }
+    }
+}

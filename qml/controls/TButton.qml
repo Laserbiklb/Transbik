@@ -10,6 +10,8 @@ Item {
     property string kind: "normal"   // primary | normal | danger
     property bool on: true            // false — недоступна
     property real h: kind === "normal" ? 32 : 34
+    property real iconSize: strong ? 16 : 14
+    property real iconStroke: strong ? 1.8 : 1.6
     signal clicked()
     readonly property bool strong: kind !== "normal"
     readonly property color base: kind === "primary" ? Theme.btn : kind === "danger" ? Theme.danger : Theme.raised
@@ -53,8 +55,8 @@ Item {
             visible: root.icon.length > 0
             anchors.verticalCenter: parent.verticalCenter
             path: root.icon
-            size: root.strong ? 16 : 14
-            stroke: root.strong ? 1.8 : 1.6
+            size: root.iconSize
+            stroke: root.iconStroke
             color: root.strong ? "#ffffff" : Theme.dim
         }
         TText {

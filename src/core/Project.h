@@ -67,6 +67,7 @@ public:
         bool manual = false;  // рамку поправили или фразу добавили вручную
         double score = 0;     // уверенность распознавания
         double det = 0;       // уверенность детектора
+        QString ru;           // перевод (шаг «Перевод»): пусто — нет; «-» — оставить как в оригинале
         bool operator==(const Phrase &) const = default;
     };
     // На каких страницах уже искали и какой тогда была картинка (размер и время файла)
@@ -79,7 +80,7 @@ public:
     bool commit() { return m_db.commit(); }
     void rollback() { m_db.rollback(); }
 
-    static constexpr int kSchema = 4;
+    static constexpr int kSchema = 5;
 
 private:
     bool exec(const QString &sql);

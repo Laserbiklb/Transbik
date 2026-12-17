@@ -81,6 +81,9 @@ Rectangle {
         x: Math.round(left.x + left.width + (right.x - (left.x + left.width) - width) / 2)
         anchors.verticalCenter: parent.verticalCenter
         current: bar.step
+        available: [1, 2]
+        // шаг 1 пройден, когда текст искали на всех страницах главы
+        done: Chapter.isOpen && Chapter.pageCount > 0 && Chapter.newPages === 0 ? [1] : []
         onPicked: (s) => bar.stepPicked(s)
     }
 

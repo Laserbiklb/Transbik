@@ -27,6 +27,10 @@ QtObject {
     readonly property string settings: "M4 7 L6.4 7 M11.6 7 L20 7 M4 17 L12.4 17 M17.6 17 L20 17 M9 4.4 C10.4 4.4 11.6 5.6 11.6 7 C11.6 8.4 10.4 9.6 9 9.6 C7.6 9.6 6.4 8.4 6.4 7 C6.4 5.6 7.6 4.4 9 4.4 Z M15 14.4 C16.4 14.4 17.6 15.6 17.6 17 C17.6 18.4 16.4 19.6 15 19.6 C13.6 19.6 12.4 18.4 12.4 17 C12.4 15.6 13.6 14.4 15 14.4 Z"
     readonly property string restore: "M6 9 L15 9 L15 18 L6 18 Z M9 9 L9 6 L18 6 L18 15 L15 15"
     readonly property string back: "M15 6 L9 12 L15 18"
+    // Шаг «Перевод»
+    readonly property string copy: "M8 8 L19 8 L19 20 L8 20 Z M5 16 L5 4 L16 4"
+    readonly property string find: "M11 4 A7 7 0 1 0 11.01 4 M16 16 L20 20"
+    readonly property string skip: "M5 5 L19 19 M12 3 A9 9 0 1 0 12.01 3"
     // Разделы окна настроек
     readonly property string search: "M10.5 4 C14.1 4 17 6.9 17 10.5 C17 14.1 14.1 17 10.5 17 C6.9 17 4 14.1 4 10.5 C4 6.9 6.9 4 10.5 4 Z M15.5 15.5 L20 20"
     readonly property string eye: "M2.5 12 C5 7.2 8.4 5 12 5 C15.6 5 19 7.2 21.5 12 C19 16.8 15.6 19 12 19 C8.4 19 5 16.8 2.5 12 Z M12 9 C13.7 9 15 10.3 15 12 C15 13.7 13.7 15 12 15 C10.3 15 9 13.7 9 12 C9 10.3 10.3 9 12 9 Z"

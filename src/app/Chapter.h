@@ -10,6 +10,7 @@
 #include <QRect>
 #include <QSize>
 #include <QSet>
+#include <QMap>
 
 class Settings;
 
@@ -45,6 +46,15 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(int nextNumber READ nextNumber NOTIFY phrasesChanged)         // номер, который получит новая фраза
     Q_PROPERTY(QSize pageSize READ pageSize NOTIFY pageChanged)              // размер открытой страницы в точках картинки
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
+    // ---- Шаг 2 «Перевод» ----
+    Q_PROPERTY(PhraseList *allPhrases READ allPhrases CONSTANT)              // все фразы главы — таблица перевода
+    Q_PROPERTY(int toTranslate READ toTranslate NOTIFY phrasesChanged)       // фраз, которым нужен перевод
+    Q_PROPERTY(int untranslated READ untranslated NOTIFY phrasesChanged)     // из них без перевода
+    Q_PROPERTY(QStringList parts READ parts NOTIFY partsChanged)             // «Часть 1 из 2 · стр. 1–10 · 37 фраз»
+    Q_PROPERTY(int part READ part WRITE setPart NOTIFY partsChanged)         // выбранная часть, с нуля
+    Q_PROPERTY(QVariantMap pasted READ pasted NOTIFY pastedChanged)          // итог последней вставки (пусто — нет)
+    Q_PROPERTY(bool canUndoPaste READ canUndoPaste NOTIFY pastedChanged)
+    Q_PROPERTY(QString shiftNote READ shiftNote NOTIFY shiftNoteChanged)     // «перевод съехал» на открытой странице
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
 public:
     enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole };   // state: "" | waiting | working
@@ -120,6 +130,32 @@ public:
     Q_INVOKABLE void modelsDone(bool ok, const QString &message);
     // Дополнение CUDA скачано (или нет, или «Не сейчас»): сказать и начать отложенный поиск
     Q_INVOKABLE void cudaDone(bool ok, const QString &message);
+
+    // ---- Шаг 2 «Перевод» ----
+    PhraseList *allPhrases() { return &m_allPhrases; }
+    int toTranslate() const;
+    int untranslated() const;
+    QStringList parts() const;
+    int part() const { return m_part; }
+    void setPart(int p);
+    QVariantMap pasted() const { return m_pasted; }
+    bool canUndoPaste() const { return !m_pasteUndo.isEmpty() && !m_busy; }
+    QString shiftNote() const;
+    // Текст для ChatGPT — в буфер обмена: выбранная часть или (onlyMissing) все фразы без перевода одной частью.
+    // Внизу окна — что скопировано. Пусто — скопировано; иначе почему нет.
+    Q_INVOKABLE QString copyText(bool onlyMissing);
+    // «Принять перевод»: разложить ответ ChatGPT по номерам. Итог — в pasted. Один шаг истории (Ctrl+Z).
+    Q_INVOKABLE void pasteAnswer(const QString &answer);
+    // «Отменить вставку»: вернуть перевод, который был до последней вставки
+    Q_INVOKABLE void undoPaste();
+    // Перевод фразы из поля: пробелы по краям убираются, переносы строк остаются
+    Q_INVOKABLE void setTranslation(int n, const QString &text);
+    Q_INVOKABLE void showNumbered();
+#ifdef TRANSBIK_DEV
+    // Проверка окна: фразы как в макете шага «Перевод» (48 фраз на 12 стр.); возвращает ответ ChatGPT для части 1 без № 12.
+    // part2 — часть 2 (№ 38–48) уже переведена
+    Q_INVOKABLE QString devTranslateDemo(bool part2);
+#endif   // открыть папку с картинками «С номерами»
     int nextNumber() const;
     QSize pageSize() const;
 
@@ -136,6 +172,9 @@ signals:
     void busyChanged();
     void messageChanged();
     void historyChanged();
+    void partsChanged();
+    void pastedChanged();
+    void shiftNoteChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -161,11 +200,24 @@ private:
     PhraseList m_pagePhrases;
     int m_selected = 0;
     QString m_sfx = QStringLiteral("translate");
-    void refreshPage();
+    void refreshPage(bool refilter = false);   // refilter — заново решить, какие фразы видны при «Без перевода»
     void phrasesEdited();                       // фразы поменялись: страница, счётчики, «есть несохранённое»
     QList<Project::Phrase> pagePhraseList(int page) const;
-    // История (пока — только фразы)
-    struct Snapshot { QList<Project::Phrase> phrases; QList<Project::Searched> searched; QString label; };
+    // ---- Перевод ----
+    PhraseList m_allPhrases;
+    int m_part = 0;
+    QMap<int, QString> m_pasteUndo;             // прежний перевод фраз, изменённых последней вставкой (хранится в проекте)
+    QVariantMap m_pasted;
+    QSet<int> m_copied;                         // номера последнего скопированного текста (хранится в проекте)
+    QString m_copiedName;                       // «части 2» или «текста „Только без перевода“»
+    QSet<int> m_foreign;                        // последняя вставка: фразы получили строки не из скопированного текста
+    bool sfxTranslate() const { return m_sfx == QLatin1String("translate"); }
+    int perPart() const;
+    QList<QList<int>> partPages() const;        // индексы страниц каждой части
+    void translationEdited(bool refilter = false);
+    void clearPasted();
+    // История (фразы с переводом; данные для «Отменить вставку» — вместе с ними)
+    struct Snapshot { QList<Project::Phrase> phrases; QList<Project::Searched> searched; QString label; QMap<int, QString> pasteUndo; };
     QList<Snapshot> m_undo, m_redo;
     int phraseIndex(int n) const;
     void remember(const QString &label);

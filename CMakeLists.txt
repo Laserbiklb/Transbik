@@ -24,6 +24,7 @@ qt_add_library(tbcore STATIC
     src/core/ViewMath.h src/core/ViewMath.cpp
     src/core/Project.h src/core/Project.cpp
     src/core/Fingerprint.h src/core/Fingerprint.cpp
+    src/core/Translation.h src/core/Translation.cpp
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
@@ -100,6 +101,10 @@ qt_add_qml_module(Transbik2
         qml/screens/FolderPicker.qml
         qml/screens/ChapterScreen.qml
         qml/screens/PhraseFrames.qml
+        qml/screens/TranslatePanel.qml
+        qml/screens/TranslateSide.qml
+        qml/screens/TranslateTable.qml
+        qml/screens/TranslationField.qml
         qml/screens/FindRedoDialog.qml
         qml/screens/ModelsAskDialog.qml
         qml/screens/CudaOfferDialog.qml

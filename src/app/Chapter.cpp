@@ -6,6 +6,9 @@
 #include "core/ChapterFolder.h"
 #include "core/Fingerprint.h"
 #include "core/Paths.h"
+#include "core/Translation.h"
+#include <QClipboard>
+#include <QGuiApplication>
 #include "core/Settings.h"
 #include <QDateTime>
 #include <QDir>
@@ -54,6 +57,9 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
         }
         m_reader.reset(); // модель чтения выгружается (поток дождётся конца, если что-то ещё идёт)
     });
+    // подписи частей зависят от фраз (их число и страницы) и от того, переводятся ли звуки
+    connect(this, &Chapter::phrasesChanged, this, &Chapter::partsChanged);
+    connect(this, &Chapter::sfxChanged, this, &Chapter::partsChanged);
     connect(&m_prints, &QFutureWatcher<Prints>::finished, this, [this] {
         const Prints r = m_prints.result();
         if (!isOpen() || r.id != m_id)
@@ -149,13 +155,30 @@ QString Chapter::open(const QString &id, const QString &folder) {
     m_redo.clear();
     m_pageState.clear();
     m_message.clear();
+    // перевод: часть, последний скопированный текст и «Отменить вставку» — с прошлого раза
+    m_part = qMax(0, m_project.meta(QStringLiteral("part"), 0).toInt());
+    m_pasteUndo.clear();
+    {
+        const QJsonObject o = QJsonDocument::fromJson(m_project.meta(QStringLiteral("pasteUndo")).toString().toUtf8()).object();
+        for (auto it = o.begin(); it != o.end(); ++it)
+            m_pasteUndo.insert(it.key().toInt(), it.value().toString());
+        const QJsonObject c = QJsonDocument::fromJson(m_project.meta(QStringLiteral("copied")).toString().toUtf8()).object();
+        m_copied.clear();
+        for (const QJsonValue v : c.value(QStringLiteral("nums")).toArray())
+            m_copied << v.toInt();
+        m_copiedName = c.value(QStringLiteral("name")).toString();
+    }
+    m_pasted.clear();
+    m_foreign.clear();
     endResetModel();
-    refreshPage();
+    refreshPage(true);
     emit phrasesChanged();
     emit selectedChanged();
     emit sfxChanged();
     emit historyChanged();
     emit messageChanged();
+    emit pastedChanged();
+    emit shiftNoteChanged();
     emit openChanged();
     emit pageChanged();
     emit stepChanged();
@@ -208,6 +231,12 @@ void Chapter::close() {
     m_waiting.clear();
     m_findPending = -1;
     m_pagePhrases.set({});
+    m_allPhrases.set({});
+    m_pasteUndo.clear();
+    m_pasted.clear();
+    m_foreign.clear();
+    m_copied.clear();
+    m_copiedName.clear();
     m_selected = 0;
     m_undo.clear();
     m_redo.clear();
@@ -223,7 +252,8 @@ void Chapter::setPage(int p) {
         return;
     m_page = p;
     emit pageChanged();
-    refreshPage();
+    refreshPage(true);
+    emit shiftNoteChanged();
     m_place.start();
 }
 
@@ -261,8 +291,12 @@ bool Chapter::save() {
         return false;
     m_saving = true;
     emit saveStateChanged();
+    QJsonObject pasteUndo;
+    for (auto it = m_pasteUndo.cbegin(); it != m_pasteUndo.cend(); ++it)
+        pasteUndo.insert(QString::number(it.key()), it.value());
     const bool ok = m_project.setFound(m_phrases, m_searched)
                     && m_project.setMetaMany({{QStringLiteral("page"), m_page}, {QStringLiteral("step"), m_step}, {QStringLiteral("sfx"), m_sfx},
+                                              {QStringLiteral("pasteUndo"), QString::fromUtf8(QJsonDocument(pasteUndo).toJson(QJsonDocument::Compact))},
                                               {QStringLiteral("saved"), QDateTime::currentDateTime().toString(Qt::ISODate)}});
     m_saving = false;
     if (ok)
@@ -285,8 +319,14 @@ QList<Project::Phrase> Chapter::pagePhraseList(int page) const {
     return out;
 }
 
-void Chapter::refreshPage() {
-    m_pagePhrases.set(pagePhraseList(m_page), readingSet(), m_fresh);
+void Chapter::refreshPage(bool refilter) {
+    QHash<QString, int> pageNo;
+    for (int i = 0; i < m_pids.size(); ++i)
+        pageNo.insert(m_pids[i], i + 1);
+    m_pagePhrases.setContext(sfxTranslate(), pageNo);
+    m_allPhrases.setContext(sfxTranslate(), pageNo);
+    m_pagePhrases.set(pagePhraseList(m_page), readingSet(), m_fresh, refilter);
+    m_allPhrases.set(m_phrases, {}, {}, refilter);
     // выбранная фраза — только с открытой страницы
     if (m_selected && m_pagePhrases.indexOf(m_selected) < 0) {
         m_selected = 0;
@@ -364,7 +404,9 @@ void Chapter::setSfx(const QString &v) {
     if (v == m_sfx || (v != QLatin1String("translate") && v != QLatin1String("erase") && v != QLatin1String("skip")))
         return;
     m_sfx = v;
+    refreshPage(true);
     emit sfxChanged();
+    emit phrasesChanged();   // сколько фраз ждут перевода
     touch();
 }
 
@@ -383,6 +425,7 @@ void Chapter::setBusy(bool on, const QString &title) {
     }
     emit busyChanged();
     emit historyChanged();
+    emit pastedChanged();
 }
 
 void Chapter::pageStateChanged(int page) {
@@ -391,7 +434,7 @@ void Chapter::pageStateChanged(int page) {
 }
 
 void Chapter::remember(const QString &label) {
-    m_undo << Snapshot{m_phrases, m_searched, label};
+    m_undo << Snapshot{m_phrases, m_searched, label, m_pasteUndo};
     if (m_undo.size() > 100)
         m_undo.removeFirst();
     m_redo.clear();
@@ -401,6 +444,9 @@ void Chapter::remember(const QString &label) {
 void Chapter::restore(const Snapshot &s) {
     m_phrases = s.phrases;
     m_searched = s.searched;
+    m_pasteUndo = s.pasteUndo;
+    clearPasted();   // итог вставки уже не про то, что на экране
+    refreshPage(true);
     phrasesEdited();
 }
 
@@ -408,7 +454,7 @@ void Chapter::undo() {
     if (!canUndo())
         return;
     const Snapshot back = m_undo.takeLast();
-    m_redo << Snapshot{m_phrases, m_searched, back.label};
+    m_redo << Snapshot{m_phrases, m_searched, back.label, m_pasteUndo};
     restore(back);
     setMessage(QStringLiteral("Отменено: %1").arg(back.label));
     emit historyChanged();
@@ -418,7 +464,7 @@ void Chapter::redo() {
     if (!canRedo())
         return;
     const Snapshot fwd = m_redo.takeLast();
-    m_undo << Snapshot{m_phrases, m_searched, fwd.label};
+    m_undo << Snapshot{m_phrases, m_searched, fwd.label, m_pasteUndo};
     restore(fwd);
     setMessage(QStringLiteral("Повторено: %1").arg(fwd.label));
     emit historyChanged();
@@ -1067,3 +1113,310 @@ void Chapter::writeNumbered() {
         }, Qt::QueuedConnection);
     });
 }
+
+// ======================================================================== Шаг 2 «Перевод»
+
+int Chapter::perPart() const { return qBound(1, m_settings ? m_settings->value(QStringLiteral("translate/perPart"), 10).toInt() : 10, 50); }
+
+QList<QList<int>> Chapter::partPages() const {
+    QList<Translation::Page> pages;
+    for (int i = 0; i < m_pids.size(); ++i)
+        pages << Translation::Page{i + 1, {}, pagePhraseList(i)};
+    return Translation::parts(pages, perPart(), sfxTranslate());
+}
+
+int Chapter::toTranslate() const {
+    int n = 0;
+    for (const Project::Phrase &p : m_phrases)
+        n += Translation::needs(p, sfxTranslate());
+    return n;
+}
+
+int Chapter::untranslated() const {
+    int n = 0;
+    for (const Project::Phrase &p : m_phrases)
+        n += Translation::needs(p, sfxTranslate()) && !Translation::translated(p);
+    return n;
+}
+
+namespace {
+QString pagesText(const QList<int> &pages) {   // номера страниц с 1: «стр. 5» или «стр. 1–10»
+    if (pages.isEmpty())
+        return {};
+    return pages.size() == 1 ? QStringLiteral("стр. %1").arg(pages.first()) : QStringLiteral("стр. %1–%2").arg(pages.first()).arg(pages.last());
+}
+QString phrasesText(int n) { return QStringLiteral("%1 %2").arg(n).arg(Translation::plural(n, QStringLiteral("фраза"), QStringLiteral("фразы"), QStringLiteral("фраз"))); }
+// номера коротко, не больше 30 (дальше «…»)
+QString numbersText(const QList<int> &nums) {
+    return Translation::ranges(nums.mid(0, 30)) + (nums.size() > 30 ? QStringLiteral("…") : QString());
+}
+}
+
+QStringList Chapter::parts() const {
+    QStringList out;
+    const QList<QList<int>> parts = partPages();
+    for (int k = 0; k < parts.size(); ++k) {
+        QList<int> pages;
+        int count = 0;
+        for (int i : parts[k]) {
+            pages << i + 1;
+            for (const Project::Phrase &p : pagePhraseList(i))
+                count += Translation::needs(p, sfxTranslate());
+        }
+        out << QStringLiteral("Часть %1 из %2 · %3 · %4").arg(k + 1).arg(parts.size()).arg(pagesText(pages), phrasesText(count));
+    }
+    return out;
+}
+
+void Chapter::setPart(int p) {
+    p = qMax(0, p);
+    if (p == m_part)
+        return;
+    m_part = p;
+    emit partsChanged();
+    if (isOpen())
+        m_project.setMeta(QStringLiteral("part"), m_part);   // место, а не работа: «несохранённое» не загорается
+}
+
+QString Chapter::copyText(bool onlyMissing) {
+    if (!isOpen())
+        return QStringLiteral("Глава не открыта");
+    QList<Translation::Page> pages;
+    for (int i = 0; i < m_pids.size(); ++i)
+        pages << Translation::Page{i + 1, QFileInfo(m_pages.value(i)).completeBaseName() + QStringLiteral(".jpg"), pagePhraseList(i)};
+    QList<int> part;
+    QString name;
+    if (onlyMissing) {
+        for (int i = 0; i < pages.size(); ++i)
+            part << i;
+        name = QStringLiteral("текста «Только без перевода»");
+    } else {
+        const QList<QList<int>> parts = Translation::parts(pages, perPart(), sfxTranslate());
+        if (!parts.isEmpty()) {
+            const int k = qBound(0, m_part, int(parts.size()) - 1);
+            part = parts[k];
+            name = QStringLiteral("части %1").arg(k + 1);
+        }
+    }
+    const QString prompt = m_settings ? m_settings->value(QStringLiteral("translate/prompt")).toString() : QString();
+    const Translation::Copy c = Translation::copyText(pages, part, onlyMissing, sfxTranslate(), prompt);
+    if (c.text.isEmpty()) {
+        const QString why = onlyMissing ? QStringLiteral("Фраз без перевода нет — всё переведено.") : QStringLiteral("Нет текста для перевода");
+        setMessage(why, onlyMissing);
+        return why;
+    }
+    if (QClipboard *cb = QGuiApplication::clipboard())
+        cb->setText(c.text);
+    m_copied = QSet<int>(c.numbers.cbegin(), c.numbers.cend());
+    m_copiedName = name;
+    QJsonArray nums;
+    for (int n : c.numbers)
+        nums << n;
+    m_project.setMeta(QStringLiteral("copied"), QString::fromUtf8(QJsonDocument(QJsonObject{{QStringLiteral("nums"), nums}, {QStringLiteral("name"), name}}).toJson(QJsonDocument::Compact)));
+    setMessage(QStringLiteral("Скопировано: %1, %2. Теперь вставь текст в ChatGPT.").arg(phrasesText(c.count), pagesText(c.pages)), true);
+    qInfo().noquote() << QStringLiteral("Перевод: скопировано %1 фраз (%2), %3 знаков").arg(c.count).arg(name).arg(c.text.size());
+    return {};
+}
+
+void Chapter::clearPasted() {
+    if (m_pasted.isEmpty() && m_foreign.isEmpty())
+        return;
+    m_pasted.clear();
+    m_foreign.clear();
+    emit pastedChanged();
+    emit shiftNoteChanged();
+}
+
+void Chapter::translationEdited(bool refilter) {
+    refreshPage(refilter);
+    emit phrasesChanged();
+    touch();
+}
+
+void Chapter::pasteAnswer(const QString &answer) {
+    if (!isOpen() || m_busy)
+        return;
+    QList<Project::Phrase> next = m_phrases;
+    Translation::Pasted r = Translation::paste(next, answer, sfxTranslate(), m_copied);
+    // Как в макете: «без перевода» — только среди скопированных фраз (старый Transbik перечислял всю главу)
+    if (!m_copied.isEmpty())
+        r.missing.removeIf([this](int n) { return !m_copied.contains(n); });
+    QVariantMap out;
+    if (r.got == 0) {
+        out = {{"kind", "error"}, {"title", QString()}, {"lines", QVariantList{QVariantMap{{"text", QStringLiteral("Не нашёл в тексте строк вида «1. перевод».")}, {"dim", false}}}}};
+        m_pasted = out;
+        m_foreign.clear();
+        emit pastedChanged();
+        emit shiftNoteChanged();
+        return;
+    }
+    if (!r.before.isEmpty()) {
+        remember(QStringLiteral("Вставка перевода"));
+        m_phrases = next;
+        m_pasteUndo = r.before;
+    }
+    m_foreign = QSet<int>(r.foreign.cbegin(), r.foreign.cend());
+
+    // Итог. <w>…</w> — номера, выделенные жёлтым
+    QString pageOfMissing;
+    if (!r.missing.isEmpty()) {
+        QSet<QString> pids;
+        for (const Project::Phrase &p : std::as_const(m_phrases))
+            if (r.missing.contains(p.n))
+                pids << p.pid;
+        if (pids.size() == 1)
+            pageOfMissing = QStringLiteral(" на стр. %1").arg(m_pids.indexOf(*pids.cbegin()) + 1);
+    }
+    const QString missing = r.missing.isEmpty() ? QString()
+                            : r.missing.size() == 1 ? QStringLiteral("Без перевода осталась 1: <w>№ %1</w>%2.").arg(r.missing.first()).arg(pageOfMissing)
+                                                    : QStringLiteral("Без перевода остались: <w>№ %1</w>%2.").arg(numbersText(r.missing), pageOfMissing);
+    const QString accepted = QStringLiteral("%1 %2.").arg(Translation::plural(r.matched, QStringLiteral("Принята"), QStringLiteral("Принято"), QStringLiteral("Принято")), phrasesText(r.matched));
+    const bool warn = r.suspicious || !r.replaced.isEmpty() || !r.unknown.isEmpty();
+    QVariantList lines;
+    auto line = [&](const QString &t, bool dim) { lines << QVariantMap{{"text", t}, {"dim", dim}}; };
+    if (!warn) {
+        line(accepted + QLatin1Char(' ') + (missing.isEmpty() ? QStringLiteral("Переведено всё.") : missing), false);
+    } else {
+        line(accepted + (r.suspicious ? QStringLiteral(" У %1 из них длина перевода не похожа на оригинал.").arg(r.odd) : QString()), false);
+        if (!r.replaced.isEmpty())
+            line(QStringLiteral("Заменён уже готовый перевод у %1 (№ %2) — похоже, ChatGPT начал нумерацию с 1.")
+                     .arg(QStringLiteral("%1 %2").arg(r.replaced.size()).arg(Translation::plural(int(r.replaced.size()), QStringLiteral("фразы"), QStringLiteral("фраз"), QStringLiteral("фраз"))),
+                          numbersText(r.replaced)), false);
+        if (!r.unknown.isEmpty())
+            line(QStringLiteral("В ответе есть номера, которых нет в главе: %1.").arg(numbersText(r.unknown)), false);
+        if (!missing.isEmpty())
+            line(QString(missing).remove(QStringLiteral("<w>")).remove(QStringLiteral("</w>")), true);
+        if (!m_pasteUndo.isEmpty())
+            line(QStringLiteral("«Отменить вставку» вернёт перевод, каким он был до неё."), true);
+    }
+    m_pasted = {{"kind", warn ? "warn" : "ok"}, {"title", r.suspicious ? QStringLiteral("ПОХОЖЕ, ПЕРЕВОД НЕ СОВПАДАЕТ С НОМЕРАМИ") : QString()}, {"lines", lines}};
+    qInfo().noquote() << QStringLiteral("Перевод: вставка — строк %1, принято %2, без перевода %3, заменено %4, не похоже по длине %5 из %6, чужих номеров %7, не из скопированного %8")
+                             .arg(r.got).arg(r.matched).arg(r.missing.size()).arg(r.replaced.size()).arg(r.odd).arg(r.compared).arg(r.unknown.size()).arg(r.foreign.size());
+    if (warn)
+        setMessage(QStringLiteral("%1 — проверь предупреждение слева").arg(accepted.chopped(1)));
+    else
+        setMessage({});
+    translationEdited(true);
+    emit pastedChanged();
+    emit shiftNoteChanged();
+}
+
+void Chapter::undoPaste() {
+    if (!isOpen() || m_busy || m_pasteUndo.isEmpty())
+        return;
+    remember(QStringLiteral("Отмена вставки"));
+    int k = 0;
+    for (Project::Phrase &p : m_phrases) {
+        const auto it = m_pasteUndo.constFind(p.n);
+        if (it != m_pasteUndo.cend()) {
+            p.ru = *it;
+            ++k;
+        }
+    }
+    m_pasteUndo.clear();
+    m_foreign.clear();
+    m_pasted = {{"kind", "ok"}, {"title", QString()},
+                {"lines", QVariantList{QVariantMap{{"text", QStringLiteral("Вставка отменена: %1 %2.")
+                                                               .arg(Translation::plural(k, QStringLiteral("возвращена"), QStringLiteral("возвращено"), QStringLiteral("возвращено")), phrasesText(k))},
+                                                   {"dim", false}}}}};
+    setMessage({});
+    translationEdited(true);
+    emit pastedChanged();
+    emit shiftNoteChanged();
+}
+
+void Chapter::setTranslation(int n, const QString &text) {
+    if (m_busy)
+        return;
+    const QString t = text.trimmed();
+    const int i = phraseIndex(n);
+    if (i < 0 || m_phrases[i].ru == t)
+        return;
+    remember(QStringLiteral("Перевод фразы %1").arg(n));
+    m_phrases[i].ru = t;
+    translationEdited();
+}
+
+QString Chapter::shiftNote() const {
+    if (m_foreign.isEmpty())
+        return {};
+    QList<int> here;
+    for (const Project::Phrase &p : pagePhraseList(m_page))
+        if (m_foreign.contains(p.n))
+            here << p.n;
+    if (here.isEmpty())
+        return {};
+    return here.size() == 1 ? QStringLiteral("На этой странице видно, что перевод съехал: фразе %1 досталась строка из %2.").arg(here.first()).arg(m_copiedName)
+                            : QStringLiteral("На этой странице видно, что перевод съехал: фразам %1 достались строки из %2.").arg(Translation::ranges(here), m_copiedName);
+}
+
+void Chapter::showNumbered() {
+    if (!isOpen())
+        return;
+    const QString dir = numberedDir();
+    if (!QFileInfo::exists(dir)) {
+        setMessage(QStringLiteral("Картинок с номерами ещё нет — они появятся после поиска текста"));
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+        qWarning().noquote() << "Папка «С номерами» не открылась:" << dir;
+}
+
+#ifdef TRANSBIK_DEV
+QString Chapter::devTranslateDemo(bool part2) {
+    if (!isOpen() || m_pids.size() < 12)
+        return {};
+    // {страница, вид, оригинал, перевод}; вид: d — реплика, s — звук, k — не трогать; перевод «-» — как в оригинале
+    struct Row { int page; char kind; const char *en; const char *ru; };
+    static const Row rows[] = {
+        {1, 'd', "WAIT UP!", "ПОДОЖДИ!"}, {1, 'd', "WE'RE GOING TO BE LATE AGAIN.", "МЫ ОПЯТЬ ОПОЗДАЕМ."}, {1, 's', "SPLASH", "ПЛЮХ"}, {1, 'd', "LOOK AT THE SKY.", "ПОСМОТРИ НА НЕБО."},
+        {2, 'd', "SO WHAT?", "И ЧТО?"}, {2, 'd', "IT'S GOING TO POUR.", "СЕЙЧАС ХЛЫНЕТ."}, {2, 'd', "CLOSED", "-"}, {2, 'k', "©2026 STUDIO", ""},
+        {3, 'd', "HEY! WHERE ARE YOU GOING?!", "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!"}, {3, 'd', "IT'S ABOUT TO RAIN...", "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ..."}, {3, 's', "BOOM!", "БУМ!"}, {3, 'd', "I KNOW. I'LL BE QUICK.", "ЗНАЮ. Я БЫСТРО."},
+        {4, 'd', "FINE, GO.", "ЛАДНО, ИДИ."}, {4, 'd', "BUT TAKE THE UMBRELLA, YOU IDIOT!", "НО ВОЗЬМИ ЗОНТ ДУРАК!"}, {4, 's', "SLAM", "ХЛОП"}, {4, 'd', "...THANKS.", "...СПАСИБО."},
+        {5, 'd', "WHERE IS HE?", "ГДЕ ОН?"}, {5, 'd', "HE SAID FIVE MINUTES.", "ОН СКАЗАЛ, ПЯТЬ МИНУТ."}, {5, 's', "DRIP", "КАП"}, {5, 'd', "TYPICAL.", "КАК ВСЕГДА."},
+        {6, 'd', "THE BUS IS LEAVING!", "АВТОБУС УХОДИТ!"}, {6, 's', "VROOM", "ВРУМ"}, {6, 'd', "NO, NO, NO!", "НЕТ, НЕТ, НЕТ!"},
+        {7, 'd', "GREAT. JUST GREAT.", "ОТЛИЧНО. ПРОСТО ОТЛИЧНО."}, {7, 'd', "NEED A RIDE?", "ПОДВЕЗТИ?"}, {7, 'd', "YOU AGAIN?", "ОПЯТЬ ТЫ?"}, {7, 's', "HONK", "БИП"},
+        {8, 'd', "GET IN BEFORE YOU DROWN.", "САДИСЬ, ПОКА НЕ УТОНУЛ."}, {8, 'd', "FINE.", "ЛАДНО."}, {8, 's', "THUD", "БУХ"},
+        {9, 'd', "YOU'RE SOAKED.", "ТЫ ВЕСЬ МОКРЫЙ."}, {9, 'd', "I NOTICED.", "Я ЗАМЕТИЛ."}, {9, 'd', "HERE, TAKE THIS.", "ВОТ, ДЕРЖИ."}, {9, 's', "RUSTLE", "ШУРХ"},
+        {10, 'd', "WHERE TO?", "КУДА ЕДЕМ?"}, {10, 'd', "HOME. PLEASE.", "ДОМОЙ. ПОЖАЛУЙСТА."}, {10, 's', "SWISH", "ШУХ"},
+        {11, 'd', "YOU'RE ALL WET.", "ТЫ ВЕСЬ ПРОМОК."}, {11, 'd', "I TOLD YOU SO.", "Я ЖЕ ГОВОРИЛА."}, {11, 's', "PITTER-PATTER", "КАП-КАП"}, {11, 'd', "GIVE ME A TOWEL.", "ДАЙ ПОЛОТЕНЦЕ."}, {11, 'd', "THANKS...", "СПАСИБО..."}, {11, 'd', "WHAT WOULD I DO WITHOUT YOU?", "ЧТО БЫ Я БЕЗ ТЕБЯ ДЕЛАЛ?"},
+        {12, 'd', "GET WET, PROBABLY.", "ПРОМОК БЫ, НАВЕРНОЕ."}, {12, 'd', "VERY FUNNY.", "ОЧЕНЬ СМЕШНО."}, {12, 's', "YAWN", "ЗЕВ"}, {12, 'd', "GOOD NIGHT.", "СПОКОЙНОЙ НОЧИ."}, {12, 'd', "SEE YOU TOMORROW!", "ДО ЗАВТРА!"},
+    };
+    // места рамок на странице — доли ширины и высоты, как у четырёх фраз в макете
+    static const double at[4][4] = {{0.11, 0.07, 0.36, 0.085}, {0.59, 0.2, 0.32, 0.07}, {0.08, 0.53, 0.35, 0.12}, {0.54, 0.52, 0.34, 0.085}};
+    remember(QStringLiteral("Проверка: фразы из макета"));
+    m_phrases.clear();
+    m_searched.clear();
+    QString answer;
+    int n = 0, onPage = 0, lastPage = 0;
+    for (const Row &r : rows) {
+        onPage = r.page == lastPage ? onPage + 1 : 0;
+        lastPage = r.page;
+        const QSize size = QImageReader(m_pages[r.page - 1]).size();
+        const double *f = at[onPage % 4];
+        Project::Phrase p;
+        p.n = ++n;
+        p.pid = m_pids[r.page - 1];
+        p.ord = onPage;
+        p.x = int(f[0] * size.width()); p.y = int(f[1] * size.height()); p.w = int(f[2] * size.width()); p.h = int(f[3] * size.height());
+        p.cls = QStringLiteral("text_bubble");
+        p.kind = r.kind == 's' ? QStringLiteral("sfx") : r.kind == 'k' ? QStringLiteral("skip") : QStringLiteral("dialog");
+        p.en = QString::fromUtf8(r.en);
+        p.orient = QStringLiteral("h");
+        p.score = p.det = 0.95;
+        if (part2 && r.page >= 11)
+            p.ru = QString::fromUtf8(r.ru);
+        m_phrases << p;
+        if (*r.ru && n != 12 && r.page <= 10)
+            answer += QStringLiteral("%1. %2\n").arg(n).arg(QString::fromUtf8(r.ru));
+    }
+    for (int i = 0; i < m_pids.size(); ++i) {
+        const QFileInfo fi(m_pages[i]);
+        m_searched << Project::Searched{m_pids[i], fi.size(), fi.lastModified().toMSecsSinceEpoch()};
+    }
+    m_selected = 0;
+    emit selectedChanged();
+    phrasesEdited();
+    return answer;
+}
+#endif

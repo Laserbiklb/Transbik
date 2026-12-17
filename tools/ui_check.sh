@@ -2,12 +2,17 @@
 # Проверка окна: запускает программу в каждом состоянии и падает, если в журнале есть предупреждение или ошибка.
 set -e
 T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view; do
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
   [ -s "$T/shot_$a.png" ] || { echo "нет снимка: $a"; fail=1; }
 done
+# Шаг «Перевод»: части, вставка, правка, отмена, «съехал», запись и открытие заново
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_trcheck.png" translate-check "$T/home" 4000)
+echo "$out" | grep -q "translate-ok" || { echo "СБОЙ: проверка шага «Перевод»"; echo "$out" | grep "translate-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Движок страницы: показанное на экране совпадает с эталоном — одной картинкой и полосами (как у очень длинных страниц)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_layers.png" layers-check "$T/home" 4500)

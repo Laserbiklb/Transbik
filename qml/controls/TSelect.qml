@@ -8,6 +8,8 @@ ComboBox {
     id: c
     implicitHeight: 32
     implicitWidth: 120
+    property int weight: 400          // насыщенность текста в поле (в списке частей шага «Перевод» — 600)
+    property int indicatorRight: 8    // отступ стрелки от правого края
     font.family: Theme.font
     font.pixelSize: 13
     background: Rectangle {
@@ -17,8 +19,8 @@ ComboBox {
         border.color: Theme.acc
         Behavior on color { ColorAnimation { duration: Theme.motion } }
     }
-    contentItem: TText { leftPadding: 10; rightPadding: 26; text: c.displayText; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
-    indicator: Icon { x: c.width - 14 - 8; y: (c.height - 14) / 2; path: Icons.down; size: 14 }
+    contentItem: TText { leftPadding: 10; rightPadding: 26; text: c.displayText; w: c.weight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+    indicator: Icon { x: c.width - 14 - c.indicatorRight; y: (c.height - 14) / 2; path: Icons.down; size: 14 }
     delegate: ItemDelegate {
         id: d
         required property int index

@@ -54,8 +54,16 @@ bool Project::open(const QString &dir, QString *error) {
                 && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS exported (pid TEXT NOT NULL, ext TEXT NOT NULL, file TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY(pid, ext))"))
                 && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS phrases (n INTEGER PRIMARY KEY, pid TEXT NOT NULL, ord INTEGER, x INTEGER, y INTEGER, "
                                        "w INTEGER, h INTEGER, cls TEXT, kind TEXT, en TEXT, orient TEXT, simple INTEGER, manual INTEGER, score REAL, det REAL)"))
-                && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS searched (pid TEXT PRIMARY KEY, size INTEGER, mtime INTEGER)"))
-                && setMeta(QStringLiteral("schema"), kSchema);
+                && exec(QStringLiteral("CREATE TABLE IF NOT EXISTS searched (pid TEXT PRIMARY KEY, size INTEGER, mtime INTEGER)"));
+        // схема 5: перевод фразы
+        QSet<QString> pcols;
+        QSqlQuery pinfo(m_db);
+        if (ok && pinfo.exec(QStringLiteral("PRAGMA table_info(phrases)")))
+            while (pinfo.next())
+                pcols << pinfo.value(1).toString();
+        if (ok && !pcols.contains(QStringLiteral("ru")))
+            ok = exec(QStringLiteral("ALTER TABLE phrases ADD COLUMN ru TEXT"));
+        ok = ok && setMeta(QStringLiteral("schema"), kSchema);
         if (!ok || !m_db.commit()) {
             const QString why = m_db.lastError().text();
             m_db.rollback();
@@ -267,7 +275,7 @@ int Project::dropBlobsExcept(const QSet<QByteArray> &used) {
 QList<Project::Phrase> Project::phrases() const {
     QList<Phrase> out;
     QSqlQuery q(m_db);
-    if (q.exec(QStringLiteral("SELECT n, pid, ord, x, y, w, h, cls, kind, en, orient, simple, manual, score, det FROM phrases ORDER BY n")))
+    if (q.exec(QStringLiteral("SELECT n, pid, ord, x, y, w, h, cls, kind, en, orient, simple, manual, score, det, ru FROM phrases ORDER BY n")))
         while (q.next()) {
             Phrase p;
             p.n = q.value(0).toInt();
@@ -285,6 +293,7 @@ QList<Project::Phrase> Project::phrases() const {
             p.manual = q.value(12).toBool();
             p.score = q.value(13).toDouble();
             p.det = q.value(14).toDouble();
+            p.ru = q.value(15).toString();
             out << p;
         }
     return out;
@@ -304,13 +313,13 @@ bool Project::setFound(const QList<Phrase> &phrases, const QList<Searched> &sear
         return false;
     QSqlQuery q(m_db);
     bool ok = q.exec(QStringLiteral("DELETE FROM phrases")) && q.exec(QStringLiteral("DELETE FROM searched"));
-    q.prepare(QStringLiteral("INSERT INTO phrases(n, pid, ord, x, y, w, h, cls, kind, en, orient, simple, manual, score, det) "
-                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+    q.prepare(QStringLiteral("INSERT INTO phrases(n, pid, ord, x, y, w, h, cls, kind, en, orient, simple, manual, score, det, ru) "
+                             "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     for (int i = 0; ok && i < phrases.size(); ++i) {
         const Phrase &p = phrases[i];
         for (const QVariant &v : {QVariant(p.n), QVariant(p.pid), QVariant(p.ord), QVariant(p.x), QVariant(p.y), QVariant(p.w), QVariant(p.h),
                                   QVariant(p.cls), QVariant(p.kind), QVariant(p.en), QVariant(p.orient), QVariant(int(p.simple)), QVariant(int(p.manual)),
-                                  QVariant(p.score), QVariant(p.det)})
+                                  QVariant(p.score), QVariant(p.det), QVariant(p.ru)})
             q.addBindValue(v);
         ok = q.exec();
     }

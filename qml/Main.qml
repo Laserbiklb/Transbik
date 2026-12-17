@@ -34,7 +34,7 @@ Window {
     Shortcut { sequences: ["Esc"]; enabled: win.fullScreen && !win.dialogOpen; onActivated: win.toggleFullScreen() }
     // Tab — спрятать все панели, видна только страница; ещё раз — вернуть.
     // Shift+Tab — всё, кроме панели инструментов (она появится в мастерской; пока прячет то же самое)
-    Shortcut { sequences: ["Tab", "Shift+Tab"]; enabled: win.screen === "chapter" && !win.dialogOpen; onActivated: chapterScreen.panelsHidden = !chapterScreen.panelsHidden }
+    Shortcut { sequences: ["Tab", "Shift+Tab"]; enabled: win.screen === "chapter" && !win.dialogOpen && !chapterScreen.typing; onActivated: chapterScreen.panelsHidden = !chapterScreen.panelsHidden }
 
     Connections {
         target: Recent
@@ -453,18 +453,114 @@ Window {
         }
     }
 
+    // Шаг «Перевод» как в макете: translate — принят ответ на часть 1 без № 12; translate-warn — потом вставлен ответ
+    // на часть 2 с нумерацией с 1; translate-table — таблица всех фраз главы
+    Timer {
+        id: devTranslate
+        interval: 400
+        onTriggered: {
+            const answer = Chapter.devTranslateDemo(App.devAction !== "translate-warn")
+            Chapter.step = 2
+            Chapter.page = 2
+            Chapter.part = 0
+            Chapter.copyText(false)
+            Chapter.pasteAnswer(answer)
+            chapterScreen.translatePanel.answer = answer
+            Chapter.selected = 9
+            if (App.devAction === "translate-warn") {
+                const warn = "1. ТЫ ВЕСЬ ПРОМОК.\n2. Я ЖЕ ГОВОРИЛА.\n3. КАП-КАП\n4. ДАЙ ПОЛОТЕНЦЕ.\n5. СПАСИБО...\n6. ОЙ.\n"
+                    + "7. ЧТО БЫ Я БЕЗ ТЕБЯ ДЕЛАЛ?\n8. ОЧЕНЬ СМЕШНО.\n9. ЗЕВ\n10. СПОКОЙНОЙ НОЧИ.\n11. ДО ЗАВТРА!"
+                Chapter.part = 1
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(warn)
+                chapterScreen.translatePanel.answer = warn
+            }
+            if (App.devAction === "translate-table") { chapterScreen.table = true; Chapter.selected = 10 }
+            if (App.devAction === "translate-check") devTranslateCheck.start()
+        }
+    }
+    // Проверка шага «Перевод» в программе: части, вставка, правка, отмена, «съехал», запись и открытие заново
+    Timer {
+        id: devTranslateCheck
+        interval: 300
+        property int n: 0
+        property bool bad: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("translate-check: не прошло — " + what) } }
+        function ru(num) { return Chapter.allPhrases.get(Chapter.allPhrases.indexOf(num)).ru }
+        onTriggered: {
+            if (n === 0) {
+                ok(Chapter.parts.length === 2 && Chapter.parts[0] === "Часть 1 из 2 · стр. 1–10 · 36 фраз" && Chapter.parts[1] === "Часть 2 из 2 · стр. 11–12 · 11 фраз", "части: " + Chapter.parts)
+                ok(Chapter.toTranslate === 47 && Chapter.untranslated === 1, "счётчики после вставки: " + Chapter.toTranslate + " / " + Chapter.untranslated)
+                ok(Chapter.pasted.kind === "ok" && Chapter.pasted.lines[0].text === "Принято 35 фраз. Без перевода осталась 1: <w>№ 12</w> на стр. 3.", "итог вставки: " + JSON.stringify(Chapter.pasted))
+                ok(ru(7) === "-" && ru(9) === "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!" && ru(8) === "" && ru(38) === "ТЫ ВЕСЬ ПРОМОК.", "перевод фраз")
+                // фокус в поле выбранной фразы справа
+                const f = win.activeFocusItem
+                ok(f !== null && f.cursorRectangle !== undefined && f.text === "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!", "фокус в поле фразы 9")
+                // «Без перевода» на странице 3: одна фраза
+                Chapter.pagePhrases.missingOnly = true
+                ok(Chapter.pagePhrases.count === 1 && Chapter.pagePhrases.get(0).n === 12, "фильтр «Без перевода»")
+                // правка фразы и отмена
+                Chapter.setTranslation(12, "  ЗНАЮ. Я БЫСТРО.  ")
+                ok(ru(12) === "ЗНАЮ. Я БЫСТРО." && Chapter.untranslated === 0, "правка фразы 12")
+                ok(Chapter.pagePhrases.count === 1, "переведённая фраза не пропадает сразу из «Без перевода»")
+                Chapter.undo()
+                ok(ru(12) === "" && Chapter.untranslated === 1, "отмена правки")
+                Chapter.pagePhrases.missingOnly = false
+                // «Только без перевода» — одна фраза
+                ok(Chapter.copyText(true) === "", "копирование «Только без перевода»")
+                // ответ части 2, пронумерованный с 1: предупреждение, «съехал», отмена вставки
+                Chapter.part = 1
+                ok(Chapter.copyText(false) === "", "копирование части 2")
+                Chapter.pasteAnswer("1. ТЫ ВЕСЬ ПРОМОК.\n2. Я ЖЕ ГОВОРИЛА.\n3. КАП-КАП\n4. ДАЙ ПОЛОТЕНЦЕ.\n5. СПАСИБО...\n6. ОЙ.\n7. ЧТО БЫ Я БЕЗ ТЕБЯ ДЕЛАЛ?\n8. ОЧЕНЬ СМЕШНО.\n9. ЗЕВ\n10. СПОКОЙНОЙ НОЧИ.\n11. ДО ЗАВТРА!")
+                ok(Chapter.pasted.kind === "warn" && Chapter.pasted.title !== "" && Chapter.canUndoPaste, "предупреждение: " + JSON.stringify(Chapter.pasted))
+                ok(Chapter.shiftNote === "На этой странице видно, что перевод съехал: фразам 9–11 достались строки из части 2.", "съехал: " + Chapter.shiftNote)
+                ok(ru(1) === "ТЫ ВЕСЬ ПРОМОК." && ru(8) === "", "вставка части 2 с номерами с 1")
+                ok(Chapter.message === "Принято 10 фраз — проверь предупреждение слева", "сообщение внизу: " + Chapter.message)
+                Chapter.undoPaste()
+                ok(ru(1) === "ПОДОЖДИ!" && ru(9) === "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!" && Chapter.shiftNote === "" && !Chapter.canUndoPaste, "отмена вставки")
+                ok(Chapter.pasted.lines[0].text === "Вставка отменена: возвращено 10 фраз.", "итог отмены: " + JSON.stringify(Chapter.pasted))
+                Chapter.undo()   // Ctrl+Z после «Отменить вставку» — вставка снова на месте
+                ok(ru(1) === "ТЫ ВЕСЬ ПРОМОК." && Chapter.canUndoPaste, "Ctrl+Z отмены вставки")
+                Chapter.undo()   // и ещё раз — вставки нет
+                ok(ru(1) === "ПОДОЖДИ!" && ru(9) === "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!", "Ctrl+Z вставки")
+                Chapter.redo()
+                ok(ru(1) === "ТЫ ВЕСЬ ПРОМОК." && Chapter.canUndoPaste, "Ctrl+Y вставки")
+                // ответ без номеров
+                Chapter.pasteAnswer("просто текст")
+                ok(Chapter.pasted.kind === "error" && ru(1) === "ТЫ ВЕСЬ ПРОМОК.", "ответ без номеров")
+                // звуки «не трогать» — в перевод не идут
+                Chapter.sfx = "skip"
+                ok(Chapter.parts[0] === "Часть 1 из 2 · стр. 1–10 · 27 фраз" && Chapter.toTranslate === 36, "звуки не трогать: " + Chapter.parts[0] + " / " + Chapter.toTranslate)
+                Chapter.sfx = "translate"
+                ok(Chapter.save(), "запись")
+                Chapter.close()
+                Recent.openAt(0)
+            }
+            if (n === 3) {
+                ok(Chapter.isOpen && ru(1) === "ТЫ ВЕСЬ ПРОМОК." && ru(7) === "ЧТО БЫ Я БЕЗ ТЕБЯ ДЕЛАЛ?" && Chapter.canUndoPaste && Chapter.part === 1, "после открытия заново: " + [Chapter.isOpen, ru(1), ru(7), Chapter.canUndoPaste, Chapter.part])
+                Chapter.undoPaste()
+                ok(ru(1) === "ПОДОЖДИ!" && ru(7) === "-", "«Отменить вставку» после открытия заново")
+                App.devLog("Проверка шага «Перевод»" + (bad ? " [translate-bad]" : " [translate-ok]"))
+                stop()
+            }
+            ++n
+        }
+        repeat: true
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
+        if (App.devAction.startsWith("translate")) devTranslate.start()
         if (App.devAction === "winstates") devStates.start()
         if (App.devAction === "maxstart") devMaxStart.start()
         if (App.devAction === "sharp-check" || App.devAction === "sharp-check-panels") devSharp.start()

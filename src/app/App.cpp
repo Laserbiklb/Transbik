@@ -5,6 +5,9 @@
 #include "platform/WindowChrome.h"
 #include <QGuiApplication>
 #include <QScreen>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 
 App *App::instance() {
     static App *a = new App;
@@ -347,3 +350,23 @@ void App::devClickMax(QQuickWindow *window) {
 #endif
 }
 #endif
+
+void App::setLineHeight(QQuickTextDocument *document, qreal px) {
+    QTextDocument *doc = document ? document->textDocument() : nullptr;
+    if (!doc)
+        return;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        const QTextBlockFormat f = b.blockFormat();
+        if (f.lineHeightType() == QTextBlockFormat::FixedHeight && qFuzzyCompare(f.lineHeight(), px))
+            continue;
+        // одним шагом с последней правкой — Ctrl+Z в поле отменяет саму правку, а не высоту строки
+        QTextCursor c(doc);
+        c.joinPreviousEditBlock();
+        c.select(QTextCursor::Document);
+        QTextBlockFormat lh;
+        lh.setLineHeight(px, QTextBlockFormat::FixedHeight);
+        c.mergeBlockFormat(lh);
+        c.endEditBlock();
+        return;
+    }
+}

@@ -72,6 +72,8 @@ jobs:
           set QT_QPA_PLATFORM=offscreen
           set TRANSBIK_NET_TEST=1
           ctest --test-dir build --output-on-failure || (build\test_engine.exe -o "%RUNNER_TEMP%\te.txt,txt" & type "%RUNNER_TEMP%\te.txt" & build\test_core.exe -o "%RUNNER_TEMP%\tc.txt,txt" & type "%RUNNER_TEMP%\tc.txt" & build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt" & exit /b 1)
+          rem ---- Скачивание моделей по HTTPS на Windows (маленький файл с Hugging Face) ----
+          build\test_core.exe downloadReal || exit /b 1
           rem ---- Поиск текста на Windows: нейросети, справочник букв, где считает ----
           build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt"
           findstr /c:"FAIL" "%RUNNER_TEMP%\tf.txt" >nul && exit /b 1

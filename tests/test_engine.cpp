@@ -4613,8 +4613,32 @@ private slots:
                 QCOMPARE(Watermark::withWatermark({raster("p", paper.convertToFormat(QImage::Format_RGBA8888))}, page, w).size(), size_t(1));
             }
             W badFont = text; badFont.fontPath = QStringLiteral("/нет/такого.ttf");
-            QVERIFY(Watermark::layer(page, badFont).image.isNull()); // шрифт не читается — знака нет, страница цела
+            QVERIFY(Watermark::fontMissing(badFont));
+            QVERIFY(Watermark::layer(page, badFont).image.isNull()); // шрифт не читается и стандартного нет — знака нет, страница цела
             QCOMPARE(Watermark::apply(paper, badFont), paper);
+        }
+        // --- свой шрифт надписи: выбранный, пропал — стандартный ---
+        {
+            const QString regular = QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Regular.ttf");
+            W own = text;
+            own.fontPath = regular;
+            own.defaultFontPath = font;
+            QCOMPARE(Watermark::usedFont(own), regular);
+            QVERIFY(!Watermark::fontMissing(own));
+            const QImage withOwn = Watermark::layer(page, own).image;
+            QVERIFY(!withOwn.isNull());
+            QVERIFY(withOwn != Watermark::layer(page, text).image); // другой шрифт — другие буквы
+            QVERIFY(Watermark::fingerprint(own) != Watermark::fingerprint(text));
+            W lost = own;
+            lost.fontPath = QStringLiteral("/нет/такого.ttf");
+            QVERIFY(Watermark::fontMissing(lost));
+            QCOMPARE(Watermark::usedFont(lost), font);
+            QCOMPARE(Watermark::layer(page, lost).image, Watermark::layer(page, text).image); // пропал — пишется стандартным
+            QCOMPARE(Watermark::fingerprint(lost), Watermark::fingerprint(text));
+            W none = own;
+            none.fontPath.clear();
+            QVERIFY(!Watermark::fontMissing(none));
+            QCOMPARE(Watermark::usedFont(none), font);
         }
         // --- отпечаток: меняется от любой настройки, у логотипа — от самой картинки ---
         {

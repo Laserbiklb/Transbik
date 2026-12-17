@@ -149,7 +149,18 @@ bool active(const Settings &settings) {
         return false;
     if (s.kind == Kind::Image)
         return !s.logo.isNull();
-    return !s.text.isEmpty() && !s.fontPath.isEmpty();
+    return !s.text.isEmpty() && !usedFont(s).isEmpty();
+}
+
+QString usedFont(const Settings &settings) {
+    for (const QString &path : {settings.fontPath, settings.defaultFontPath})
+        if (!path.isEmpty() && fontAt(path, 32))
+            return path;
+    return {};
+}
+
+bool fontMissing(const Settings &settings) {
+    return !settings.fontPath.isEmpty() && !fontAt(settings.fontPath, 32);
 }
 
 QByteArray fingerprint(const Settings &settings) {
@@ -160,7 +171,7 @@ QByteArray fingerprint(const Settings &settings) {
     QDataStream st(&data, QIODevice::WriteOnly);
     st << qint32(s.kind) << qint32(s.corner) << qint32(s.size) << qint32(s.opacity) << qint32(s.margin);
     if (s.kind == Kind::Text) {
-        st << s.text << qint32(s.spacing) << s.fontPath;
+        st << s.text << qint32(s.spacing) << usedFont(s); // каким шрифтом на деле: пропал свой — знак другой
     } else {
         // сам логотип по точкам: поменяли картинку — меняется и отпечаток
         const QImage logo = s.logo.convertToFormat(QImage::Format_RGBA8888);
@@ -190,7 +201,7 @@ Layer layer(QSize page, const Settings &settings) {
         mark = resized(s.logo, width, height);
     } else {
         const int px = std::max(8, int(std::lround(base * s.size / 400.0)));
-        mark = textMark(s.text, px, s.corner, s.spacing, s.fontPath);
+        mark = textMark(s.text, px, s.corner, s.spacing, usedFont(s));
     }
     if (mark.isNull())
         return l;

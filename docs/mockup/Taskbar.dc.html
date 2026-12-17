@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Панель задач и уведомления</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+
+</style>
+</helmet>
+<div style="width:100%;height:900px;font-family:Inter,sans-serif;background:#1e1e1e;color:#ececec;padding:40px;box-sizing:border-box;display:flex;flex-direction:column;gap:28px">
+<div><h1 style="margin:0;font:800 24px Inter">Панель задач и уведомления Windows</h1><div style="font:12px/1.5 Inter;color:#8a8a8a">Уведомления — системного вида Windows (исключение из правила «всё в стиле программы»). Показываются, если работа шла дольше 20 с, не остановлена вручную и окно не на виду.</div></div>
+<div style="display:flex;gap:40px;align-items:flex-end"><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:48px;height:48px;border-radius:8px;background:#2a2a2a;display:flex;align-items:center;justify-content:center">
+<svg width="26" height="26" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div style="position:absolute;left:6px;right:6px;bottom:3px;height:3px;border-radius:2px;background:#444"><div style="width:0;height:3px;border-radius:2px;background:transparent"></div></div></div><span style="font:12px Inter;color:#a3a3a3">ничего не идёт</span></div><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:48px;height:48px;border-radius:8px;background:#2a2a2a;display:flex;align-items:center;justify-content:center">
+<svg width="26" height="26" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div style="position:absolute;left:6px;right:6px;bottom:3px;height:3px;border-radius:2px;background:#444"><div style="width:60%;height:3px;border-radius:2px;background:#3ecf8e"></div></div></div><span style="font:12px Inter;color:#a3a3a3">идёт «Старт» — 60%</span></div><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:48px;height:48px;border-radius:8px;background:#2a2a2a;display:flex;align-items:center;justify-content:center">
+<svg width="26" height="26" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div style="position:absolute;left:6px;right:6px;bottom:3px;height:3px;border-radius:2px;background:#444"><div style="width:30%;margin-left:35%;height:3px;border-radius:2px;background:#3ecf8e"></div></div></div><span style="font:12px Inter;color:#a3a3a3">сколько всего — неизвестно: бегущая полоса</span></div><div style="display:flex;flex-direction:column;align-items:center;gap:8px"><div style="position:relative;width:48px;height:48px;border-radius:8px;background:#2a2a2a;display:flex;align-items:center;justify-content:center">
+<svg width="26" height="26" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div style="position:absolute;left:6px;right:6px;bottom:3px;height:3px;border-radius:2px;background:#444"><div style="width:100%;height:3px;border-radius:2px;background:#f2555a"></div></div></div><span style="font:12px Inter;color:#a3a3a3">работа сломалась — 6 с красный</span></div></div>
+<div style="display:flex;gap:20px;flex-wrap:wrap"><div style="width:360px;padding:14px 16px;border-radius:8px;background:#2b2b2b;border:1px solid #3a3a3a;box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;gap:12px;font-family:'Segoe UI',Inter,sans-serif">
+<svg width="20" height="20" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div><div style="font:600 14px 'Segoe UI',Inter;color:#fff">Transbik 2 — готово</div><div style="font:13px/1.45 'Segoe UI',Inter;color:#cfcfcf;margin-top:3px">Глава 12 · Дождь: «Старт» на 12 стр. закончен за 2 мин 5 с.</div></div></div><div style="width:360px;padding:14px 16px;border-radius:8px;background:#2b2b2b;border:1px solid #3a3a3a;box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;gap:12px;font-family:'Segoe UI',Inter,sans-serif">
+<svg width="20" height="20" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div><div style="font:600 14px 'Segoe UI',Inter;color:#fff">Transbik 2 — готово, но есть ошибки</div><div style="font:13px/1.45 'Segoe UI',Inter;color:#cfcfcf;margin-top:3px">Глава 12: 11 стр. готово, 1 с ошибкой. Подробности — в «Сообщениях».</div></div></div><div style="width:360px;padding:14px 16px;border-radius:8px;background:#2b2b2b;border:1px solid #3a3a3a;box-shadow:0 10px 30px rgba(0,0,0,.5);display:flex;gap:12px;font-family:'Segoe UI',Inter,sans-serif">
+<svg width="20" height="20" viewBox="0 0 256 256" aria-hidden="true"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div><div style="font:600 14px 'Segoe UI',Inter;color:#fff">Transbik 2 — ошибка</div><div style="font:13px/1.45 'Segoe UI',Inter;color:#cfcfcf;margin-top:3px">Чистка Qwen остановилась: ComfyUI не отвечает.</div></div></div></div>
+<div><h2 style="margin:0 0 12px;font:800 18px Inter">Запуск и закрытие — поведение</h2><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px"><div style="padding:14px 16px;border-radius:12px;background:#262626;display:flex;flex-direction:column;gap:6px"><div style="font:700 14px Inter">Второй запуск</div><div style="font:13px/1.5 Inter;color:#a3a3a3">Если Transbik 2 уже открыт, окно разворачивается и выходит вперёд. Вторая копия не запускается.</div></div><div style="padding:14px 16px;border-radius:12px;background:#262626;display:flex;flex-direction:column;gap:6px"><div style="font:700 14px Inter">Щелчок во время заставки</div><div style="font:13px/1.5 Inter;color:#a3a3a3">Ничего нового не запускается — заставка выходит вперёд.</div></div><div style="padding:14px 16px;border-radius:12px;background:#262626;display:flex;flex-direction:column;gap:6px"><div style="font:700 14px Inter">Название и значок</div><div style="font:13px/1.5 Inter;color:#a3a3a3">В панели задач и в диспетчере задач — «Transbik 2» со своим значком. Закреплённый значок запускает эту же программу. Ярлык в папке программы создаётся сам.</div></div><div style="padding:14px 16px;border-radius:12px;background:#262626;display:flex;flex-direction:column;gap:6px"><div style="font:700 14px Inter">Закрытие</div><div style="font:13px/1.5 Inter;color:#a3a3a3">Сначала сохраняется проект, потом закрывается всё, что программа запустила сама (ComfyUI и другие). Даже при вылете ничего не остаётся висеть.</div></div></div></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

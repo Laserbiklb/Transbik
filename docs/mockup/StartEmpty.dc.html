@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Стартовый экран — пусто</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+
+</style>
+</helmet>
+<div style="position:relative;width:100%;height:900px;font-family:Inter,sans-serif;background:#1e1e1e;color:#ececec;display:flex;flex-direction:column;overflow:hidden">
+<div style="height:44px;display:flex;align-items:center;gap:12px;padding:0 0 0 12px;background:#151515;flex-wrap:wrap"><svg width="22" height="22" viewBox="0 0 256 256" role="img" aria-label="Transbik 2"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg><span style="font:700 13px Inter;color:#ececec">Transbik 2</span>
+<div style="flex:1"></div><div style="flex:1"></div><button aria-label="Настройки" style="width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:#a3a3a3;display:flex;align-items:center;justify-content:center;flex:none"><svg width="17" height="17" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7 L6.4 7" fill="none" stroke="#a3a3a3" stroke-width="1.6"/><path d="M11.6 7 L20 7" fill="none" stroke="#a3a3a3" stroke-width="1.6"/><path d="M4 17 L12.4 17" fill="none" stroke="#a3a3a3" stroke-width="1.6"/><path d="M17.6 17 L20 17" fill="none" stroke="#a3a3a3" stroke-width="1.6"/><path d="M9 4.4 C10.4 4.4 11.6 5.6 11.6 7 C11.6 8.4 10.4 9.6 9 9.6 C7.6 9.6 6.4 8.4 6.4 7 C6.4 5.6 7.6 4.4 9 4.4 Z" fill="none" stroke="#a3a3a3" stroke-width="1.6"/><path d="M15 14.4 C16.4 14.4 17.6 15.6 17.6 17 C17.6 18.4 16.4 19.6 15 19.6 C13.6 19.6 12.4 18.4 12.4 17 C12.4 15.6 13.6 14.4 15 14.4 Z" fill="none" stroke="#a3a3a3" stroke-width="1.6"/></svg></button><div style="display:flex;height:44px"><button aria-label="Свернуть" style="width:46px;height:44px;border:0;background:transparent;color:#a3a3a3;display:flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12 L19 12"/></svg></button><button aria-label="Развернуть" style="width:46px;height:44px;border:0;background:transparent;color:#a3a3a3;display:flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6 L18 6 L18 18 L6 18 Z"/></svg></button><button aria-label="Закрыть" style="width:46px;height:44px;border:0;background:transparent;color:#a3a3a3;display:flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg></button></div></div><div style="flex:1;min-height:0;display:flex;flex-wrap:wrap;gap:1px;background:#121212;overflow:hidden"><div style="flex:1;height:826px;background:#1e1e1e;display:flex;align-items:center;justify-content:center">
+<div style="width:640px;max-width:90%;display:flex;flex-direction:column;align-items:center;gap:18px;text-align:center">
+<div style="width:100%;height:300px;border-radius:16px;border:2px dashed #333333;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px">
+<span style="width:64px;height:64px;border-radius:16px;background:#2e2e2e;display:flex;align-items:center;justify-content:center"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#4d94ff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7 L9.5 7 L11.5 9 L20.5 9 L20.5 18.5 L3.5 18.5 Z"/></svg></span>
+<div style="font:800 22px Inter">Перетащи сюда папку с главой</div><div style="font:14px Inter;color:#a3a3a3">или любую картинку из неё</div>
+<button style="display:flex;align-items:center;gap:8px;height:34px;padding:0 16px 0 12px;border:0;border-radius:8px;background:#2b6fe8;color:#fff;font:700 13px Inter;box-shadow:0 8px 24px rgba(0,0,0,.35);white-space:nowrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7 L9.5 7 L11.5 9 L20.5 9 L20.5 18.5 L3.5 18.5 Z"/></svg>Выбрать папку…</button></div>
+<div style="font:13px/1.6 Inter;color:#8a8a8a">Глава — это папка с картинками страниц: JPG, PNG, WebP, AVIF, BMP, а также гифки, анимированные WebP и APNG, короткие MP4.<br>Здесь будут недавние главы, чтобы продолжать с того же места.</div></div></div></div><div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 12px;background:#151515;font:12px Inter;color:#a3a3a3"><span>Нет глав</span><div style="flex:1"></div><span>видеокарта · CUDA</span></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

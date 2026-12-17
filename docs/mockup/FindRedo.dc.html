@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Искать заново — предупреждение</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+
+</style>
+</helmet>
+<div style="width:100%;height:900px;font-family:Inter,sans-serif;background:#0c0c0c;color:#ececec;display:flex;align-items:center;justify-content:center;padding:0 40px;box-sizing:border-box;position:relative"><div style="width:580px;max-width:100%;border-radius:14px;background:#262626;box-shadow:0 30px 80px rgba(0,0,0,.6);overflow:hidden">
+<div style="display:flex;align-items:flex-start;gap:12px;padding:18px 20px 4px"><span style="width:36px;height:36px;flex:none;border-radius:10px;background:#f0b42922;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f0b429" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11 A8 8 0 1 0 17.7 16.7"/><path d="M20 5 L20 11 L14 11"/></svg></span><div style="flex:1"><div style="font:800 17px Inter">Искать текст заново на всех страницах?</div><div style="font:13px/1.5 Inter;color:#a3a3a3;margin-top:4px">Все фразы найдутся с нуля, нумерация начнётся сначала.</div></div><button aria-label="Закрыть" style="width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:#a3a3a3;display:flex;align-items:center;justify-content:center;flex:none"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6 L18 18"/><path d="M18 6 L6 18"/></svg></button></div>
+<div style="padding:12px 20px 16px;display:flex;flex-direction:column;gap:12px"><div style="display:flex;flex-direction:column;gap:8px"><div style="display:flex;gap:10px;font:13px/1.5 Inter"><span style="flex:none;margin-top:2px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f0b429" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 L21 19.5 L3 19.5 Z"/><path d="M12 10 L12 14"/><path d="M12 16.8 L12 16.9"/></svg></span><span>Номера фраз изменятся — перевод придётся вставить ещё раз.</span></div><div style="display:flex;gap:10px;font:13px/1.5 Inter"><span style="flex:none;margin-top:2px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f0b429" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 L21 19.5 L3 19.5 Z"/><path d="M12 10 L12 14"/><path d="M12 16.8 L12 16.9"/></svg></span><span>Рамки, поправленные и добавленные вручную, найдутся заново по-своему.</span></div><div style="display:flex;gap:10px;font:13px/1.5 Inter"><span style="flex:none;margin-top:2px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f0b429" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 L21 19.5 L3 19.5 Z"/><path d="M12 10 L12 14"/><path d="M12 16.8 L12 16.9"/></svg></span><span>Ctrl+Z вернёт главу как до поиска — со старыми номерами и переводом.</span></div></div>
+<div style="font:12px/1.5 Inter;color:#8a8a8a">Если добавились или поменялись только некоторые страницы — «Найти на новых»: номера найденных фраз сохранятся.</div></div>
+<div style="display:flex;justify-content:flex-end;gap:10px;padding:14px 20px;border-top:1px solid #333333;flex-wrap:wrap"><button style="display:flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:8px;background:#2e2e2e;color:#ececec;font:600 13px Inter;white-space:nowrap">Найти на новых</button><button style="display:flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:8px;background:#2e2e2e;color:#ececec;font:600 13px Inter;white-space:nowrap">Отмена</button><button style="height:34px;padding:0 16px;border:0;border-radius:8px;background:#d9485b;color:#fff;font:700 13px Inter">Искать заново</button></div></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

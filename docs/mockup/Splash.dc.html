@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Заставка</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=IBM+Plex+Sans:wght@400;500;600;700&family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+
+</style>
+</helmet>
+<div style="width:100%;height:900px;font-family:Inter,sans-serif;background:#2a3140;color:#ececec;display:flex;align-items:center;justify-content:center;padding:0 40px;box-sizing:border-box;position:relative"><div style="width:520px;border-radius:16px;background:#262626;box-shadow:0 30px 80px rgba(0,0,0,.6);padding:36px 36px 28px;display:flex;flex-direction:column;align-items:center;gap:14px">
+<svg width="72" height="72" viewBox="0 0 256 256" role="img" aria-label="Transbik 2"><rect x="8" y="8" width="240" height="240" rx="56" fill="#2b6fe8"/><rect x="70" y="66" width="116" height="32" rx="6" fill="#fff"/><rect x="112" y="66" width="32" height="124" rx="6" fill="#fff"/></svg>
+<div style="font:800 22px Inter">Transbik 2</div>
+<div style="width:100%;height:4px;border-radius:2px;background:#2e2e2e;overflow:hidden;margin-top:6px"><div style="width:35%;height:4px;border-radius:2px;background:#4d94ff;margin-left:30%"></div></div>
+<div style="font:13px Inter;color:#a3a3a3">Подключаю нейросети… · 23 с</div>
+<div style="font:12px Inter;color:#8a8a8a">Первый запуск может занять до минуты…</div></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

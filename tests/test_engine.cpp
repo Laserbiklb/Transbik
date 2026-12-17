@@ -4574,6 +4574,141 @@ private slots:
         qInfo().noquote() << "трансформация против Photoshop, среднее отличие из 255 —" << report.join("; ");
     }
 
+    // ---- Целая глава: старый Transbik и Transbik 2 на одних и тех же данных (только у разработчика) ----
+    // Данные готовит tools/chapter_old.py: старая программа вставляет перевод в главу Дмитрия, записывает готовые
+    // страницы, время и для каждой фразы — то, что знала о месте оригинала (рамка, форма пузыря, цвета).
+    // Здесь Transbik 2 по тем же данным раскладывает и рисует фразы новым способом и собирает страницы.
+    // Страницы на экран не выводятся: сравниваются числа, для показа режутся только кусочки с текстом.
+    void chapterLikeOldTransbik() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_CHAPTER"), fonts = qEnvironmentVariable("TRANSBIK_TEST_FONTS");
+        if (dir.isEmpty() || fonts.isEmpty())
+            QSKIP("нет главы для сверки (TRANSBIK_CHAPTER, TRANSBIK_TEST_FONTS)");
+        QFile jf(dir + "/chapter.json");
+        QVERIFY(jf.open(QIODevice::ReadOnly));
+        const QJsonObject root = QJsonDocument::fromJson(jf.readAll()).object();
+        const QJsonArray pages = root["pages"].toArray(), calls = root["calls"].toArray();
+        const std::vector<Typeset::Mask> masks = readMasks(dir + "/masks.bin");
+        QDir().mkpath(dir + "/new");
+        struct Stat { int phrases = 0, bubbles = 0, frames = 0, unfit = 0, failed = 0, grad = 0, adj = 0; double oldSize = 0, newSize = 0;
+                      double layoutMs = 0, flattenMs = 0, pngMs = 0, oldMs = 0; QList<double> ratio; };
+        Stat st;
+        QJsonArray report; // по каждой фразе: где стоит у старой и у новой, размер, поместилась ли
+        for (int pi = 0; pi < pages.size(); ++pi) {
+            const QJsonObject pg = pages[pi].toObject();
+            st.oldMs += pg["typesetMs"].toDouble() + pg["composeMs"].toDouble();
+            const QImage clean = QImage(QString("%1/clean/%2.png").arg(dir).arg(pi, 2, 10, QLatin1Char('0'))).convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY(!clean.isNull());
+            std::vector<Layer> stack{raster("clean", clean)};
+            QElapsedTimer timer;
+            timer.start();
+            for (const QJsonValue &cv : calls) {
+                const QJsonObject c = cv.toObject();
+                if (c["page"].toInt() != pi)
+                    continue;
+                ++st.phrases;
+                const QJsonObject g = c["geom"].toObject();
+                const QString font = fonts + "/" + c["font"].toString();
+                const QPoint origin(c["origin"].toArray()[0].toInt(), c["origin"].toArray()[1].toInt());
+                Typeset::Style ts;
+                ts.fill = c["fill"].toString("#000000");
+                const bool stroked = !c["stroke"].toString().isEmpty();
+                if (stroked) {
+                    ts.stroke = c["stroke"].toString();
+                    ts.strokeW = c["strokeW"].toDouble();
+                }
+                st.grad += c["grad"].toBool();
+                st.adj += c["adj"].toBool();
+                Typeset::BubbleOptions o;
+                o.spacing = g["spacing"].toDouble(1.25);
+                o.stroke = stroked ? c["strokeW"].toDouble() : 0.0;
+                o.angle = g["angle"].toDouble();
+                o.boldAll = c["boldAll"].toBool();
+                const QString align = g["align"].toString("center");
+                const int al = align == QLatin1String("left") ? -1 : align == QLatin1String("right") ? 1 : 0;
+                const QPointF center = QPointF(origin) + QPointF(g["cx"].toDouble(), g["cy"].toDouble());
+                const QString text = c["text"].toString();
+                QList<Typeset::Rendered> drawn;
+                bool fits = true;
+                QElapsedTimer one;
+                one.start();
+                const int mi = c["mask"].isNull() ? -1 : c["mask"].toInt();
+                if (mi >= 0 && c["bubble"].toBool()) {
+                    ++st.bubbles;
+                    const QPoint mo(c["maskOrigin"].toArray()[0].toInt(), c["maskOrigin"].toArray()[1].toInt());
+                    o.anchor = center - QPointF(mo);
+                    const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(text, font, masks[size_t(mi)], o);
+                    for (const Typeset::BubblePart &part : parts) {
+                        drawn << Typeset::renderBubble(part.layout, font, ts, mo);
+                        fits = fits && part.layout.fits;
+                    }
+                } else {
+                    ++st.frames;
+                    // рамка оригинала — по самим буквам, его обводка лежала вокруг: место, которое оригинал закрывал, — с ней
+                    const double around = stroked ? 2.0 * c["strokeW"].toDouble() : 0.0;
+                    const auto lay = Typeset::layoutFrame(text, font, center, QSizeF(g["w"].toDouble() + around, g["h"].toDouble() + around), al, o);
+                    if (lay) {
+                        drawn << Typeset::renderBubble(*lay, font, ts);
+                        fits = lay->fits;
+                    }
+                }
+                const double phraseMs = one.nsecsElapsed() / 1e6;
+                if (drawn.isEmpty()) {
+                    ++st.failed;
+                    continue;
+                }
+                st.unfit += !fits;
+                QRect box;
+                int size = 0;
+                for (const Typeset::Rendered &r : std::as_const(drawn)) {
+                    Layer l = raster(QString("p%1").arg(c["n"].toInt()), r.layer, QPoint(r.left, r.top));
+                    stack.push_back(l);
+                    size = std::max(size, r.size);
+                    // рамка краски
+                    int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
+                    for (int y = 0; y < r.layer.height(); ++y) {
+                        const uchar *row = r.layer.constScanLine(y);
+                        for (int x = 0; x < r.layer.width(); ++x)
+                            if (row[x * 4 + 3]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+                    }
+                    if (x1 >= 0)
+                        box = box.united(QRect(r.left + x0, r.top + y0, x1 - x0 + 1, y1 - y0 + 1));
+                }
+                const QJsonObject old = c["old"].toObject();
+                const QJsonArray ob = old["box"].toArray();
+                st.oldSize += old["size"].toDouble();
+                st.newSize += size;
+                if (old["size"].toDouble() > 0)
+                    st.ratio << size / old["size"].toDouble();
+                report << QJsonObject{{"page", pi}, {"n", c["n"]}, {"kind", c["kind"]}, {"bubble", mi >= 0 && c["bubble"].toBool()},
+                                      {"oldBox", ob}, {"newBox", QJsonArray{box.x(), box.y(), box.width(), box.height()}},
+                                      {"oldSize", old["size"]}, {"newSize", size}, {"fits", fits}, {"ms", phraseMs}, {"oldMs", old["ms"]}};
+            }
+            st.layoutMs += timer.restart();
+            const QImage page = Compositor::flatten(stack, clean.size());
+            st.flattenMs += timer.restart();
+            const QByteArray png = Export::encodePng(page, 6);
+            st.pngMs += timer.elapsed();
+            QVERIFY(!png.isEmpty());
+            QFile out(QString("%1/new/%2.png").arg(dir).arg(pi, 2, 10, QLatin1Char('0')));
+            QVERIFY(out.open(QIODevice::WriteOnly));
+            out.write(png);
+        }
+        QFile rf(dir + "/new_report.json");
+        QVERIFY(rf.open(QIODevice::WriteOnly));
+        rf.write(QJsonDocument(report).toJson());
+        std::sort(st.ratio.begin(), st.ratio.end());
+        const double median = st.ratio.isEmpty() ? 0 : st.ratio[st.ratio.size() / 2];
+        qInfo().noquote() << QString("глава: страниц %1, фраз %2 (в пузыре %3, по рамке оригинала %4); не поместилось по правилам %5, не нарисовано %6; "
+                                     "переход цвета (рисуется одним цветом) %7, с ручными правками старой программы %8")
+                                 .arg(pages.size()).arg(st.phrases).arg(st.bubbles).arg(st.frames).arg(st.unfit).arg(st.failed).arg(st.grad).arg(st.adj);
+        qInfo().noquote() << QString("размер букв: новый к старому — середина %1, от %2 до %3")
+                                 .arg(median, 0, 'f', 2).arg(st.ratio.isEmpty() ? 0 : st.ratio.first(), 0, 'f', 2).arg(st.ratio.isEmpty() ? 0 : st.ratio.last(), 0, 'f', 2);
+        qInfo().noquote() << QString("время на главу: старый Transbik (вставка перевода и сборка страниц) %1 с; Transbik 2: раскладка и рисование %2 с, сборка страниц %3 с, "
+                                     "запись PNG %4 с")
+                                 .arg(st.oldMs / 1000, 0, 'f', 1).arg(st.layoutMs / 1000, 0, 'f', 1).arg(st.flattenMs / 1000, 0, 'f', 1).arg(st.pngMs / 1000, 0, 'f', 1);
+        QCOMPARE(st.failed, 0);
+    }
+
     // ---- Водяной знак: надпись или логотип в углу, общий для всех глав ----
     void watermark() {
         using W = Watermark::Settings;

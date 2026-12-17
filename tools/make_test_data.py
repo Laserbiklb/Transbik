@@ -46,6 +46,10 @@ for h, items in (("home", recent), ("home-empty", [])):
     os.makedirs(os.path.join(root, h, "data"), exist_ok=True)
     # проекты глав — с чистого листа: фразы и перевод прошлой проверки не мешают следующей
     shutil.rmtree(os.path.join(root, h, "data", "Проекты"), ignore_errors=True)
+    # проверенные тексты — тоже заново (иначе снимок зависел бы от прошлых проверок)
+    for f in ("spell.json",):
+        try: os.remove(os.path.join(root, h, "data", "cache", f))
+        except FileNotFoundError: pass
     json.dump(items, open(os.path.join(root, h, "data", "recent.json"), "w", encoding="utf-8"), ensure_ascii=False)
     json.dump({"picker/folder": chapters}, open(os.path.join(root, h, "data", "settings.json"), "w", encoding="utf-8"), ensure_ascii=False)
 print(root)

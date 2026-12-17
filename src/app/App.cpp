@@ -2,9 +2,11 @@
 #include "PixelSnap.h"
 #include "core/Log.h"
 #include "core/Settings.h"
+#include "core/Translation.h"
 #include "platform/WindowChrome.h"
 #include <QGuiApplication>
 #include <QScreen>
+#include <QJSValue>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -61,7 +63,13 @@ bool App::systemChrome() const {
 }
 
 QVariant App::setting(const QString &key, const QVariant &fallback) const { return m_settings->value(key, fallback); }
-void App::setSetting(const QString &key, const QVariant &value) { m_settings->setValue(key, value); }
+void App::setSetting(const QString &key, const QVariant &value) {
+    // списки и объекты из окна приходят как QJSValue — в настройки кладётся обычное значение
+    if (value.metaType() == QMetaType::fromType<QJSValue>())
+        m_settings->setValue(key, value.value<QJSValue>().toVariant());
+    else
+        m_settings->setValue(key, value);
+}
 
 void App::setTitleBarItems(QQuickWindow *window, QQuickItem *bar, QQuickItem *maxButton, const QVariantList &buttons) {
     if (!m_ownFrame || !window)
@@ -370,3 +378,5 @@ void App::setLineHeight(QQuickTextDocument *document, qreal px) {
         return;
     }
 }
+
+QString App::defaultPrompt() const { return Translation::defaultPrompt(); }

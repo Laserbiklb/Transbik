@@ -2,7 +2,9 @@
 # Проверка окна: запускает программу в каждом состоянии и падает, если в журнале есть предупреждение или ошибка.
 set -e
 T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table; do
+# Проверка ошибок в переводе — только словарём на компьютере (LanguageTool «не отвечает»): снимки одинаковые, без интернета
+export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell settings-translate; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
@@ -12,6 +14,11 @@ done
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_trcheck.png" translate-check "$T/home" 4000)
 echo "$out" | grep -q "translate-ok" || { echo "СБОЙ: проверка шага «Перевод»"; echo "$out" | grep "translate-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# Ошибки в переводе: найдена, исправление вариантом и Ctrl+Z, «Пропустить везде», выключение
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_spellcheck.png" translate-spell-check "$T/home" 6000)
+echo "$out" | grep -q "spell-ok" || { echo "СБОЙ: проверка ошибок в переводе"; echo "$out" | grep "spell-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Движок страницы: показанное на экране совпадает с эталоном — одной картинкой и полосами (как у очень длинных страниц)
 python3 "$D/make_test_data.py" "$T" >/dev/null

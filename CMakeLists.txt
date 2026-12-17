@@ -25,9 +25,47 @@ qt_add_library(tbcore STATIC
     src/core/Project.h src/core/Project.cpp
     src/core/Fingerprint.h src/core/Fingerprint.cpp
     src/core/Translation.h src/core/Translation.cpp
+    src/core/Spell.h src/core/Spell.cpp
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
+# Проверка ошибок без интернета: Hunspell (тот же, что в LibreOffice и Firefox) и русский словарь LibreOffice
+# (А. И. Лебедев, лицензия BSD). Версии закреплены; словарь проверяется по SHA-256 и зашивается в программу.
+# В Hunspell (лицензия MPL) изменены только пределы времени на варианты — tools/hunspell_patch.cmake.
+include(FetchContent)
+set(BUILD_SHARED_LIBS_SAVED "${BUILD_SHARED_LIBS}")
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_Declare(hunspell GIT_REPOSITORY https://github.com/hunspell/hunspell.git GIT_TAG v1.7.6 GIT_SHALLOW TRUE EXCLUDE_FROM_ALL
+    PATCH_COMMAND ${CMAKE_COMMAND} -P "${CMAKE_SOURCE_DIR}/tools/hunspell_patch.cmake" UPDATE_DISCONNECTED TRUE)
+FetchContent_MakeAvailable(hunspell)
+set(BUILD_SHARED_LIBS "${BUILD_SHARED_LIBS_SAVED}")
+set_target_properties(hunspell PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(tbcore PRIVATE hunspell)
+set(TB_DICT_COMMIT 79195b017e6d70151337856c59e7d13d311d6630)
+set(TB_DICT_DIR "${CMAKE_BINARY_DIR}/dict")
+foreach(f "ru_RU.aff|38ce7d4af78e211e9bafe4bf7e3d6a2c420591136cb738ec6648f8fdf6524cd7"
+          "ru_RU.dic|f6047416a0204adbecf3a451b874ec8a97ee37e2cbc714466ef04d8dbcc0d6fc"
+          "README_ru_RU.txt|")
+    string(REPLACE "|" ";" f "${f}")
+    list(GET f 0 name)
+    list(GET f 1 hash)
+    if(hash)
+        set(check EXPECTED_HASH SHA256=${hash})
+    else()
+        set(check)
+    endif()
+    if(NOT EXISTS "${TB_DICT_DIR}/${name}")
+        file(DOWNLOAD "https://raw.githubusercontent.com/LibreOffice/dictionaries/${TB_DICT_COMMIT}/ru_RU/${name}"
+             "${TB_DICT_DIR}/${name}" ${check} STATUS st TLS_VERIFY ON)
+        list(GET st 0 code)
+        if(NOT code EQUAL 0)
+            file(REMOVE "${TB_DICT_DIR}/${name}")
+            message(FATAL_ERROR "Не скачался словарь ${name}: ${st}")
+        endif()
+    endif()
+endforeach()
+qt_add_resources(tbcore "tbcore_dict" PREFIX "/dict" BASE "${TB_DICT_DIR}"
+    FILES "${TB_DICT_DIR}/ru_RU.aff" "${TB_DICT_DIR}/ru_RU.dic" "${TB_DICT_DIR}/README_ru_RU.txt")
 # zlib — распаковка дополнения CUDA (архивы .whl) по частям, без загрузки DLL в память целиком
 # (zlib 1.4 из vcpkg приходит со своим описанием для CMake и другими именами файлов — сначала оно)
 find_package(ZLIB CONFIG QUIET)
@@ -76,6 +114,8 @@ qt_add_qml_module(Transbik2
         qml/Theme.qml
         qml/Icons.qml
         qml/controls/Icon.qml
+        qml/controls/Wave.qml
+        qml/controls/TSwitch.qml
         qml/controls/TText.qml
         qml/controls/TToolTip.qml
         qml/controls/IconButton.qml
@@ -105,6 +145,8 @@ qt_add_qml_module(Transbik2
         qml/screens/TranslateSide.qml
         qml/screens/TranslateTable.qml
         qml/screens/TranslationField.qml
+        qml/screens/SpellMenu.qml
+        qml/screens/SpellErrors.qml
         qml/screens/FindRedoDialog.qml
         qml/screens/ModelsAskDialog.qml
         qml/screens/CudaOfferDialog.qml
@@ -113,6 +155,7 @@ qt_add_qml_module(Transbik2
         qml/screens/SettingsWindow.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
+        qml/screens/SetTranslate.qml
     RESOURCES
         assets/fonts/Inter-Regular.ttf
         assets/fonts/Inter-Medium.ttf

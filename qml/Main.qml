@@ -477,6 +477,75 @@ Window {
             }
             if (App.devAction === "translate-table") { chapterScreen.table = true; Chapter.selected = 10 }
             if (App.devAction === "translate-check") devTranslateCheck.start()
+            if (App.devAction === "translate-spell") devSpell.start()
+            if (App.devAction === "translate-spell-check") devSpellCheck.start()
+        }
+    }
+    // Ошибки в переводе как в макете SpellMenu: список ошибок главы, выбрана фраза 10, меню по слову с ошибкой
+    Timer {
+        id: devSpell
+        interval: 200; repeat: true
+        onTriggered: {
+            if (Chapter.spellCount === 0) return   // словарь ещё проверяет
+            stop()
+            const e = Chapter.spellList.find(x => x.n === 10)
+            if (!e) { App.devLog("translate-spell: у фразы 10 нет ошибки"); return }
+            Chapter.showSpellError(10, e.word)
+            chapterScreen.openSpellErrors()
+            const g = chapterScreen.mapToGlobal(chapterScreen.width - 340 + 96, 214)
+            chapterScreen.openSpellMenu(10, e, g.x, g.y - 4)
+        }
+    }
+    // Проверка ошибок в программе (словарь без интернета): ошибка найдена, исправление вариантом и Ctrl+Z,
+    // «Пропустить это слово везде», выключение проверки
+    Timer {
+        id: devSpellCheck
+        interval: 200; repeat: true
+        property int n: 0
+        property bool bad: false
+        property var err
+        function ok(c, what) { if (!c) { bad = true; App.devLog("spell-check: не прошло — " + what) } }
+        function ru(num) { return Chapter.allPhrases.get(Chapter.allPhrases.indexOf(num)).ru }
+        onTriggered: {
+            if (n === 0) {
+                if (Chapter.spellCount === 0) return             // словарь ещё проверяет
+                ok(Chapter.spellCount === 1, "ошибок " + Chapter.spellCount + ": " + JSON.stringify(Chapter.spellList))
+                err = Chapter.spellList[0]
+                ok(err.n === 10 && err.word === "НАЧЕНТСЯ" && err.kind === "spell" && err.fix.indexOf("НАЧНЕТСЯ") >= 0, "ошибка в № 10: " + JSON.stringify(err))
+                const row = Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(10))
+                ok(row.errors.length === 1 && row.errors[0].o === 14, "ошибка у фразы в списке справа")
+                ok(Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(11)).errors.length === 0, "звук не проверяется")
+                Chapter.applyFix(10, err.o, err.l, "НАЧНЕТСЯ")
+                ok(ru(10) === "ДОЖДЬ ВОТ-ВОТ НАЧНЕТСЯ...", "исправление вариантом: " + ru(10))
+            }
+            if (n === 3) {
+                ok(Chapter.spellCount === 0, "после исправления ошибок " + Chapter.spellCount)
+                Chapter.undo()
+                ok(ru(10) === "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", "Ctrl+Z исправления")
+            }
+            if (n === 5) {
+                ok(Chapter.spellCount === 1, "после Ctrl+Z ошибок " + Chapter.spellCount)
+                Chapter.ignoreWord("НАЧЕНТСЯ")
+                ok(JSON.stringify(App.setting("spell/words")) === JSON.stringify(["начентся"]), "свой словарь: " + JSON.stringify(App.setting("spell/words")))
+            }
+            if (n === 6) {
+                ok(Chapter.spellCount === 0, "«Пропустить везде»: ошибок " + Chapter.spellCount)
+                App.setSetting("spell/words", [])
+            }
+            if (n === 7) {
+                ok(Chapter.spellCount === 1, "слово убрано из своего словаря: ошибок " + Chapter.spellCount)
+                App.setSetting("spell/on", false)
+            }
+            if (n === 8) {
+                ok(Chapter.spellCount === 0 && !Chapter.spellOn, "проверка выключена")
+                App.setSetting("spell/on", true)
+            }
+            if (n === 9) {
+                ok(Chapter.spellCount === 1, "проверка включена снова")
+                App.devLog("Проверка ошибок в переводе" + (bad ? " [spell-bad]" : " [spell-ok]"))
+                stop()
+            }
+            if (n > 0 || Chapter.spellCount > 0) ++n
         }
     }
     // Проверка шага «Перевод» в программе: части, вставка, правка, отмена, «съехал», запись и открытие заново
@@ -554,10 +623,10 @@ Window {
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "settings", "settings-view", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
-            settingsWindow.openSection(App.devAction === "settings-view" ? "view" : "save")
+            settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction.startsWith("translate")) devTranslate.start()

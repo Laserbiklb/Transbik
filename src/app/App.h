@@ -48,6 +48,8 @@ public:
     Q_INVOKABLE void windowReady();
     // Высота строки в поле ввода (у TextEdit в Qt её нет): ставится всем абзацам, вызывать при каждой смене текста
     Q_INVOKABLE void setLineHeight(QQuickTextDocument *document, qreal px);
+    // Задание для ChatGPT по умолчанию (как в старом Transbik) — показывается в настройках «Перевод»
+    Q_INVOKABLE QString defaultPrompt() const;
     // Замер «от щелчка по главе до показанной первой страницы» (такой же, как добавлен в старый Transbik)
     void markOpenStart() { m_openTimer.start(); }
     qint64 takeOpenMs() { const qint64 ms = m_openTimer.isValid() ? m_openTimer.elapsed() : -1; m_openTimer.invalidate(); return ms; }

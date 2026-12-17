@@ -17,6 +17,8 @@
 #include <QTcpSocket>
 #include "core/Thumbs.h"
 #include "core/Translation.h"
+#include "core/Spell.h"
+#include <QUrlQuery>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -97,6 +99,45 @@ public:
         s->write(part);
         s->disconnectFromHost();
     }
+};
+
+// Пробный «LanguageTool»: принимает POST, отдаёт заданный ответ или код ошибки, запоминает присланные тексты
+class FakeLanguageTool : public QObject {
+public:
+    QTcpServer server;
+    QStringList texts;                 // поле text каждого запроса
+    int status = 200;
+    std::function<QByteArray(const QString &)> reply;   // текст → JSON
+    FakeLanguageTool() {
+        server.listen(QHostAddress::LocalHost);
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *s = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [this, s, buf] {
+                    *buf += s->readAll();
+                    const int end = int(buf->indexOf("\r\n\r\n"));
+                    if (end < 0)
+                        return;
+                    qsizetype len = 0;
+                    for (const QByteArray &l : buf->left(end).split('\n'))
+                        if (l.toLower().startsWith("content-length:"))
+                            len = l.mid(15).trimmed().toLongLong();
+                    if (buf->size() < end + 4 + len)
+                        return;
+                    const QByteArray body = buf->mid(end + 4, len);
+                    buf->clear();
+                    const QString text = QUrlQuery(QString::fromUtf8(body)).queryItemValue(QStringLiteral("text"), QUrl::FullyDecoded);
+                    texts << text;
+                    const QByteArray out = status == 200 ? reply(text) : QByteArray("fail");
+                    s->write("HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: application/json\r\nContent-Length: "
+                             + QByteArray::number(out.size()) + "\r\nConnection: close\r\n\r\n" + out);
+                    s->disconnectFromHost();
+                });
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1/v2/check").arg(server.serverPort()); }
 };
 
 class TestCore : public QObject {
@@ -312,6 +353,169 @@ private slots:
     // ---- Дополнение CUDA ----
     // Распаковка архивов по частям: без сжатия, deflate (больше одного куска на входе и выходе), zip64,
     // порча данных (CRC), не архив, нет нужной записи, ненужные записи пропускаются
+    // ---- Проверка ошибок ----
+    static bool spellWait(SpellChecker &sc, int ms = 20000) {
+        QElapsedTimer t;
+        t.start();
+        while (sc.busy() && t.elapsed() < ms)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return !sc.busy();
+    }
+    // Чистые функции — как в старом Transbik (ответы взяты из его spell.py)
+    void spellLikeOldTransbik() {
+        const QList<QPair<QString, bool>> st = {{"ОГО-О-О", true}, {"УРА-А-А", true}, {"СИ-И-ИНЕЕ", true}, {"П-привет", true}, {"НЕЕЕТ", true},
+            {"ПРИВЕТ", false}, {"ВОТ-ВОТ", false}, {"КАП-КАП", false}, {"ОГО-ОО", true}, {"АА", false}, {"ААА", true}, {"кто-то", false},
+            {"Ну-у", true}, {"ДА-А", true}, {"А-А", true}, {"ЭЙ", false}, {"ммм", true}, {"Шшш-ш", true}};
+        for (const auto &[w, want] : st)
+            QVERIFY2(Spell::stretched(w) == want, qPrintable(w));
+        QCOMPARE(Spell::token("ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", 14, 8), QStringLiteral("НАЧЕНТСЯ"));
+        QCOMPARE(Spell::token("ОГО-О-О! ЗДОРОВО", 0, 3), QStringLiteral("ОГО-О-О"));
+        QCOMPARE(Spell::token("А-А-А", 2, 1), QStringLiteral("А-А-А"));
+        QCOMPARE(Spell::token("**ЖИРНЫЙ** текст", 2, 3), QStringLiteral("ЖИРНЫЙ"));
+        QCOMPARE(Spell::token("слово-", 0, 5), QStringLiteral("слово"));
+        QCOMPARE(Spell::token("-x", 1, 1), QStringLiteral("x"));
+        QList<int> pos;
+        QCOMPARE(Spell::cleanMarks("**ПРИВЕТ** {#ff0000}мир{/} //курсив// {=пометка}x{/=}", &pos), QStringLiteral("ПРИВЕТ мир курсив x"));
+        QCOMPARE(pos, (QList<int>{2, 3, 4, 5, 6, 7, 10, 20, 21, 22, 26, 29, 30, 31, 32, 33, 34, 37, 48, 53}));
+        QCOMPARE(Spell::cleanMarks("без пометок", &pos), QStringLiteral("без пометок"));
+        QCOMPARE(pos.size(), 12);
+        QVERIFY(Spell::isUpper("ПРИВЕТ!") && Spell::isUpper("ЁЖ") && !Spell::isUpper("Привет") && !Spell::isUpper("123"));
+        // склейка в один запрос и разбор обратно
+        const QStringList cleans = {"ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", "Привет, мир", QString(14990, QLatin1Char('a'))};
+        const QList<Spell::Batch> b = Spell::batches(cleans);
+        QCOMPARE(b.size(), 2);
+        QCOMPARE(b[0].joined, QStringLiteral("дождь вот-вот начентся...\n\nПривет, мир\n\n"));
+        QCOMPARE(b[0].starts, (QList<int>{0, 27}));
+        // ответ настоящего LanguageTool на «дождь вот-вот начентся...»
+        const QByteArray lt = R"({"matches":[
+            {"message":"Это предложение не начинается с заглавной буквы.","offset":0,"length":5,"replacements":[{"value":"Дождь"}],"rule":{"issueType":"typographical","category":{"id":"CASING"}}},
+            {"message":"Возможно найдена орфографическая ошибка.","offset":14,"length":8,"replacements":[{"value":"начнётся"},{"value":"начнется"}],"rule":{"issueType":"misspelling","category":{"id":"TYPOS"}}},
+            {"message":"Пропущена запятая","offset":27,"length":11,"replacements":[{"value":"Привет, мир"}],"rule":{"issueType":"typographical","category":{"id":"PUNCTUATION"}}}]})";
+        bool ok = false;
+        const QList<Spell::Error> errs = Spell::parseLanguageTool(lt, false, &ok);
+        QVERIFY(ok);
+        QCOMPARE(errs.size(), 3);
+        QCOMPARE(errs[0].what, QStringLiteral("пунктуация"));
+        QCOMPARE(errs[1].kind, QStringLiteral("spell"));
+        QCOMPARE(errs[1].what, QStringLiteral("орфография"));
+        QVERIFY(!Spell::parseLanguageTool("<html>", false, &ok).size() && !ok);
+        QCOMPARE(Spell::parseLanguageTool(lt, true).size(), 2);   // CASING у заглавного текста отброшен
+        const QList<QList<Spell::Error>> back = Spell::splitBack(b[0], cleans, errs);
+        QCOMPARE(back[0].size(), 1);                                // «с большой буквы» у заглавного — не ошибка
+        QCOMPARE(back[0][0].o, 14);
+        QCOMPARE(back[0][0].fix, (QStringList{"НАЧНЁТСЯ", "НАЧНЕТСЯ"}));
+        QCOMPARE(back[1].size(), 1);
+        QCOMPARE(back[1][0].o, 0);
+        QCOMPARE(back[1][0].what, QStringLiteral("пунктуация"));      // запятая уже есть в «исправлении» и в тексте — не «запятая»
+        Spell::Batch one{QStringLiteral("зонт дурак\n\n"), {0}, {0}};
+        Spell::Error comma{0, 10, "grammar", "пунктуация", "", {"зонт, дурак"}};
+        QCOMPARE(Spell::splitBack(one, {"зонт дурак"}, {comma})[0][0].what, QStringLiteral("запятая"));
+    }
+    // Без интернета: Hunspell и русский словарь LibreOffice
+    void spellOffline() {
+        QTemporaryDir dir;
+        SpellChecker sc;
+        sc.init(dir.filePath("cache.json"), dir.filePath("dict"));
+        QElapsedTimer t;
+        t.start();
+        QList<Spell::Error> e = sc.offline("ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...");
+        qInfo().noquote() << QStringLiteral("словарь: загрузка и первая проверка %1 мс").arg(t.elapsed());
+        QCOMPARE(e.size(), 1);
+        QCOMPARE(e[0].o, 14);
+        QCOMPARE(e[0].l, 8);
+        QCOMPARE(e[0].kind, QStringLiteral("spell"));
+        QVERIFY2(e[0].fix.contains(QStringLiteral("НАЧНЁТСЯ")) || e[0].fix.contains(QStringLiteral("НАЧНЕТСЯ")), qPrintable(e[0].fix.join(',')));
+        for (const QString &f : e[0].fix)
+            QVERIFY2(Spell::isUpper(f), qPrintable(f));             // у текста заглавными и варианты заглавные
+        // правильные слова: заглавные, строчные, с «ё» и без, через дефис, английские и короткие не проверяются
+        for (const char *ok : {"ЭЙ! ТЫ КУДА СОБРАЛСЯ?!", "Ёжик идёт домой", "ежик идет домой", "кто-то пришёл", "OK, BOSS", "НУ ДА", "СЕЙЧАС ХЛЫНЕТ."})
+            QVERIFY2(sc.offline(QString::fromUtf8(ok)).isEmpty(), ok);
+        e = sc.offline("Превет, как дила?");
+        QCOMPARE(e.size(), 2);
+        QVERIFY(e[0].fix.contains(QStringLiteral("Привет")));
+        t.restart();
+        for (int i = 0; i < 100; ++i)
+            sc.offline("МЫ ОПЯТЬ ОПОЗДАЕМ. ПОСМОТРИ НА НЕБО.");
+        qInfo().noquote() << QStringLiteral("словарь: 100 фраз без ошибок за %1 мс").arg(t.elapsed());
+        QVERIFY(QFileInfo::exists(dir.filePath("dict/ru_RU.dic")));
+    }
+    // С пробным «LanguageTool»: один запрос на все тексты, запоминание, свой словарь, без интернета — словарь
+    void spellOnline() {
+        QTemporaryDir dir;
+        FakeLanguageTool lt;
+        lt.reply = [](const QString &text) {
+            QJsonArray m;
+            for (const char *w : {"начентся", "дила"}) {
+                const qsizetype at = text.indexOf(QString::fromUtf8(w));
+                if (at >= 0)
+                    m << QJsonObject{{"message", "ошибка"}, {"offset", int(at)}, {"length", int(QString::fromUtf8(w).size())},
+                                     {"replacements", QJsonArray{QJsonObject{{"value", "начнётся"}}}},
+                                     {"rule", QJsonObject{{"issueType", "misspelling"}, {"category", QJsonObject{{"id", "TYPOS"}}}}}};
+            }
+            return QJsonDocument(QJsonObject{{"matches", m}}).toJson();
+        };
+        const QString a = "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...", b = "**БУМ!** и всё", c = "Как дила?";
+        {
+            SpellChecker sc;
+            sc.init(dir.filePath("cache.json"), dir.filePath("dict"));
+            sc.setUrl(lt.url());
+            int changed = 0;
+            connect(&sc, &SpellChecker::changed, this, [&] { ++changed; });
+            sc.check({a, b, c, "-", "", a});
+            QVERIFY(spellWait(sc));
+            QCOMPARE(lt.texts.size(), 1);                                       // всё одним запросом
+            QCOMPARE(lt.texts[0], QStringLiteral("дождь вот-вот начентся...\n\nБУМ! и всё\n\nКак дила?\n\n"));
+            QVERIFY(changed >= 1 && sc.lastOnline());
+            QCOMPARE(sc.errors(a).size(), 1);
+            QCOMPARE(sc.errors(a)[0].fix, QStringList{"НАЧНЁТСЯ"});
+            QCOMPARE(sc.errors(b).size(), 0);
+            QCOMPARE(sc.errors(c).size(), 1);
+            QCOMPARE(sc.errors(c)[0].o, 4);
+            QCOMPARE(sc.errors(c)[0].fix, QStringList{"начнётся"});             // текст не заглавными — варианты как есть
+            // уже проверенное второй раз не отправляется
+            sc.check({a, c});
+            QVERIFY(spellWait(sc));
+            QCOMPARE(lt.texts.size(), 1);
+            // свой словарь: слово больше не ошибка
+            sc.setWords({"Дила"});
+            QCOMPARE(sc.errors(c).size(), 0);
+            QCOMPARE(sc.words(), QStringList{"дила"});
+            sc.setWords({});
+            sc.flush();
+        }
+        {   // между запусками — из файла, без запросов
+            SpellChecker sc;
+            sc.init(dir.filePath("cache.json"), dir.filePath("dict"));
+            sc.setUrl(lt.url());
+            QVERIFY(sc.known(a) && sc.known(c) && !sc.known("новое"));
+            QCOMPARE(sc.errors(a).size(), 1);
+            // сервис не отвечает — словарь на компьютере, и пять минут интернет не пробуется
+            lt.status = 500;
+            sc.check({"Превет"});
+            QVERIFY(spellWait(sc));
+            QCOMPARE(lt.texts.size(), 2);
+            QVERIFY(!sc.lastOnline());
+            QCOMPARE(sc.errors("Превет").size(), 1);
+            sc.check({"Ещё одно слово"});
+            QVERIFY(spellWait(sc));
+            QCOMPARE(lt.texts.size(), 2);
+        }
+    }
+    // Настоящий LanguageTool (если есть интернет)
+    void spellReal() {
+        QTemporaryDir dir;
+        SpellChecker sc;
+        sc.init(dir.filePath("cache.json"), dir.filePath("dict"));
+        const QString a = "ДОЖДЬ ВОТ-ВОТ НАЧЕНТСЯ...";
+        sc.check({a, "ЭЙ! ТЫ КУДА СОБРАЛСЯ?!"});
+        QVERIFY(spellWait(sc));
+        if (!sc.lastOnline())
+            QSKIP("LanguageTool не отвечает — нет интернета");
+        QCOMPARE(sc.errors(a).size(), 1);
+        QCOMPARE(sc.errors(a)[0].o, 14);
+        QCOMPARE(sc.errors(a)[0].kind, QStringLiteral("spell"));
+        QCOMPARE(sc.errors("ЭЙ! ТЫ КУДА СОБРАЛСЯ?!").size(), 0);
+    }
     void unzipArchives() {
         const QString data = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/data/zip/");
         QTemporaryDir dir;

@@ -8,6 +8,8 @@ Rectangle {
     color: Theme.bg
     readonly property var list: Chapter.allPhrases
     signal back()                       // «К странице N» и двойной щелчок
+    signal openErrors()                 // «ошибок: N»
+    signal spellMenu(int n, var err, real sx, real sy)   // правая кнопка по слову с ошибкой
     property string query: ""
     readonly property var cols: [52, 52, 110]
     readonly property real restW: grid.width - 3 - cols[0] - cols[1] - cols[2]
@@ -45,13 +47,16 @@ Rectangle {
                 value: root.list.missingOnly
                 onPicked: (v) => root.list.missingOnly = v
             }
-            // «ошибок» — появится с проверкой ошибок
+            // «ошибок: N» — только когда ошибки есть; по щелчку — список ошибок главы
             Rectangle {
+                id: errBtn
+                visible: Chapter.spellOn && Chapter.spellCount > 0
                 anchors.verticalCenter: parent.verticalCenter
-                width: errRow.implicitWidth + 20; height: 30; radius: 8; color: "#1af2555a"; opacity: 0.45
+                width: errRow.implicitWidth + 20; height: 30; radius: 8; color: errArea.containsMouse ? "#2af2555a" : "#1af2555a"
                 Row { id: errRow; x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
                     Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.warn; size: 13; stroke: 2; color: Theme.err }
-                    TText { anchors.verticalCenter: parent.verticalCenter; text: "ошибок"; size: 12; w: 600; color: Theme.err } }
+                    TText { anchors.verticalCenter: parent.verticalCenter; text: "ошибок: " + Chapter.spellCount; size: 12; w: 600; color: Theme.err } }
+                MouseArea { id: errArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openErrors() }
             }
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
@@ -104,6 +109,7 @@ Rectangle {
                 required property string text
                 required property string ru
                 required property bool needs
+                required property var errors
                 readonly property bool sel: Chapter.selected === n
                 readonly property bool shown: root.match(row)
                 property alias field: fld
@@ -128,7 +134,9 @@ Rectangle {
                         width: root.ruW; height: parent.height
                         TranslationField { id: fld; table: true; width: parent.width - 14; anchors.verticalCenter: parent.verticalCenter
                             n: row.n; ru: row.ru; kind: row.kind; needs: row.needs; selected: row.sel
-                            onTabbed: (forward) => root.step(row.index, forward) }
+                            errors: row.errors
+                            onTabbed: (forward) => root.step(row.index, forward)
+                            onSpellMenu: (err, sx, sy) => root.spellMenu(row.n, err, sx, sy) }
                     }
                 }
                 MouseArea { anchors.fill: parent; z: -1; onClicked: Chapter.selected = row.n; onDoubleClicked: { Chapter.selected = row.n; root.back() } }

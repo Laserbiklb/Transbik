@@ -7,6 +7,7 @@
 #include "core/Fingerprint.h"
 #include "core/Paths.h"
 #include "core/Translation.h"
+#include "core/Spell.h"
 #include <QClipboard>
 #include <QGuiApplication>
 #include "core/Settings.h"
@@ -74,7 +75,33 @@ void Chapter::init(Settings *settings) {
     connect(settings, &Settings::changed, this, [this](const QString &key) {
         if (key == QLatin1String("save/every"))
             applyAutosave();
+        if (key == QLatin1String("spell/words"))
+            SpellChecker::instance()->setWords(m_settings->value(key).toStringList());
+        if (key == QLatin1String("spell/on"))
+            m_spellTimer.start();
+        if (key == QLatin1String("translate/perPart"))
+            emit partsChanged();
     });
+    // Проверка ошибок: проверенные тексты и словарь — в data/cache (можно удалить без потерь)
+    SpellChecker *sc = SpellChecker::instance();
+    sc->init(QDir(Paths::cacheDir()).filePath(QStringLiteral("spell.json")), QDir(Paths::cacheDir()).filePath(QStringLiteral("dict")));
+    sc->setWords(settings->value(QStringLiteral("spell/words")).toStringList());
+#ifdef TRANSBIK_DEV
+    // для проверок: свой адрес «LanguageTool» (недоступный — проверка только словарём, снимки одинаковые)
+    if (qEnvironmentVariableIsSet("TRANSBIK_DEV_LT_URL"))
+        sc->setUrl(qEnvironmentVariable("TRANSBIK_DEV_LT_URL"));
+#endif
+    m_spellTimer.setSingleShot(true);
+    m_spellTimer.setInterval(0);
+    connect(&m_spellTimer, &QTimer::timeout, this, &Chapter::spellRefresh);
+    connect(sc, &SpellChecker::changed, &m_spellTimer, qOverload<>(&QTimer::start));
+    connect(this, &Chapter::phrasesChanged, &m_spellTimer, qOverload<>(&QTimer::start));
+    connect(this, &Chapter::openChanged, &m_spellTimer, qOverload<>(&QTimer::start));
+    connect(this, &Chapter::historyChanged, &m_spellTimer, qOverload<>(&QTimer::start));
+    connect(this, &Chapter::sfxChanged, &m_spellTimer, qOverload<>(&QTimer::start));
+    auto source = [this](const Project::Phrase &p) { return errorsOf(p); };
+    m_pagePhrases.setErrorsSource(source);
+    m_allPhrases.setErrorsSource(source);
     applyAutosave();
 }
 
@@ -1420,3 +1447,76 @@ QString Chapter::devTranslateDemo(bool part2) {
     return answer;
 }
 #endif
+
+// ---------------------------------------------------------------- Проверка ошибок в переводе
+
+bool Chapter::spellOn() const { return !m_settings || m_settings->value(QStringLiteral("spell/on"), true).toBool(); }
+
+QVariantList Chapter::errorsOf(const Project::Phrase &p) const {
+    QVariantList out;
+    // как в старом Transbik: проверяются только реплики (звуки — свои слова, «не трогать» без перевода)
+    if (!spellOn() || p.kind != QLatin1String("dialog") || p.ru.isEmpty() || p.ru == QLatin1String("-"))
+        return out;
+    for (const Spell::Error &e : SpellChecker::instance()->errors(p.ru))
+        out << QVariantMap{{"o", e.o}, {"l", e.l}, {"kind", e.kind}, {"what", e.what}, {"msg", e.msg}, {"fix", e.fix}, {"word", p.ru.mid(e.o, e.l)}};
+    return out;
+}
+
+void Chapter::spellRefresh() {
+    QVariantList list;
+    if (isOpen() && spellOn()) {
+        QStringList texts;
+        for (const Project::Phrase &p : std::as_const(m_phrases))
+            if (p.kind == QLatin1String("dialog") && !p.ru.isEmpty() && p.ru != QLatin1String("-"))
+                texts << p.ru;
+        SpellChecker::instance()->check(texts);
+        for (const Project::Phrase &p : std::as_const(m_phrases)) {
+            const int page = int(m_pids.indexOf(p.pid)) + 1;
+            for (const QVariant &v : errorsOf(p)) {
+                QVariantMap e = v.toMap();
+                e.insert(QStringLiteral("n"), p.n);
+                e.insert(QStringLiteral("page"), page);
+                list << e;
+            }
+        }
+        std::stable_sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) { return a.toMap().value("n").toInt() < b.toMap().value("n").toInt(); });
+    }
+    m_pagePhrases.refreshErrors();
+    m_allPhrases.refreshErrors();
+    if (list != m_spellList) {
+        m_spellList = list;
+        emit spellChanged();
+    }
+}
+
+void Chapter::applyFix(int n, int o, int l, const QString &fix) {
+    const int i = phraseIndex(n);
+    if (i < 0 || o < 0 || o + l > m_phrases[i].ru.size())
+        return;
+    QString ru = m_phrases[i].ru;
+    ru.replace(o, l, fix);
+    setTranslation(n, ru);
+}
+
+void Chapter::ignoreWord(const QString &word) {
+    const QString w = word.trimmed().toLower();
+    if (w.isEmpty() || !m_settings)
+        return;
+    QStringList words = m_settings->value(QStringLiteral("spell/words")).toStringList();
+    if (words.contains(w))
+        return;
+    words << w;
+    words.sort();
+    m_settings->setValue(QStringLiteral("spell/words"), words);   // сам словарь обновится по сигналу настроек
+}
+
+void Chapter::showSpellError(int n, const QString &word) {
+    const int i = phraseIndex(n);
+    if (i < 0)
+        return;
+    const int page = int(m_pids.indexOf(m_phrases[i].pid));
+    if (page >= 0 && page != m_page)
+        setPage(page);
+    setSelected(n);
+    setMessage(QStringLiteral("Ошибка в № %1: «%2» — правая кнопка по слову").arg(n).arg(word));
+}

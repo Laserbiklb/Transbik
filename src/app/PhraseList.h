@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QQmlEngine>
 #include <QSet>
+#include <functional>
 
 // Фразы — для списка справа и рамок на странице (в порядке чтения), а на шаге «Перевод» ещё и для таблицы всей главы.
 // Фильтр «Без перевода»: показаны фразы, которым нужен перевод, а его нет. Фраза, переведённая в самом списке,
@@ -19,7 +20,7 @@ class PhraseList : public QAbstractListModel {
     Q_PROPERTY(bool missingOnly READ missingOnly WRITE setMissingOnly NOTIFY missingOnlyChanged)
 public:
     enum Role { NRole = Qt::UserRole + 1, KindRole, TextRole, ScoreRole, XRole, YRole, WRole, HRole, ClsRole, ManualRole, ReadingRole, FreshRole,
-                RuRole, NeedsRole, PageRole };
+                RuRole, NeedsRole, PageRole, ErrorsRole };
     explicit PhraseList(QObject *parent = nullptr) : QAbstractListModel(parent) {}
     int rowCount(const QModelIndex & = {}) const override { return int(m_items.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
@@ -35,6 +36,9 @@ public:
     void set(const QList<Project::Phrase> &items, const QSet<int> &reading = {}, const QSet<int> &fresh = {}, bool refilter = false);
     // Нужен ли перевод звукам (звуки главы «переводить») и номера страниц (pid → номер с 1) — для ролей needs и page
     void setContext(bool sfxTranslate, const QHash<QString, int> &pages);
+    // Ошибки в переводе фразы (роль errors: [{o, l, kind, what, fix}]); refreshErrors — проверка что-то нашла
+    void setErrorsSource(std::function<QVariantList(const Project::Phrase &)> f) { m_errors = std::move(f); }
+    void refreshErrors();
     Q_INVOKABLE int indexOf(int n) const;
     Q_INVOKABLE QVariantMap get(int row) const;
 
@@ -52,4 +56,5 @@ private:
     QSet<int> m_reading, m_fresh;
     bool m_missingOnly = false, m_sfxTranslate = true;
     QHash<QString, int> m_pages;
+    std::function<QVariantList(const Project::Phrase &)> m_errors;
 };

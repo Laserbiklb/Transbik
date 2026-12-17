@@ -80,6 +80,8 @@ Item {
         x: trPanel.x + trPanel.width + 1
         width: parent.width - x; height: parent.height
         onBack: root.table = false
+        onOpenErrors: root.openSpellErrors()
+        onSpellMenu: (n, err, sx, sy) => root.openSpellMenu(n, err, sx, sy)
     }
 
     // ---- Страница посередине ----
@@ -257,7 +259,9 @@ Item {
         readonly property bool searched: Chapter.searchedPages > 0 || Chapter.busy
         readonly property var cur: { Chapter.selected; Chapter.phraseCount; return Chapter.pagePhrases.get(Chapter.pagePhrases.indexOf(Chapter.selected)) }
 
-        TranslateSide { anchors.fill: parent; visible: root.translate; active: root.translate && root.visible }
+        TranslateSide { anchors.fill: parent; visible: root.translate; active: root.translate && root.visible
+            onOpenErrors: root.openSpellErrors()
+            onSpellMenu: (n, err, sx, sy) => root.openSpellMenu(n, err, sx, sy) }
 
         Item {
             visible: Chapter.step === 1
@@ -428,6 +432,21 @@ Item {
             }
         }
     }
+
+    // ---- Ошибки в переводе: список ошибок главы (справа сверху над страницей) и меню по правой кнопке ----
+    function openSpellErrors() {
+        if (spellErrors.opened) { spellErrors.close(); return }
+        spellErrors.x = (root.showTable ? root.width : center.x + center.width) - 16 - spellErrors.width
+        spellErrors.y = 60
+        spellErrors.maxHeight = root.height - 60 - 16
+        spellErrors.open()
+    }
+    function openSpellMenu(n, err, sx, sy) {
+        const p = root.mapFromGlobal(sx, sy)
+        spellMenu.openAt(n, err, p.x, p.y + 4)
+    }
+    SpellErrors { id: spellErrors }
+    SpellMenu { id: spellMenu }
 
     // ---- меню фразы: правая кнопка на рамке или «⋯» в карточке ----
     property int menuN: 0

@@ -2,11 +2,14 @@ import QtQuick
 import Transbik
 
 // Шаг «Перевод», справа: фразы открытой страницы — номер, тип, оригинал и поле перевода.
-// «Все / Без перевода». Строка ошибок и подсказка про подчёркнутые слова погашены, пока нет проверки ошибок.
+// «Все / Без перевода». Строка «ошибок в главе: N» открывает список ошибок; подсказка про подчёркнутые слова.
 Item {
     id: root
     readonly property var list: Chapter.pagePhrases
     property bool active: false
+    signal openErrors()                                         // «ошибок в главе: N · список ›»
+    signal spellMenu(int n, var err, real sx, real sy)          // правая кнопка по слову с ошибкой
+    readonly property bool hasErrors: Chapter.spellOn && Chapter.spellCount > 0
     // Tab / Shift+Tab из поля: к соседней фразе страницы, которой нужен перевод; у края списка фокус остаётся
     function step(i, forward) {
         for (let j = i + (forward ? 1 : -1); j >= 0 && j < list.count; j += forward ? 1 : -1) {
@@ -31,23 +34,24 @@ Item {
             onPicked: (v) => root.list.missingOnly = v
         }
     }
-    // «ошибок в главе» — появится с проверкой ошибок
+    // «ошибок в главе: N» — только когда ошибки есть
     Rectangle {
         id: errors
-        x: 14; y: 40; width: parent.width - 28; height: 30
-        radius: 8; color: "#1af2555a"
-        opacity: 0.45
+        visible: root.hasErrors
+        x: 14; y: 40; width: parent.width - 28; height: visible ? 30 : 0
+        radius: 8; color: errArea.containsMouse ? "#2af2555a" : "#1af2555a"
         Row {
             x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 8
             Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.warn; size: 13; stroke: 2; color: Theme.err }
-            TText { anchors.verticalCenter: parent.verticalCenter; text: "ошибок в главе"; size: 12; w: 600; color: Theme.err }
+            TText { anchors.verticalCenter: parent.verticalCenter; text: "ошибок в главе: " + Chapter.spellCount; size: 12; w: 600; color: Theme.err }
         }
         TText { anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: "список ›"; size: 12; w: 500; color: Theme.faint }
+        MouseArea { id: errArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openErrors() }
     }
 
     ListView {
         id: list
-        y: errors.y + errors.height + 6
+        y: errors.visible ? errors.y + errors.height + 6 : 40
         width: parent.width
         height: Math.min(contentHeight, root.height - y - note.height - 16)
         clip: true
@@ -63,6 +67,7 @@ Item {
             required property string text
             required property string ru
             required property bool needs
+            required property var errors
             property alias field: fld
             readonly property bool sel: Chapter.selected === n
             width: list.width
@@ -79,7 +84,9 @@ Item {
                     TText { anchors.verticalCenter: parent.verticalCenter; width: parent.width - 19; text: row.text; size: 12; color: Theme.faint; elide: Text.ElideRight }
                 }
                 TranslationField { id: fld; width: parent.width; n: row.n; ru: row.ru; kind: row.kind; needs: row.needs; selected: row.sel
-                    onTabbed: (forward) => root.step(row.index, forward) }
+                    errors: row.errors
+                    onTabbed: (forward) => root.step(row.index, forward)
+                    onSpellMenu: (err, sx, sy) => root.spellMenu(row.n, err, sx, sy) }
             }
             MouseArea { anchors.fill: parent; z: -1; onClicked: Chapter.selected = row.n }
         }
@@ -91,13 +98,13 @@ Item {
         wrapMode: Text.WordWrap; color: Theme.dim; lineHeight: 1.5 * 13; lineHeightMode: Text.FixedHeight
         text: root.list.total === 0 ? "На этой странице текст не найден." : "На этой странице всё переведено."
     }
-    // «перевод съехал» после вставки, иначе — подсказка про ошибки (погашена, пока нет проверки)
+    // «перевод съехал» после вставки, иначе — подсказка про ошибки (когда они есть)
     Rectangle {
         id: note
+        visible: Chapter.shiftNote.length > 0 || root.hasErrors
         x: 14; y: list.count === 0 ? list.y + 40 : list.y + list.height + (Chapter.shiftNote.length > 0 ? 10 : 8)
-        width: parent.width - 28; height: noteText.implicitHeight + 20
+        width: parent.width - 28; height: visible ? noteText.implicitHeight + 20 : 0
         radius: 8; color: Theme.raised
-        opacity: Chapter.shiftNote.length > 0 ? 1 : 0.45
         TText { id: noteText; x: 12; y: 10; width: parent.width - 24; size: 12; color: Theme.dim; wrapMode: Text.WordWrap
             lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
             text: Chapter.shiftNote.length > 0 ? Chapter.shiftNote : "Правая кнопка по подчёркнутому слову — варианты исправления и «Пропустить везде»." }

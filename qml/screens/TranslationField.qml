@@ -5,6 +5,8 @@ import Transbik
 // Пусто — «нет перевода» (жёлтый пунктир); «-» — «как в оригинале»; фразе не нужен перевод — «не переводится».
 // Правка сохраняется, когда уходишь из поля. У звука одна строка: Enter — готово; у реплики Enter — новая строка,
 // Ctrl+Enter — готово. Esc — вернуть как было. Tab / Shift+Tab — следующее и прошлое поле.
+// Ошибки в переводе подчёркнуты волной (красная — орфография, оранжевая — грамматика и запятые);
+// правая кнопка по такому слову — меню с вариантами (его показывает экран главы).
 Item {
     id: root
     required property int n
@@ -13,6 +15,9 @@ Item {
     required property bool needs
     property bool selected: false    // выбранная фраза — синяя рамка
     property bool table: false       // в таблице: поле без фона, фон и рамка — только у выбранной и при правке
+    property var errors: []          // ошибки в переводе: [{o, l, kind, what, fix, word}]
+    // правая кнопка по ошибке: err и точка на экране (для меню)
+    signal spellMenu(var err, real sx, real sy)
     readonly property alias editing: edit.activeFocus
     readonly property bool missing: needs && ru.length === 0
     implicitHeight: Math.max(table ? 30 : 34, edit.implicitHeight + (table ? 12 : 16))
@@ -76,6 +81,45 @@ Item {
             }
         }
     }
+    // Волна под ошибками — пока текст в поле тот же, что проверен (во время правки позиции уже не те)
+    FontMetrics { id: fm; font: edit.font }
+    function waveSegments(o, l) {
+        const out = []
+        if (l <= 0 || o + l > edit.length) return out
+        let start = null, right = 0
+        for (let i = o; i < o + l; ++i) {
+            const r = edit.positionToRectangle(i), rn = edit.positionToRectangle(i + 1)
+            const end = Math.abs(rn.y - r.y) < 1 ? rn.x : r.x + fm.advanceWidth(edit.text.charAt(i))
+            if (start === null || Math.abs(r.y - start.y) >= 1) {
+                if (start !== null) out.push({ x: start.x, y: start.y, w: right - start.x })
+                start = r
+            }
+            right = end
+        }
+        if (start !== null) out.push({ x: start.x, y: start.y, w: right - start.x })
+        return out
+    }
+    Item {
+        x: edit.x; y: edit.y
+        visible: edit.opacity === 1 && edit.text === root.ru
+        Repeater {
+            model: root.errors
+            Item {
+                id: err
+                required property var modelData
+                // пересчёт при смене ширины поля (строки переносятся иначе)
+                readonly property var segs: { edit.width; edit.contentHeight; return root.waveSegments(modelData.o, modelData.l) }
+                Repeater {
+                    model: err.segs
+                    Wave {
+                        required property var modelData
+                        x: modelData.x; y: modelData.y + fm.ascent + 2.5; width: modelData.w
+                        color: err.modelData.kind === "spell" ? Theme.err : Theme.warn
+                    }
+                }
+            }
+        }
+    }
     // подписи вместо текста: нет перевода, как в оригинале, не переводится
     TText {
         x: 10; anchors.verticalCenter: parent.verticalCenter
@@ -89,5 +133,22 @@ Item {
         enabled: !edit.activeFocus
         cursorShape: root.needs ? Qt.IBeamCursor : Qt.ArrowCursor
         onClicked: { if (root.needs) edit.forceActiveFocus(); else Chapter.selected = root.n }
+    }
+    // правая кнопка по слову с ошибкой — меню вариантов; левая проходит к полю
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        onPressed: (m) => {
+            m.accepted = false
+            if (edit.opacity !== 1 || edit.text !== root.ru) return
+            const pos = edit.positionAt(m.x - edit.x, m.y - edit.y)
+            for (const e of root.errors)
+                if (pos >= e.o && pos <= e.o + e.l) {
+                    const g = mapToGlobal(m.x, m.y)
+                    m.accepted = true
+                    root.spellMenu(e, g.x, g.y)
+                    return
+                }
+        }
     }
 }

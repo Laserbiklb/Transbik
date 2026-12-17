@@ -55,6 +55,11 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(QVariantMap pasted READ pasted NOTIFY pastedChanged)          // итог последней вставки (пусто — нет)
     Q_PROPERTY(bool canUndoPaste READ canUndoPaste NOTIFY pastedChanged)
     Q_PROPERTY(QString shiftNote READ shiftNote NOTIFY shiftNoteChanged)     // «перевод съехал» на открытой странице
+    // Проверка ошибок в переводе: включена ли (настройка spell/on), сколько ошибок в главе и их список
+    // [{n, page, o, l, word, fix, kind, what}] — по номерам фраз
+    Q_PROPERTY(bool spellOn READ spellOn NOTIFY spellChanged)
+    Q_PROPERTY(int spellCount READ spellCount NOTIFY spellChanged)
+    Q_PROPERTY(QVariantList spellList READ spellList NOTIFY spellChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
 public:
     enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole };   // state: "" | waiting | working
@@ -141,6 +146,15 @@ public:
     QVariantMap pasted() const { return m_pasted; }
     bool canUndoPaste() const { return !m_pasteUndo.isEmpty() && !m_busy; }
     QString shiftNote() const;
+    bool spellOn() const;
+    int spellCount() const { return int(m_spellList.size()); }
+    QVariantList spellList() const { return m_spellList; }
+    // Исправить ошибку вариантом: в переводе фразы n знаки [o, o+l) заменяются на fix (одна правка — один шаг Ctrl+Z)
+    Q_INVOKABLE void applyFix(int n, int o, int l, const QString &fix);
+    // «Пропустить это слово везде» — в свой словарь (настройка spell/words)
+    Q_INVOKABLE void ignoreWord(const QString &word);
+    // Ошибка из списка «Ошибки в главе»: открыть страницу фразы, выбрать её, подсказка внизу
+    Q_INVOKABLE void showSpellError(int n, const QString &word);
     // Текст для ChatGPT — в буфер обмена: выбранная часть или (onlyMissing) все фразы без перевода одной частью.
     // Внизу окна — что скопировано. Пусто — скопировано; иначе почему нет.
     Q_INVOKABLE QString copyText(bool onlyMissing);
@@ -175,6 +189,7 @@ signals:
     void partsChanged();
     void pastedChanged();
     void shiftNoteChanged();
+    void spellChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -211,6 +226,11 @@ private:
     QSet<int> m_copied;                         // номера последнего скопированного текста (хранится в проекте)
     QString m_copiedName;                       // «части 2» или «текста „Только без перевода“»
     QSet<int> m_foreign;                        // последняя вставка: фразы получили строки не из скопированного текста
+    // Проверка ошибок
+    QVariantList m_spellList;
+    QTimer m_spellTimer;                        // перевод поменялся — проверить (один раз за цикл событий)
+    void spellRefresh();
+    QVariantList errorsOf(const Project::Phrase &p) const;
     bool sfxTranslate() const { return m_sfx == QLatin1String("translate"); }
     int perPart() const;
     QList<QList<int>> partPages() const;        // индексы страниц каждой части

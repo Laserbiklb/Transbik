@@ -89,12 +89,15 @@ struct Source {
 };
 
 // Веса четырёх соседей для плавной (бикубической) выборки; t — доля пути от второго соседа к третьему
+#ifndef CUBIC_A
+#define CUBIC_A -0.75f
+#endif
 inline void cubicWeights(float t, float w[4]) {
-    const float t2 = t * t, t3 = t2 * t;
-    w[0] = -0.5f * t3 + t2 - 0.5f * t;
-    w[1] = 1.5f * t3 - 2.5f * t2 + 1.0f;
-    w[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
-    w[3] = 0.5f * t3 - 0.5f * t2;
+    const float a = CUBIC_A, t2 = t * t, t3 = t2 * t;
+    w[0] = a * t3 - 2.0f * a * t2 + a * t;
+    w[1] = (a + 2.0f) * t3 - (a + 3.0f) * t2 + 1.0f;
+    w[2] = -(a + 2.0f) * t3 + (2.0f * a + 3.0f) * t2 - a * t;
+    w[3] = -a * t3 + a * t2;
 }
 
 // Цвет в точке (x, y) копии level: координаты — в точках этой копии, точка с номером i занимает отрезок от i до i + 1.
@@ -201,7 +204,7 @@ inline int levelFor(double minify, int last) {
 // Как точка результата ложится на исходную картинку: du и dv — на сколько точек исходной картинки сдвигает шаг
 // по результату вправо и вниз. Отсюда — два взаимно перпендикулярных направления на результате (v1 и v2) и во сколько
 // раз картинка сжимается вдоль каждого (s1 ≥ s2). Больше единицы — картинка в этом направлении уменьшается.
-const int kEdgeSamples = 4; // у края картинки на точку берётся 4 × 4 выборки: край сглажен 16 ступенями
+const int kEdgeProbes = 8;  // у края картинки доля накрытия точки считается по 8 × 8 пробам
 const int kMaxSamples = 8; // по одному направлению при уменьшении: до 16 выборок
 const int kMargin = 2;     // запас листа: при уменьшении край картинки может выйти на две точки наружу
 const double kShrink = 1.02; // сжатие сильнее этого считается уменьшением
@@ -316,58 +319,64 @@ Result applyMatrix(const QImage &image, const QTransform &matrix) {
                                           : footprint(0.5 * ((b[0] - a[0]) + (f[0] - e[0])), 0.5 * ((b[1] - a[1]) + (f[1] - e[1])),
                                                       0.5 * ((e[0] - a[0]) + (f[0] - b[0])), 0.5 * ((e[1] - a[1]) + (f[1] - b[1])));
                 const bool shrink1 = fp.s1 > kShrink, shrink2 = fp.s2 > kShrink;
-                // при уменьшении точка результата собирает и то, что вокруг неё: на две точки результата в каждую сторону
-                const double reach = shrink1 ? 2.0 * fp.s1 : 0.0;
-                if (!(hix + reach > 0 && lox - reach < sw && hiy + reach > 0 && loy - reach < sh))
+                if (!(hix > 0 && lox < sw && hiy > 0 && loy < sh))
                     continue; // точка целиком мимо картинки
-                const bool interior = lox - reach >= -1e-7 && hix + reach <= sw + 1e-7 && loy - reach >= -1e-7 && hiy + reach <= sh + 1e-7;
+                // Цвет и край считаются раздельно. Край: какая доля точки накрыта картинкой (у края — 8 × 8 проб) —
+                // он всегда чёткий и гладкий, при любом масштабе. Цвет: за краем картинки повторяются её крайние точки,
+                // поэтому у края он не блёкнет и не размывается в прозрачное.
+                const bool interior = lox >= -1e-7 && hix <= sw + 1e-7 && loy >= -1e-7 && hiy <= sh + 1e-7;
+                float cover = 1.0f;
+                if (!interior) {
+                    int in = 0;
+                    for (int j = 0; j < kEdgeProbes; ++j)
+                        for (int i = 0; i < kEdgeProbes; ++i) {
+                            double sx, sy;
+                            inv.map(x0 + x + (i + 0.5) / kEdgeProbes, y0 + y + (j + 0.5) / kEdgeProbes, sx, sy);
+                            in += sx >= 0 && sx <= sw && sy >= 0 && sy <= sh;
+                        }
+                    if (!in)
+                        continue;
+                    cover = float(in) / float(kEdgeProbes * kEdgeProbes);
+                }
                 const int level = levelFor(fp.s2, src.lastLevel());
                 const double scale = 1.0 / double(1 << level);
                 const Level &l = src.levels[size_t(level)];
                 float acc[4] = {0, 0, 0, 0};
-                if (interior && !shrink1) {
+                const double cx = x0 + x + 0.5, cy = y0 + y + 0.5;
+                if (!shrink1) {
                     double sx, sy;
-                    inv.map(x0 + x + 0.5, y0 + y + 0.5, sx, sy);
-                    sample(l, sx * scale, sy * scale, acc);
+                    inv.map(cx, cy, sx, sy);
+                    sample(l, std::clamp(sx, 0.0, sw) * scale, std::clamp(sy, 0.0, sh) * scale, acc);
                 } else {
                     // Вдоль направления, где картинка уменьшается, выборки берутся на две точки результата в каждую сторону
-                    // с весами shrinkWeight. Где не уменьшается — выборки ровно внутри точки; у края картинки их 4,
-                    // чтобы край был гладким.
+                    // с весами shrinkWeight; поперёк, если там уменьшения нет, — одна выборка.
                     double off1[2 * kMaxSamples], off2[2 * kMaxSamples];
                     float wgt1[2 * kMaxSamples], wgt2[2 * kMaxSamples];
                     auto plan = [&](bool shrink, double squeeze, double *off, float *wgt) {
-                        int n;
-                        if (shrink) {
-                            // шаг выборок — около одной точки той копии картинки, из которой берём (чаще незачем: между
-                            // точками картинки нового нет); у края картинки — вдвое чаще, от этого зависит гладкость края
-                            n = std::clamp(int(std::ceil(5.0 * squeeze * scale)) * (interior ? 1 : 2), 4, 2 * kMaxSamples);
-                            for (int i = 0; i < n; ++i) {
-                                off[i] = -2.0 + (i + 0.5) * 4.0 / n;
-                                wgt[i] = shrinkWeight(off[i]);
-                            }
-                        } else {
-                            n = interior ? 1 : kEdgeSamples;
-                            for (int i = 0; i < n; ++i) {
-                                off[i] = (i + 0.5) / n - 0.5;
-                                wgt[i] = 1.0f;
-                            }
+                        if (!shrink) {
+                            off[0] = 0.0;
+                            wgt[0] = 1.0f;
+                            return 1;
+                        }
+                        // шаг выборок — чуть меньше одной точки той копии картинки, из которой берём
+                        const int n = std::clamp(int(std::ceil(5.0 * squeeze * scale)), 4, 2 * kMaxSamples);
+                        for (int i = 0; i < n; ++i) {
+                            off[i] = -2.0 + (i + 0.5) * 4.0 / n;
+                            wgt[i] = shrinkWeight(off[i]);
                         }
                         return n;
                     };
-                    // без уменьшения направления — просто вправо и вниз: тогда выборки заполняют точку ровно
-                    const double v1x = shrink1 ? fp.v1x : 1.0, v1y = shrink1 ? fp.v1y : 0.0;
-                    const int n1 = plan(shrink1, fp.s1, off1, wgt1), n2 = plan(shrink2, fp.s2, off2, wgt2);
-                    const double cx = x0 + x + 0.5, cy = y0 + y + 0.5;
-                    const bool plain = shrink1 && shrink2; // уменьшение во все стороны: хватает простой выборки
+                    const int n1 = plan(true, fp.s1, off1, wgt1), n2 = plan(shrink2, fp.s2, off2, wgt2);
+                    const bool plain = shrink2; // уменьшение во все стороны: хватает простой выборки
                     float total = 0;
                     for (int j = 0; j < n2; ++j)
                         for (int i = 0; i < n1; ++i) {
                             const float wgt = wgt1[i] * wgt2[j];
                             total += wgt;
                             double sx, sy;
-                            inv.map(cx + off1[i] * v1x - off2[j] * v1y, cy + off1[i] * v1y + off2[j] * v1x, sx, sy);
-                            if (!interior && !(sx >= 0 && sx <= sw && sy >= 0 && sy <= sh))
-                                continue; // эта часть — мимо картинки
+                            inv.map(cx + off1[i] * fp.v1x - off2[j] * fp.v1y, cy + off1[i] * fp.v1y + off2[j] * fp.v1x, sx, sy);
+                            sx = std::clamp(sx, 0.0, sw);
+                            sy = std::clamp(sy, 0.0, sh);
                             float px[4];
                             if (plain)
                                 sampleLinear(l, sx * scale, sy * scale, px);
@@ -377,6 +386,9 @@ Result applyMatrix(const QImage &image, const QTransform &matrix) {
                         }
                     const float norm = 1.0f / total;
                     acc[0] *= norm; acc[1] *= norm; acc[2] *= norm; acc[3] *= norm;
+                }
+                if (cover < 1.0f) {
+                    acc[0] *= cover; acc[1] *= cover; acc[2] *= cover; acc[3] *= cover;
                 }
                 store(acc, d);
             }
@@ -580,12 +592,21 @@ Result applyMesh(const QImage &image, const Params &params) {
                         loV = std::min(loV, p[1]); hiV = std::max(hiV, p[1]);
                     }
                 }
-                const bool whole = valid == kSub * kSub;
+                if (!valid)
+                    continue; // точка целиком мимо картинки
+                // край — доля накрытых выборок своей точки; цвет у края берётся только из накрытых (не блёкнет)
+                const float cover = float(valid) / float(kSub * kSub);
                 float acc[4] = {0, 0, 0, 0};
-                if (whole && hiU - loU <= 1.25f && hiV - loV <= 1.25f) {
-                    // точка целиком внутри картинки и картинка здесь не уменьшается — хватает одной выборки по середине
-                    sample(src.levels[0], double(su) / valid, double(sv) / valid, acc);
+                auto finish = [&]() {
+                    if (cover < 1.0f) {
+                        acc[0] *= cover; acc[1] *= cover; acc[2] *= cover; acc[3] *= cover;
+                    }
                     store(acc, d);
+                };
+                if (hiU - loU <= 1.25f && hiV - loV <= 1.25f) {
+                    // картинка здесь не уменьшается — хватает одной выборки по середине накрытой части
+                    sample(src.levels[0], std::clamp(double(su) / valid, 0.0, double(sw)), std::clamp(double(sv) / valid, 0.0, double(sh)), acc);
+                    finish();
                     continue;
                 }
                 // Как точка ложится на исходную картинку: по всем выборкам вокруг неё (своим и соседним, на точку в каждую
@@ -619,9 +640,7 @@ Result applyMesh(const QImage &image, const Params &params) {
                 }
                 const bool shrink1 = known && fp.s1 > kShrink, shrink2 = known && fp.s2 > kShrink;
                 if (!shrink1) {
-                    if (!valid)
-                        continue;
-                    // без уменьшения: среднее по своим 16 выборкам (у края часть из них пустая — край сглажен)
+                    // без уменьшения, но выборки разошлись (складка сетки): среднее по своим накрытым выборкам
                     for (int j = 0; j < kSub; ++j) {
                         const float *p = subAt(x, y, 0, j);
                         for (int i = 0; i < kSub; ++i, p += 2) {
@@ -632,9 +651,9 @@ Result applyMesh(const QImage &image, const Params &params) {
                             acc[0] += px[0]; acc[1] += px[1]; acc[2] += px[2]; acc[3] += px[3];
                         }
                     }
-                    const float norm = 1.0f / float(kSub * kSub);
+                    const float norm = 1.0f / float(valid);
                     acc[0] *= norm; acc[1] *= norm; acc[2] *= norm; acc[3] *= norm;
-                    store(acc, d);
+                    finish();
                     continue;
                 }
                 // уменьшение: выборки своей точки и соседей (на две точки в каждую сторону) с весами shrinkWeight
@@ -662,20 +681,23 @@ Result applyMesh(const QImage &image, const Params &params) {
                                 continue;
                             wgt = shrinkWeight(along) * float(side);
                         }
-                        total += wgt;
                         const float *p = subAt(x, y, i, j);
                         if (p[0] != p[0])
                             continue;
+                        total += wgt;
                         float px[4];
                         sampleLinear(l, std::clamp(p[0], 0.0f, sw) * scale, std::clamp(p[1], 0.0f, sh) * scale, px);
                         acc[0] += px[0] * wgt; acc[1] += px[1] * wgt; acc[2] += px[2] * wgt; acc[3] += px[3] * wgt;
                     }
                 }
-                if (!(std::abs(total) > 1e-6))
-                    continue;
-                const float norm = 1.0f / total;
-                acc[0] *= norm; acc[1] *= norm; acc[2] *= norm; acc[3] *= norm;
-                store(acc, d);
+                if (!(total > 1e-4f)) {
+                    // веса почти сократились (у самого края так бывает) — берём середину накрытой части
+                    sampleLinear(l, std::clamp(double(su) / valid, 0.0, double(sw)) * scale, std::clamp(double(sv) / valid, 0.0, double(sh)) * scale, acc);
+                } else {
+                    const float norm = 1.0f / total;
+                    acc[0] *= norm; acc[1] *= norm; acc[2] *= norm; acc[3] *= norm;
+                }
+                finish();
             }
         }
     };
@@ -735,12 +757,13 @@ Mesh resampled(const Mesh &mesh, int cols, int rows) {
 QTransform affine(double scaleX, double scaleY, double angle, double skewX, double skewY, QPointF pivot, QPointF move) {
     const double a = angle * kPi / 180.0, co = std::cos(a), si = std::sin(a);
     const QTransform toPivot = QTransform::fromTranslate(-pivot.x(), -pivot.y());
-    // наклон по горизонтали: верх уходит вправо на тангенс угла от высоты (как в Photoshop); по вертикали — так же вбок
-    const QTransform skew(1, std::tan(skewY * kPi / 180.0), -std::tan(skewX * kPi / 180.0), 1, 0, 0);
+    // Наклон — в ту же сторону, что в Photoshop (сверено по его образцам 17 декабря 2026): по горизонтали при
+    // положительном угле низ уходит вправо, а верх влево; по вертикали — правый край вниз, левый вверх.
+    const QTransform skew(1, std::tan(skewY * kPi / 180.0), std::tan(skewX * kPi / 180.0), 1, 0, 0);
     const QTransform scale = QTransform::fromScale(scaleX, scaleY);
     const QTransform turn(co, -si, si, co, 0, 0); // против часовой стрелки на экране (ось y смотрит вниз)
     const QTransform back = QTransform::fromTranslate(pivot.x() + move.x(), pivot.y() + move.y());
-    return toPivot * skew * scale * turn * back;
+    return toPivot * scale * skew * turn * back; // порядок Photoshop: масштаб, наклон, поворот (сверено по образцам)
 }
 
 std::array<QPointF, 4> corners(QSize size, const QTransform &matrix) {

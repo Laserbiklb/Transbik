@@ -648,8 +648,9 @@ QImage decoded(const QByteArray &d) {
 
 // Трансформация: мелкая клетка при уменьшении — ровный серый с отклонением не больше kTransformMoire; полоски в одну
 // точку при небольшом уменьшении — волна не выше kTransformWave; сетка против той же матрицы — до kTransformMeshVsMatrix
-// у края при уменьшении (край сглаживается по-разному) и до kTransformMeshExact без уменьшения
-constexpr int kTransformMoire = 4, kTransformWave = 14, kTransformMeshVsMatrix = 36, kTransformMeshExact = 2; // временно: сначала смотрю числа
+// у края при уменьшении и до kTransformMeshExact без уменьшения — это только сам край (у сетки он считается
+// 16 ступенями, у матрицы 64), в среднем отличие меньше 0,05
+constexpr int kTransformMoire = 4, kTransformWave = 14, kTransformMeshVsMatrix = 36, kTransformMeshExact = 28; // временно: сначала смотрю числа
 // Размытие против Photoshop, отличие из 255
 constexpr int kBlurTolerance = 3, kBlurLayerTolerance = 3, kBlurBigLineTolerance = 3; // радиусы от 3 и слой с прозрачностью
 constexpr int kBlurSmallTolerance = 1;   // радиусы до 2: наборы весов Photoshop — совпадает
@@ -4298,7 +4299,7 @@ private slots:
         {
             const QImage blue = solid(60, 40, QColor(20, 60, 220));
             Params p;
-            p.matrix = Transform::affine(1, 1, 0, 45, 0, QPointF(0, 40)); // низ на месте, верх уходит вправо на высоту
+            p.matrix = Transform::affine(1, 1, 0, -45, 0, QPointF(0, 40)); // низ на месте, верх уходит вправо на высоту (знак — как в Photoshop)
             const Transform::Result r = Transform::apply(blue, p);
             // наклон сжимает картинку вдоль одной диагонали, поэтому край сглаживается чуть шире и может выйти на точку наружу
             QVERIFY(r.image.width() >= 100 && r.image.width() <= 102 && r.image.height() >= 40 && r.image.height() <= 42);
@@ -4434,7 +4435,7 @@ private slots:
                 double meanUp = 0;
                 const int worstUp = differ(onSheet(Transform::apply(smooth, meshUp)), onSheet(Transform::apply(smooth, matrixUp)), &meanUp);
                 quality << QString("сетка против матрицы без уменьшения: %1, в среднем %2").arg(worstUp).arg(meanUp, 0, 'f', 3);
-                QVERIFY2(worstUp <= kTransformMeshExact, qPrintable(quality.last()));
+                QVERIFY2(worstUp <= kTransformMeshExact && meanUp < 0.05, qPrintable(quality.last()));
             }
             // сетка, потом матрица: порядок именно такой
             Params both;
@@ -4507,6 +4508,69 @@ private slots:
             qInfo().noquote() << "трансформация страницы 1200×1800:" << times.join(", ");
             qInfo().noquote() << "трансформация, качество:" << quality.join("; ");
         }
+    }
+
+    // Трансформация против Photoshop 2020: образцы сняты сценарием tools/photoshop_tr_check.jsx (17 декабря 2026).
+    // Пробная картинка 160 × 100 стоит на листе 480 × 360 в точке (160, 130), всё делается вокруг её середины.
+    void transformsLikePhotoshop() {
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/photoshop_transform/");
+        const QImage pic = QImage(dir + "pic.png").convertToFormat(QImage::Format_RGBA8888);
+        QVERIFY(!pic.isNull());
+        struct Sample { const char *file; double sx, sy, angle, skewX, skewY; double alphaLimit, colourLimit; };
+        // angle — как в Photoshop (по часовой); у нас знак обратный. Пределы: среднее отличие прозрачности и цвета из 255.
+        // Цвет сверяется по гладким местам и фигурам: клетку и полоски в одну-две точки Photoshop при повороте
+        // передаёт иначе (резче), это не повторяется — см. отчёт в плане.
+        const Sample samples[] = {
+            {"none", 1, 1, 0, 0, 0, 0, 0},           {"rot_90", 1, 1, 90, 0, 0, 0, 0},
+            {"rot_5", 1, 1, 5, 0, 0, 0.3, 0.5},      {"rot_17", 1, 1, 17, 0, 0, 0.3, 1.0},
+            {"rot_30", 1, 1, 30, 0, 0, 0.6, 1.6},    {"rot_45", 1, 1, 45, 0, 0, 1.4, 2.6},
+            {"rot_m17", 1, 1, -17, 0, 0, 0.3, 1.0},  {"scale_150_150", 1.5, 1.5, 0, 0, 0, 0.05, 0.6},
+            {"scale_200_200", 2, 2, 0, 0, 0, 0.05, 0.6}, {"scale_130_80", 1.3, 0.8, 0, 0, 0, 0.3, 2.5},
+            {"scale_50_50", 0.5, 0.5, 0, 0, 0, 1.2, 4.0}, {"scale_30_30", 0.3, 0.3, 0, 0, 0, 2.2, 5.0},
+            {"scale_85_85", 0.85, 0.85, 0, 0, 0, 3.2, 4.0}, {"scale_95_95", 0.95, 0.95, 0, 0, 0, 3.0, 4.0},
+            {"skew_20_0", 1, 1, 0, 20, 0, 0.3, 2.0}, {"skew_m15_0", 1, 1, 0, -15, 0, 0.3, 2.0},
+            {"skew_0_20", 1, 1, 0, 0, 20, 0.3, 2.0}, {"skew_0_m15", 1, 1, 0, 0, -15, 0.3, 2.0},
+            {"mix_120_90_25_10", 1.2, 0.9, 25, 10, 0, 0.5, 2.5},
+        };
+        QStringList report;
+        for (const Sample &sm : samples) {
+            const QImage ps = QImage(dir + sm.file + ".png").convertToFormat(QImage::Format_RGBA8888);
+            QVERIFY2(!ps.isNull(), sm.file);
+            Transform::Params p;
+            p.matrix = Transform::affine(sm.sx, sm.sy, -sm.angle, sm.skewX, sm.skewY, QPointF(80, 50));
+            const Transform::Result r = Transform::apply(pic, p);
+            QImage ours(480, 360, QImage::Format_RGBA8888);
+            ours.fill(Qt::transparent);
+            {
+                QPainter g(&ours);
+                g.setCompositionMode(QPainter::CompositionMode_Source);
+                g.drawImage(QPoint(160, 130) + r.offset, r.image);
+            }
+            const QTransform back = (p.matrix * QTransform::fromTranslate(160, 130)).inverted();
+            double alpha = 0, colour = 0;
+            qint64 seen = 0, calm = 0;
+            for (int y = 0; y < 360; ++y) {
+                const uchar *a = ps.constScanLine(y), *b = ours.constScanLine(y);
+                for (int x = 0; x < 480; ++x, a += 4, b += 4) {
+                    if (!a[3] && !b[3])
+                        continue;
+                    ++seen;
+                    alpha += std::abs(int(a[3]) - int(b[3]));
+                    const QPointF s = back.map(QPointF(x + 0.5, y + 0.5)); // где эта точка в пробной картинке
+                    const bool smooth = s.x() > 3 && s.x() < 77 && s.y() > 3 && s.y() < 47, shapes = s.x() > 3 && s.x() < 157 && s.y() > 53 && s.y() < 97;
+                    if (!smooth && !shapes)
+                        continue;
+                    ++calm;
+                    for (int c = 0; c < 3; ++c)
+                        colour += std::abs(int(a[c]) - int(b[c])) / 3.0;
+                }
+            }
+            alpha /= double(seen);
+            colour /= double(std::max<qint64>(1, calm));
+            report << QString("%1: край %2, цвет %3").arg(sm.file).arg(alpha, 0, 'f', 2).arg(colour, 0, 'f', 2);
+            QVERIFY2(alpha <= sm.alphaLimit + 1e-9 && colour <= sm.colourLimit + 1e-9, qPrintable(report.last()));
+        }
+        qInfo().noquote() << "трансформация против Photoshop, среднее отличие из 255 —" << report.join("; ");
     }
 
     // ---- Трансформация у слоёв: хранится исходник и настройки, страница видит готовую картинку ----

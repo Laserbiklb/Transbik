@@ -172,6 +172,7 @@ struct Model::Impl {
     QStringList inputs, outputs;
 
     std::unique_ptr<Ort::Session> open(bool onGpu) {
+        env(); // сначала среда ONNX Runtime с журналом: без неё настройки CUDA не создаются
         Ort::SessionOptions o;
         o.SetLogSeverityLevel(3);
         o.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);

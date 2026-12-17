@@ -83,7 +83,7 @@ jobs:
           findstr /c:"PASS   : TestCore::downloadReal" "%RUNNER_TEMP%\tn.txt" >nul || exit /b 1
           rem ---- Поиск текста на Windows: нейросети, справочник букв, где считает ----
           build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt"
-          findstr /c:"FAIL" "%RUNNER_TEMP%\tf.txt" >nul && exit /b 1
+          findstr /c:"FAIL!  :" "%RUNNER_TEMP%\tf.txt" >nul && exit /b 1
           findstr /c:"Totals" "%RUNNER_TEMP%\tf.txt" >nul || exit /b 1
           rem ---- Дополнение CUDA: скачать (или из запаса), распаковать, загрузить в программе ----
           rem Без NVIDIA на машине сборки: сборка с CUDA загружается, модели не открывает — поиск идёт на процессоре
@@ -99,8 +99,9 @@ jobs:
           build\test_find.exe -o "%RUNNER_TEMP%\tfc.txt,txt" & type "%RUNNER_TEMP%\tfc.txt"
           set TRANSBIK_TEST_CUDA_DIR=
           set TRANSBIK_TEST_CUDA_EXPECT_FAIL=
-          findstr /c:"FAIL" "%RUNNER_TEMP%\tfc.txt" >nul && exit /b 1
+          findstr /c:"FAIL!  :" "%RUNNER_TEMP%\tfc.txt" >nul && exit /b 1
           findstr /c:"CUDA-check-ok" "%RUNNER_TEMP%\tfc.txt" >nul || exit /b 1
+          findstr /c:"DefaultLogger" "%RUNNER_TEMP%\tfc.txt" >nul && (echo CUDA: настройки создаются до среды ONNX Runtime & exit /b 1)
           rem ---- PSD: сверка сторонней читалкой (psd-tools) ----
           python -m pip install --quiet psd-tools numpy pillow || exit /b 1
           set "TRANSBIK_PSD_DUMP=%RUNNER_TEMP%\psd"

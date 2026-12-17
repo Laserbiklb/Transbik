@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontDatabase>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -148,7 +149,10 @@ private slots:
         line.fill(Qt::white);
         {
             QPainter p(&line);
-            QFont font(QStringLiteral("DejaVu Sans"));
+            // шрифт из папки программы: в тестовом режиме без экрана системных шрифтов может не быть
+            const int id = QFontDatabase::addApplicationFont(QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf"));
+            QVERIFY(id >= 0);
+            QFont font(QFontDatabase::applicationFontFamilies(id).value(0));
             font.setPixelSize(34);
             font.setBold(true);
             p.setFont(font);

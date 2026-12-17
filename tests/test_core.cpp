@@ -11,10 +11,88 @@
 #include "core/ViewMath.h"
 #include "core/RecentStore.h"
 #include "core/Settings.h"
+#include "core/Download.h"
+#include <QTcpServer>
+#include <QTcpSocket>
 #include "core/Thumbs.h"
 #include <QImage>
 #include <QTemporaryDir>
 #include <QtTest>
+
+
+// Маленький HTTP-сервер для проверки скачивания: отдаёт файлы по пути, умеет Range и разные поломки
+class TinyHttp : public QObject {
+public:
+    enum Mode { Normal, NoRange, Corrupt, DropHalf, NotFound, Slow };
+    QHash<QString, QByteArray> files;  // путь «/repo/resolve/rev/name» → содержимое
+    Mode mode = Normal;
+    QStringList ranges;                // какие Range просили (пусто — без Range)
+    int requests = 0;
+    QTcpServer server;
+    TinyHttp() {
+        server.listen(QHostAddress::LocalHost);
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *s = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [this, s, buf] {
+                    *buf += s->readAll();
+                    if (!buf->contains("\r\n\r\n"))
+                        return;
+                    answer(s, *buf);
+                    buf->clear();
+                });
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()); }
+    void answer(QTcpSocket *s, const QByteArray &rq) {
+        ++requests;
+        const QList<QByteArray> lines = rq.split('\n');
+        const QString path = QString::fromLatin1(lines.value(0).split(' ').value(1));
+        qint64 from = 0;
+        bool hasRange = false;
+        for (const QByteArray &l : lines)
+            if (l.toLower().startsWith("range: bytes=")) {
+                hasRange = true;
+                from = l.trimmed().mid(13).split('-').value(0).toLongLong();
+            }
+        ranges << (hasRange ? QString::number(from) : QString());
+        if (mode == NotFound || !files.contains(path)) {
+            s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            s->disconnectFromHost();
+            return;
+        }
+        QByteArray body = files[path];
+        if (mode == Corrupt)
+            body[body.size() / 2] = char(body[body.size() / 2] ^ 0x5a);
+        if (mode == NoRange || !hasRange)
+            from = 0;
+        QByteArray head = (from > 0 ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+        const QByteArray part = body.mid(from);
+        head += "Content-Length: " + QByteArray::number(part.size()) + "\r\nConnection: close\r\n\r\n";
+        s->write(head);
+        if (mode == DropHalf) { // половина и обрыв
+            s->write(part.left(part.size() / 2));
+            s->flush();
+            s->abort();
+            return;
+        }
+        if (mode == Slow) { // понемногу: успеваем нажать «Стоп»
+            auto pos = std::make_shared<qint64>(0);
+            auto *t = new QTimer(s);
+            connect(t, &QTimer::timeout, s, [s, t, part, pos] {
+                if (*pos >= part.size()) { t->stop(); s->disconnectFromHost(); return; }
+                s->write(part.mid(*pos, 4096));
+                *pos += 4096;
+            });
+            t->start(20);
+            return;
+        }
+        s->write(part);
+        s->disconnectFromHost();
+    }
+};
 
 class TestCore : public QObject {
     Q_OBJECT
@@ -25,7 +103,175 @@ class TestCore : public QObject {
     }
     static QDateTime at(int y, int mo, int d, int h, int mi) { return QDateTime(QDate(y, mo, d), QTime(h, mi)); }
 
+private:
+    // ---- Скачивание моделей ----
+    static Download::File dlFile(const QString &rel, const QByteArray &data) {
+        return {rel, QStringLiteral("o/r"), QStringLiteral("abc"), QFileInfo(rel).fileName(), data.size(),
+                QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex()};
+    }
+    static QByteArray dlData(int n, int seed) {
+        QByteArray b(n, Qt::Uninitialized);
+        quint32 x = 2463534242u + seed;
+        for (int i = 0; i < n; ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; b[i] = char(x); }
+        return b;
+    }
+    struct DlResult { bool ok = false, stopped = false; QString error; };
+    static DlResult dlRun(Download::Job &job, int stopAfterBytes = -1) {
+        DlResult r;
+        bool done = false;
+        QObject::connect(&job, &Download::Job::finished, [&](bool ok, bool stopped, const QString &e) { r = {ok, stopped, e}; done = true; });
+        if (stopAfterBytes >= 0)
+            QObject::connect(&job, &Download::Job::progress, [&](qint64 d, qint64) { if (d >= stopAfterBytes) job.stop(); });
+        job.start();
+        QElapsedTimer t;
+        t.start();
+        while (!done && t.elapsed() < 20000) // ждать конца, не дольше 20 с
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        if (!done)
+            r.error = QStringLiteral("не закончилось за 20 с");
+        return r;
+    }
+
+
 private slots:
+    // ---- Скачивание моделей ----
+    // Настоящее скачивание по HTTPS с Hugging Face (маленький файл): защищённое соединение и пересылки работают.
+    // Только когда задано TRANSBIK_NET_TEST=1 (автосборка на Windows)
+    void downloadReal() {
+        if (qEnvironmentVariable("TRANSBIK_NET_TEST") != QLatin1String("1"))
+            QSKIP("без сети (TRANSBIK_NET_TEST=1)");
+        QTemporaryDir dir;
+        QList<Download::File> yml;
+        for (const Download::File &f : Download::findModels())
+            if (f.rel.endsWith(QLatin1String(".yml")))
+                yml << f;
+        QCOMPARE(yml.size(), 1);
+        Download::Job job(dir.path(), yml);
+        const DlResult r = dlRun(job);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QVERIFY(Download::ready(dir.path(), yml));
+    }
+
+    void downloadModels() {
+        QTemporaryDir dir;
+        const QByteArray a = dlData(300000, 1), b = dlData(1234, 2);
+        const QList<Download::File> files{dlFile(QStringLiteral("detector.onnx"), a), dlFile(QStringLiteral("sub/b.yml"), b)};
+        TinyHttp good;
+        good.files[QStringLiteral("/o/r/resolve/abc/detector.onnx")] = a;
+        good.files[QStringLiteral("/o/r/resolve/abc/b.yml")] = b;
+        // 1) первый адрес не отвечает (никто не слушает) — берётся зеркало; оба файла на месте и проверены
+        QTcpServer dead;
+        dead.listen(QHostAddress::LocalHost);
+        const QString deadUrl = QStringLiteral("http://127.0.0.1:%1").arg(dead.serverPort());
+        dead.close();
+        {
+            Download::Job job(dir.path(), files, {deadUrl, good.url()});
+            QCOMPARE(Download::missing(dir.path(), files).size(), 2);
+            const DlResult r = dlRun(job);
+            QVERIFY2(r.ok, qPrintable(r.error));
+            QVERIFY(Download::ready(dir.path(), files));
+            QFile f(dir.filePath(QStringLiteral("sub/b.yml")));
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QCOMPARE(f.readAll(), b);
+            QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("detector.onnx.part"))));
+            QCOMPARE(job.done(), job.total());
+        }
+        // 2) всё уже есть — сеть не нужна
+        {
+            good.requests = 0;
+            Download::Job job(dir.path(), files, {good.url()});
+            QVERIFY(dlRun(job).ok);
+            QCOMPARE(good.requests, 0);
+        }
+        // 3) недокачанный кусок продолжается с того же места (Range)
+        QFile::remove(dir.filePath(QStringLiteral("detector.onnx")));
+        {
+            QFile part(dir.filePath(QStringLiteral("detector.onnx.part")));
+            QVERIFY(part.open(QIODevice::WriteOnly));
+            part.write(a.left(100000));
+        }
+        {
+            good.ranges.clear();
+            Download::Job job(dir.path(), files, {good.url()});
+            QSignalSpy prog(&job, &Download::Job::progress);
+            QVERIFY(dlRun(job).ok);
+            QCOMPARE(good.ranges, QStringList({QStringLiteral("100000")}));
+            QVERIFY(prog.size() > 0 && prog.first().at(0).toLongLong() >= 100000); // полоса — с того же места
+            QVERIFY(Download::ready(dir.path(), files));
+        }
+        // 4) сайт не умеет продолжать (отвечает 200 на Range) — файл качается заново, без мусора в начале
+        QFile::remove(dir.filePath(QStringLiteral("detector.onnx")));
+        {
+            QFile part(dir.filePath(QStringLiteral("detector.onnx.part")));
+            QVERIFY(part.open(QIODevice::WriteOnly));
+            part.write(a.left(5000));
+        }
+        {
+            TinyHttp noRange;
+            noRange.files = good.files;
+            noRange.mode = TinyHttp::NoRange;
+            Download::Job job(dir.path(), files, {noRange.url()});
+            const DlResult r = dlRun(job);
+            QVERIFY2(r.ok, qPrintable(r.error));
+        }
+        // 5) обрыв на половине у первого сайта — зеркало докачивает с места обрыва
+        QFile::remove(dir.filePath(QStringLiteral("detector.onnx")));
+        {
+            TinyHttp drop;
+            drop.files = good.files;
+            drop.mode = TinyHttp::DropHalf;
+            good.ranges.clear();
+            Download::Job job(dir.path(), files, {drop.url(), good.url()});
+            const DlResult r = dlRun(job);
+            QVERIFY2(r.ok, qPrintable(r.error));
+            QCOMPARE(good.ranges.size(), 1);
+            QVERIFY(good.ranges.first().toLongLong() > 0);
+        }
+        // 6) файл испорчен — скачивается заново один раз; снова испорчен — понятная ошибка, мусор не остаётся
+        QFile::remove(dir.filePath(QStringLiteral("detector.onnx")));
+        {
+            TinyHttp bad;
+            bad.files = good.files;
+            bad.mode = TinyHttp::Corrupt;
+            Download::Job job(dir.path(), files, {bad.url()});
+            const DlResult r = dlRun(job);
+            QVERIFY(!r.ok && !r.stopped);
+            QVERIFY2(r.error.contains(QStringLiteral("контрольная сумма")), qPrintable(r.error));
+            QCOMPARE(bad.requests, 2);
+            QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("detector.onnx"))));
+            QVERIFY(!QFile::exists(dir.filePath(QStringLiteral("detector.onnx.part"))));
+        }
+        // 7) файла нет на сайте — зеркало не спрашивается
+        {
+            TinyHttp none;
+            none.mode = TinyHttp::NotFound;
+            good.requests = 0;
+            Download::Job job(dir.path(), files, {none.url(), good.url()});
+            const DlResult r = dlRun(job);
+            QVERIFY(!r.ok && r.error.contains(QStringLiteral("не найден")));
+            QCOMPARE(good.requests, 0);
+        }
+        // 8) «Стоп» — недокачанное остаётся, следующая загрузка продолжает с него
+        {
+            TinyHttp slow;
+            slow.files = good.files;
+            slow.mode = TinyHttp::Slow;
+            Download::Job job(dir.path(), files, {slow.url()});
+            const DlResult r = dlRun(job, 40000);
+            QVERIFY(!r.ok && r.stopped && r.error.isEmpty());
+            const qint64 have = QFileInfo(dir.filePath(QStringLiteral("detector.onnx.part"))).size();
+            QVERIFY(have >= 40000 && have < a.size());
+            good.ranges.clear();
+            Download::Job again(dir.path(), files, {good.url()});
+            QVERIFY(dlRun(again).ok);
+            QCOMPARE(good.ranges, QStringList({QString::number(have)}));
+            QVERIFY(Download::ready(dir.path(), files));
+        }
+        // таблица моделей программы: размеры как на Hugging Face, вместе ~245 МБ
+        QCOMPARE(Download::totalSize(Download::findModels()) / 1000000, 245);
+        QCOMPARE(Download::readModels().size(), 2);
+    }
+
     void naturalOrder() {
         QVERIFY(naturalLess("2.png", "10.png"));
         QVERIFY(!naturalLess("10.png", "2.png"));

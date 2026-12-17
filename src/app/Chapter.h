@@ -112,6 +112,12 @@ public:
     Q_INVOKABLE QString addPhrase(int x, int y, int w, int h);
     // Удалить фразу: номера остальных не меняются (дыра остаётся). Ctrl+Z вернёт.
     Q_INVOKABLE void removePhrase(int n);
+    // Моделей нет: поиск начнётся сам, когда они скачаются (everything — как у findText)
+    Q_INVOKABLE void findWhenReady(bool everything);
+    // Скачивание моделей кончилось: ok — прочитать рамки, ждавшие моделей, и начать отложенный поиск;
+    // иначе — ждавшие рамки остаются с прежним текстом (новые — «?»), поиск не начинается
+    // message — что сказать внизу окна (скачано, остановлено, ошибка)
+    Q_INVOKABLE void modelsDone(bool ok, const QString &message);
     int nextNumber() const;
     QSize pageSize() const;
 
@@ -176,7 +182,10 @@ private:
     QTimer m_readerIdle;
     QHash<int, int> m_readingCount;             // номер фразы → сколько чтений её рамки ещё идёт
     QSet<int> m_fresh;                          // добавленные, у которых текст ещё не прочитан
-    quint64 m_readEpoch = 0;                    // меняется при закрытии главы и поиске: старые чтения не применяются
+    quint64 m_readEpoch = 0;
+    QList<ReadJob> m_waiting;                   // ждут моделей
+    int m_findPending = -1;                     // -1 — нет; 0 — «Найти на новых»; 1 — «Искать заново»
+    void startPendingFind();                    // меняется при закрытии главы и поиске: старые чтения не применяются
     QString startRead(const ReadJob &job);
     void readDone(const ReadJob &job, const QString &text, const QString &orient, double score, bool simple, bool ok);
     QRect clampBox(int x, int y, int w, int h) const;

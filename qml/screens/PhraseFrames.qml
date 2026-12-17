@@ -18,6 +18,7 @@ Item {
     readonly property bool dragging: drag.active || draw.active
     signal message(string text)          // подсказка внизу окна (рамка мала, нет моделей)
     signal addDone()                     // новая рамка нарисована (или отказ) — режим добавления выключить
+    signal needModels()                  // прочитать текст нечем: предложить скачать модели (рамка уже сохранена)
     anchors.fill: parent
 
     // перевод точек экрана в точки картинки и обратно
@@ -69,7 +70,7 @@ Item {
         drag.active = false
         if (drag.moved && (drag.x !== drag.ox || drag.y !== drag.oy || drag.w !== drag.ow || drag.h !== drag.oh)) {
             const err = Chapter.setPhraseBox(drag.n, drag.x, drag.y, drag.w, drag.h)
-            if (err === "models") root.message("Рамка изменена, но текст в ней не перечитан: нет модели распознавания текста.")
+            if (err === "models") root.needModels()
             else if (err.length > 0) root.message(err)
         }
     }
@@ -205,7 +206,7 @@ Item {
             const x1 = Math.round(root.toPageX(draw.x + draw.w)), y1 = Math.round(root.toPageY(draw.y + draw.h))
             const err = Chapter.addPhrase(x0, y0, x1 - x0, y1 - y0)
             if (err === "small") { root.message("Рамка слишком маленькая. Зажми кнопку мыши и растяни рамку вокруг всего текста."); return }
-            if (err === "models") root.message("Чтобы прочитать текст в рамке, нужна модель распознавания текста.")
+            if (err === "models") root.needModels()
             else if (err.length > 0) root.message(err)
             root.addDone()
         }

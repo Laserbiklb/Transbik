@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(TRANSBIK_DEV "Ключи для проверок (снимок окна, действие при запуске)" OFF)
 
-find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Sql Concurrent ShaderTools Quick QuickControls2 QuickShapes Test)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Core Gui GuiPrivate Sql Network Concurrent ShaderTools Quick QuickControls2 QuickShapes Test)
 qt_standard_project_setup(REQUIRES 6.11)
 
 # ---- Ядро без окна: его проверяют автотесты ----
@@ -14,6 +14,7 @@ qt_add_library(tbcore STATIC
     src/core/Log.h src/core/Log.cpp
     src/core/CrashDumps.h src/core/CrashDumps.cpp
     src/core/Settings.h src/core/Settings.cpp
+    src/core/Download.h src/core/Download.cpp
     src/core/NaturalSort.h src/core/NaturalSort.cpp
     src/core/ChapterFolder.h src/core/ChapterFolder.cpp
     src/core/RecentStore.h src/core/RecentStore.cpp
@@ -24,7 +25,7 @@ qt_add_library(tbcore STATIC
     src/core/Fingerprint.h src/core/Fingerprint.cpp
 )
 target_include_directories(tbcore PUBLIC src)
-target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql)
+target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
 
 # ---- Программа ----
 qt_add_executable(Transbik2 WIN32
@@ -41,6 +42,7 @@ qt_add_qml_module(Transbik2
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
         src/app/Chapter.h src/app/Chapter.cpp
+        src/app/Models.h src/app/Models.cpp
         src/app/PhraseList.h src/app/PhraseList.cpp
         src/app/PageView.h src/app/PageView.cpp
         src/app/PixelSnap.h src/app/PixelSnap.cpp
@@ -75,6 +77,7 @@ qt_add_qml_module(Transbik2
         qml/screens/ChapterScreen.qml
         qml/screens/PhraseFrames.qml
         qml/screens/FindRedoDialog.qml
+        qml/screens/ModelsAskDialog.qml
         qml/screens/RelinkDialog.qml
         qml/screens/SettingsWindow.qml
         qml/screens/SetSave.qml

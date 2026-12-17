@@ -1,6 +1,7 @@
 #include "app/App.h"
 #include <QImageReader>
 #include "app/Chapter.h"
+#include "app/Models.h"
 #include "app/RecentModel.h"
 #include "app/ThumbProvider.h"
 #include "core/CrashDumps.h"
@@ -63,6 +64,7 @@ int main(int argc, char *argv[]) {
     settings.load();
     App::instance()->init(&settings);
     Chapter::instance()->init(&settings);
+    Models::instance()->init(&settings);
     RecentModel::instance()->load();
     loadFonts();
     QQuickStyle::setStyle(QStringLiteral("Basic"));

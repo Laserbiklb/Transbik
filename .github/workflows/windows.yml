@@ -70,6 +70,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT%;C:\vcpkg\installed\x64-windows-static-md" -DTRANSBIK_DEV=ON || exit /b 1
           cmake --build build || exit /b 1
           set QT_QPA_PLATFORM=offscreen
+          set TRANSBIK_NET_TEST=1
           ctest --test-dir build --output-on-failure || (build\test_engine.exe -o "%RUNNER_TEMP%\te.txt,txt" & type "%RUNNER_TEMP%\te.txt" & build\test_core.exe -o "%RUNNER_TEMP%\tc.txt,txt" & type "%RUNNER_TEMP%\tc.txt" & build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt" & exit /b 1)
           rem ---- Поиск текста на Windows: нейросети, справочник букв, где считает ----
           build\test_find.exe -o "%RUNNER_TEMP%\tf.txt,txt" & type "%RUNNER_TEMP%\tf.txt"
@@ -136,6 +137,8 @@ jobs:
           if not defined CRT (echo Библиотеки Visual C++ не найдены в %VCToolsRedistDir% & exit /b 1)
           copy "%CRT%\*.dll" dist\Transbik2\ || exit /b 1
           copy README.md dist\Transbik2\ >nul
+          rem Скачивание моделей идёт по HTTPS: в папке программы нужен модуль защищённого соединения Windows
+          if not exist dist\Transbik2\tls\qschannelbackend.dll (echo Нет tls\qschannelbackend.dll — модели не скачаются & dir dist\Transbik2 & exit /b 1)
 
       - name: Пробный запуск
         shell: pwsh

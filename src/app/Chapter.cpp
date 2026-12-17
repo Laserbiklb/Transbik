@@ -14,6 +14,7 @@
 #include <QImageReader>
 #include "engine/TextFind.h"
 #include "engine/Ml.h"
+#include "core/Download.h"
 #include <QMutex>
 #include <QThreadPool>
 
@@ -182,6 +183,8 @@ void Chapter::close() {
     ++m_readEpoch;
     m_readingCount.clear();
     m_fresh.clear();
+    m_waiting.clear();
+    m_findPending = -1;
     m_pagePhrases.set({});
     m_selected = 0;
     m_undo.clear();
@@ -447,9 +450,9 @@ QString Chapter::findText(bool everything) {
     if (!m_readingCount.isEmpty())
         return QStringLiteral("Подожди, пока прочитается текст в рамке");
     const QString models = Paths::modelsDir();
-    for (const QString &f : {QStringLiteral("detector.onnx"), QStringLiteral("ppocrv6/inference.onnx"), QStringLiteral("ppocrv6/inference.yml")})
-        if (!QFile::exists(QDir(models).filePath(f)))
-            return QStringLiteral("models");
+    if (!Download::ready(models, Download::findModels()))
+        return QStringLiteral("models");
+    m_findPending = -1;
     struct Job { int page; QString pid, path; qint64 size, mtime; };
     QList<Job> jobs;
     for (int i = 0; i < m_pages.size(); ++i) {
@@ -656,17 +659,18 @@ QSet<int> Chapter::readingSet() const {
 }
 
 namespace {
-bool modelsReady(const QString &dir) {
-    return QFile::exists(QDir(dir).filePath(QStringLiteral("ppocrv6/inference.onnx"))) &&
-           QFile::exists(QDir(dir).filePath(QStringLiteral("ppocrv6/inference.yml")));
-}
+bool modelsReady(const QString &dir) { return Download::ready(dir, Download::readModels()); }
 QString shortText(const QString &t) { return t.size() > 60 ? t.left(57) + QStringLiteral("…") : t; }
 }
 
 QString Chapter::startRead(const ReadJob &job) {
     const QString dir = Paths::modelsDir();
-    if (!modelsReady(dir))
+    if (!modelsReady(dir)) { // прочитается, когда модели скачаются
+        m_waiting << job;
+        ++m_readingCount[job.n];
+        refreshPage();
         return QStringLiteral("models");
+    }
     if (!m_reader || m_reader->dir != dir)
         m_reader = std::make_shared<Reader>(dir);
     m_readerIdle.stop();
@@ -716,8 +720,11 @@ QString Chapter::startRead(const ReadJob &job) {
 void Chapter::readDone(const ReadJob &job, const QString &text, const QString &orient, double score, bool simple, bool ok) {
     if (--m_readingCount[job.n] <= 0)
         m_readingCount.remove(job.n);
-    if (m_readingCount.isEmpty())
+    if (m_readingCount.isEmpty()) {
         m_readerIdle.start();
+        if (m_findPending >= 0) // поиск ждал, пока прочитаются рамки
+            QTimer::singleShot(0, this, &Chapter::startPendingFind);
+    }
     const bool got = !text.isEmpty();
     // Прочитанное ложится туда, где у фразы та же рамка и тот же текст, что был до чтения: в главу и в шаги истории,
     // сделанные после этой правки (иначе Ctrl+Z / Ctrl+Y вернули бы рамку без прочитанного текста)
@@ -794,8 +801,6 @@ QString Chapter::addPhrase(int x, int y, int w, int h) {
     const QRect box = clampBox(x, y, w, h);
     if (box.isNull())
         return QStringLiteral("Страница не читается");
-    if (!modelsReady(Paths::modelsDir()))
-        return QStringLiteral("models");
     const QString pid = m_pids.value(m_page);
     Project::Phrase p;
     p.n = nextNumber();
@@ -837,4 +842,42 @@ void Chapter::removePhrase(int n) {
     }
     phrasesEdited();
     setMessage(QStringLiteral("Фраза %1 удалена. Ctrl+Z — вернуть.").arg(n));
+}
+
+void Chapter::findWhenReady(bool everything) {
+    if (isOpen())
+        m_findPending = everything ? 1 : 0;
+}
+
+void Chapter::startPendingFind() {
+    if (m_findPending < 0 || !isOpen() || m_busy || !m_readingCount.isEmpty())
+        return;
+    const bool everything = m_findPending == 1;
+    m_findPending = -1;
+    const QString err = findText(everything);
+    if (!err.isEmpty() && err != QLatin1String("models"))
+        setMessage(err);
+}
+
+void Chapter::modelsDone(bool ok, const QString &message) {
+    if (!isOpen())
+        return;
+    const QList<ReadJob> waiting = m_waiting;
+    m_waiting.clear();
+    if (!ok) {
+        m_findPending = -1;
+        // прочитать нечем: рамка остаётся, текст прежний (у новой — «?»)
+        for (const ReadJob &j : waiting)
+            readDone(j, {}, {}, 0, false, false);
+        setMessage(message);
+        return;
+    }
+    setMessage(message, true);
+    for (const ReadJob &j : waiting) {
+        if (--m_readingCount[j.n] <= 0)
+            m_readingCount.remove(j.n);
+        startRead(j);
+    }
+    if (m_readingCount.isEmpty())
+        startPendingFind();
 }

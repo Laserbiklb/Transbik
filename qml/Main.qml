@@ -126,12 +126,13 @@ Window {
         readonly property bool inChapter: win.screen === "chapter"
         bright: inChapter
         ok: inChapter && Chapter.messageOk && !chapterScreen.adding
-        busy: Chapter.busy
-        busyTitle: Chapter.busyTitle
-        busyPart: Chapter.busyTotal > 0 ? Chapter.busyDone / Chapter.busyTotal : 0
-        busyEta: Chapter.busyEta
+        // скачивание моделей — в той же полосе, что и поиск («Стоп» прерывает, скачанное остаётся)
+        busy: Chapter.busy || Models.downloading
+        busyTitle: Models.downloading ? Models.title : Chapter.busyTitle
+        busyPart: Models.downloading ? Models.part : Chapter.busyTotal > 0 ? Chapter.busyDone / Chapter.busyTotal : 0
+        busyEta: Models.downloading ? Models.eta : Chapter.busyEta
         device: Chapter.device
-        onStopClicked: Chapter.stop()
+        onStopClicked: Models.downloading ? Models.stop() : Chapter.stop()
         text: !inChapter ? (Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав"))
             : chapterScreen.adding ? "Добавить фразу: обведи текст мышью"
             : Chapter.message.length > 0 ? Chapter.message

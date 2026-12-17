@@ -88,6 +88,7 @@ Item {
                     adding: root.adding
                     onMessage: (t) => root.findMessage(t)
                     onAddDone: root.adding = false
+                    onNeedModels: root.needModels()
                     onMenuRequested: (n, p) => root.openPhraseMenu(n, frames.mapToItem(root, p.x, p.y))
                 }
             }
@@ -413,12 +414,27 @@ Item {
     function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)
     FindRedoDialog { id: redoDialog; onRedoAll: root.find(true); onFindNew: root.find(false) }
 
-    // Найти текст; нет моделей — сказать, где их взять (окно скачивания появится следующим шагом)
+    // Найти текст; нет моделей — скачать (с вопросом или без, «Больше не спрашивать»), поиск начнётся сам
     signal findMessage(string text)
     function find(everything) {
         const err = Chapter.findText(everything)
-        if (err === "models") root.findMessage("Нет моделей поиска текста в папке программы (models). Окно скачивания — следующим шагом.")
+        if (err === "models") { Chapter.findWhenReady(everything); root.needModels() }
         else if (err.length > 0) root.findMessage(err)
+    }
+    function needModels() {
+        if (Models.downloading)
+            return              // уже качаются — дождётся
+        if (Models.autoDownload) Models.downloadFind()
+        else modelsDialog.open()
+    }
+    ModelsAskDialog {
+        id: modelsDialog
+        onDownload: Models.downloadFind()
+        onCanceled: Chapter.modelsDone(false, "")
+    }
+    Connections {
+        target: Models
+        function onFinished(ok, stopped, message) { Chapter.modelsDone(ok, message) }
     }
 
     // ↑ ↓ и Page Up / Page Down — предыдущая и следующая страница; Ctrl+S — сохранить сейчас

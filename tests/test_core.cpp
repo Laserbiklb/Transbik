@@ -242,8 +242,10 @@ private slots:
             const DlResult r = dlRun(job, -1, 1800000);
             QVERIFY2(r.ok, qPrintable(r.error));
         }
+        // TRANSBIK_CUDA_INSTALL_TO — поставить туда (CI: дальше проверка загрузки в программе), иначе во временную папку
         QTemporaryDir dir;
-        const QString to = QDir(dir.path()).filePath(QStringLiteral("cuda"));
+        const QString out = qEnvironmentVariable("TRANSBIK_CUDA_INSTALL_TO");
+        const QString to = out.isEmpty() ? QDir(dir.path()).filePath(QStringLiteral("cuda")) : out;
         qint64 last = 0, total = 0;
         QElapsedTimer t;
         t.start();
@@ -256,11 +258,6 @@ private slots:
         QVERIFY(QFileInfo::exists(QDir(to).filePath(QStringLiteral("installed.json"))));
         QVERIFY(!QFileInfo::exists(to + QStringLiteral(".new")));
         QVERIFY(!QFileInfo::exists(QDir(to).filePath(QStringLiteral("onnxruntime_providers_tensorrt.dll"))));
-        const QString out = qEnvironmentVariable("TRANSBIK_CUDA_INSTALL_TO"); // для проверки загрузки в программе (CI)
-        if (!out.isEmpty()) {
-            QDir(out).removeRecursively();
-            QVERIFY(QDir().rename(to, out));
-        }
     }
 
     void downloadModels() {

@@ -717,7 +717,58 @@ private slots:
             sameGray(CvLike::erode(m, CvLike::rect(3, 3)), "ero3");
             sameGray(CvLike::open(m, CvLike::rect(2, 2)), "open2");
             sameGray(CvLike::close(m, CvLike::rect(3, 3)), "close3");
+            auto sameSized = [&](const CvLike::Gray &got, const QJsonObject &o, const char *what) {
+                const QByteArray want = QByteArray::fromBase64(o["v"].toString().toLatin1());
+                int diff = 0;
+                for (size_t i = 0; i < got.px.size(); ++i)
+                    diff += got.px[i] != uint8_t(want[qsizetype(i)]);
+                QVERIFY2(got.w == o["w"].toInt(o["d"].toInt()) && diff == 0, qPrintable(QString("%1, случай %2: %3 точек отличаются").arg(what).arg(k).arg(diff)));
+            };
+            CvLike::Gray m255 = m;
+            for (uint8_t &v : m255.px)
+                v *= 255;
+            const QJsonObject ar = c["area"].toObject(), ar2 = c["area2"].toObject(), nr = c["nearest"].toObject(), rt = c["rot"].toObject();
+            sameSized(CvLike::resizeArea(m255, ar["w"].toInt(), ar["h"].toInt()), ar, "уменьшение по площади");
+            sameSized(CvLike::resizeArea(m255, ar2["w"].toInt(), ar2["h"].toInt()), ar2, "уменьшение по площади вдвое");
+            sameSized(CvLike::resizeNearest(m, nr["w"].toInt(), nr["h"].toInt()), nr, "уменьшение ближайшим");
+            {
+                const int d = rt["d"].toInt();
+                double M[6];
+                CvLike::rotationMatrix(d / 2.0, d / 2.0, rt["angle"].toDouble(), 1.0, M);
+                const QJsonArray wm = rt["M"].toArray();
+                for (int i = 0; i < 6; ++i)
+                    QVERIFY2(std::abs(M[i] - wm[i / 3].toArray()[i % 3].toDouble()) < 1e-9, qPrintable(QString("матрица поворота, случай %1").arg(k)));
+                CvLike::Gray canvas(d, d);
+                for (int y = 0; y < m.h; ++y)
+                    for (int x = 0; x < m.w; ++x)
+                        canvas.at((d - m.w) / 2 + x, (d - m.h) / 2 + y) = m.at(x, y);
+                sameSized(CvLike::warpAffineNearest(canvas, M, d, d), rt, "поворот");
+            }
             ++k;
+        }
+        for (const QJsonValue &gv : g["grays"].toArray()) {
+            const QJsonObject o = gv.toObject();
+            const QByteArray rgb = bytes(o["rgb"]), gr = bytes(o["gray"]);
+            CvLike::Gray gg(o["w"].toInt(), o["h"].toInt());
+            for (size_t i = 0; i < gg.px.size(); ++i) {
+                gg.px[i] = CvLike::gray(reinterpret_cast<const uint8_t *>(rgb.constData()) + i * 3);
+                QVERIFY2(gg.px[i] == uint8_t(gr[qsizetype(i)]), "серое");
+            }
+            QCOMPARE(CvLike::otsu(gg), int(o["otsu"].toDouble()));
+        }
+        CvLike::Rng rng(7);
+        int km = 0;
+        for (const QJsonValue &kv : g["kmeans"].toArray()) {
+            const QJsonObject o = kv.toObject();
+            const QByteArray pb = bytes(o["px"]), lb = bytes(o["labels"]), cb = bytes(o["centers"]);
+            const std::vector<float> px(reinterpret_cast<const float *>(pb.constData()), reinterpret_cast<const float *>(pb.constData()) + pb.size() / 4);
+            std::vector<int> labels;
+            std::vector<float> centers;
+            const double comp = CvLike::kmeans(px, 3, o["K"].toInt(), o["iters"].toInt(), 1.0, o["attempts"].toInt(), rng, labels, centers);
+            QVERIFY2(std::equal(labels.cbegin(), labels.cend(), reinterpret_cast<const int32_t *>(lb.constData())), qPrintable(QString("k-средних %1: группы").arg(km)));
+            QVERIFY2(std::equal(centers.cbegin(), centers.cend(), reinterpret_cast<const float *>(cb.constData())), qPrintable(QString("k-средних %1: центры").arg(km)));
+            QVERIFY2(std::abs(comp - o["compactness"].toDouble()) <= 1e-6 * std::max(1.0, comp), qPrintable(QString("k-средних %1: %2 против %3").arg(km).arg(comp).arg(o["compactness"].toDouble())));
+            ++km;
         }
         qInfo().noquote() << QString("операции над масками: %1 случаев совпали с OpenCV %2 (расстояние: %3 точек отличаются в последнем знаке)")
                                  .arg(k).arg(g["opencv"].toString()).arg(lastBit);

@@ -92,8 +92,8 @@ int CvLike::connectedComponents(const Gray &m, int connectivity, std::vector<int
             l = final[size_t(find(l))];
     if (stats) {
         stats->assign(size_t(next), Stat{});
-        std::vector<int> x0(size_t(next), INT_MAX), y0(size_t(next), INT_MAX), x1(size_t(next), -1), y1(size_t(next), -1);
-        std::vector<int> area(size_t(next), 0);
+        std::vector<int> x0(static_cast<size_t>(next), INT_MAX), y0(static_cast<size_t>(next), INT_MAX), x1(static_cast<size_t>(next), -1), y1(static_cast<size_t>(next), -1);
+        std::vector<int> area(static_cast<size_t>(next), 0);
         for (int y = 0; y < H; ++y)
             for (int x = 0; x < W; ++x) {
                 const int l = labels[size_t(y) * W + x];
@@ -119,7 +119,7 @@ Floats CvLike::distanceL2(const Gray &m, int maskSize) {
     const int W = m.w, H = m.h;
     const int B = maskSize == 5 ? 2 : 1;            // рамка вокруг (BORDER)
     const int TW = W + 2 * B;
-    std::vector<float> t(size_t(TW) * (H + 2 * B), FLT_MAX);
+    std::vector<float> t(static_cast<size_t>(TW) * (H + 2 * B), FLT_MAX);
     auto T = [&](int x, int y) -> float & { return t[size_t(y + B) * TW + x + B]; };
     Floats out{W, H, std::vector<float>(size_t(W) * H)};
     if (maskSize != 5) {
@@ -232,7 +232,7 @@ Gray morphBinary(const Gray &m, const Kernel &k, bool dilating) {
         }
     }
     // накопленные суммы единиц по строкам
-    std::vector<int> pre(size_t(W + 1) * H);
+    std::vector<int> pre(static_cast<size_t>(W + 1) * H);
     for (int y = 0; y < H; ++y) {
         int *p = &pre[size_t(y) * (W + 1)];
         p[0] = 0;
@@ -240,7 +240,7 @@ Gray morphBinary(const Gray &m, const Kernel &k, bool dilating) {
             p[x + 1] = p[x] + (m.at(x, y) ? 1 : 0);
     }
     Gray out(W, H, dilating ? 0 : 1);
-    std::vector<uint8_t> row(size_t(W));
+    std::vector<uint8_t> row(static_cast<size_t>(W));
     for (const Span &sp : spans) {
         for (int y = 0; y < H; ++y) {
             const int sy = y + sp.dy;
@@ -309,7 +309,7 @@ Gray CvLike::close(const Gray &m, const Kernel &k) { return erode(dilate(m, k), 
 Gray CvLike::enclosed(const Gray &m) {
     // как clean._enclosed: рамка в одну точку вокруг, заливка снаружи по свободным точкам (4 соседа)
     const int W = m.w + 2, H = m.h + 2;
-    std::vector<uint8_t> free(size_t(W) * H, 1), seen(size_t(W) * H, 0);
+    std::vector<uint8_t> free(static_cast<size_t>(W) * H, 1), seen(static_cast<size_t>(W) * H, 0);
     for (int y = 0; y < m.h; ++y)
         for (int x = 0; x < m.w; ++x)
             free[size_t(y + 1) * W + x + 1] = m.at(x, y) == 0;
@@ -354,4 +354,315 @@ QImage Rgb::toImage() const {
     for (int y = 0; y < h; ++y)
         std::copy_n(&px[size_t(y) * w * 3], size_t(w) * 3, img.scanLine(y));
     return img;
+}
+
+// ---------------------------------------------------------------- порог Оцу (thresh.cpp, getThreshVal_Otsu_8u)
+
+int CvLike::otsu(const Gray &g) {
+    int hist[256] = {0};
+    for (uint8_t v : g.px)
+        ++hist[v];
+    const double scale = 1.0 / (double(g.w) * g.h);
+    double mu = 0;
+    for (int i = 0; i < 256; ++i)
+        mu += i * double(hist[i]);
+    mu *= scale;
+    double mu1 = 0, q1 = 0, maxSigma = 0, maxVal = 0;
+    for (int i = 0; i < 256; ++i) {
+        const double p = hist[i] * scale;
+        mu1 *= q1;
+        q1 += p;
+        const double q2 = 1. - q1;
+        if (std::min(q1, q2) < FLT_EPSILON || std::max(q1, q2) > 1. - FLT_EPSILON)
+            continue;
+        mu1 = (mu1 + i * p) / q1;
+        const double mu2 = (mu - q1 * mu1) / q2;
+        const double sigma = q1 * q2 * (mu1 - mu2) * (mu1 - mu2);
+        if (sigma > maxSigma) {
+            maxSigma = sigma;
+            maxVal = i;
+        }
+    }
+    return int(maxVal);
+}
+
+// ---------------------------------------------------------------- уменьшение (resize.cpp)
+
+namespace {
+struct Alpha { int di, si; float alpha; };
+std::vector<Alpha> areaTab(int ssize, int dsize, double scale) {
+    std::vector<Alpha> tab;
+    for (int dx = 0; dx < dsize; ++dx) {
+        const double fsx1 = dx * scale, fsx2 = fsx1 + scale;
+        const double cellWidth = std::min(scale, ssize - fsx1);
+        int sx1 = int(std::ceil(fsx1)), sx2 = int(std::floor(fsx2));
+        sx2 = std::min(sx2, ssize - 1);
+        sx1 = std::min(sx1, sx2);
+        if (sx1 - fsx1 > 1e-3)
+            tab.push_back({dx, sx1 - 1, float((sx1 - fsx1) / cellWidth)});
+        for (int sx = sx1; sx < sx2; ++sx)
+            tab.push_back({dx, sx, float(1.0 / cellWidth)});
+        if (fsx2 - sx2 > 1e-3)
+            tab.push_back({dx, sx2, float(std::min(std::min(fsx2 - sx2, 1.), cellWidth) / cellWidth)});
+    }
+    return tab;
+}
+inline uint8_t satU8(float v) { return uint8_t(std::clamp<long>(std::lrintf(v), 0, 255)); }
+}
+
+Gray CvLike::resizeArea(const Gray &m, int dw, int dh) {
+    const double sx = double(m.w) / dw, sy = double(m.h) / dh;
+    const int isx = int(std::lrint(sx)), isy = int(std::lrint(sy));
+    Gray out(dw, dh);
+    if (std::abs(sx - isx) < DBL_EPSILON && std::abs(sy - isy) < DBL_EPSILON) {
+        // целый шаг: среднее по квадрату (resizeAreaFast)
+        const float scale = 1.f / float(isx * isy);
+        for (int y = 0; y < dh; ++y)
+            for (int x = 0; x < dw; ++x) {
+                int sum = 0;
+                for (int j = 0; j < isy; ++j)
+                    for (int i = 0; i < isx; ++i)
+                        sum += m.at(x * isx + i, y * isy + j);
+                out.at(x, y) = satU8(float(sum) * scale);
+            }
+        return out;
+    }
+    const std::vector<Alpha> xt = areaTab(m.w, dw, sx), yt = areaTab(m.h, dh, sy);
+    std::vector<float> buf(static_cast<size_t>(dw)), sum(static_cast<size_t>(dw), 0.f);
+    int prev = yt.empty() ? 0 : yt.front().di;
+    for (const Alpha &ya : yt) {
+        std::fill(buf.begin(), buf.end(), 0.f);
+        for (const Alpha &xa : xt)
+            buf[size_t(xa.di)] += float(m.at(xa.si, ya.si)) * xa.alpha;
+        if (ya.di != prev) {
+            for (int x = 0; x < dw; ++x) {
+                out.at(x, prev) = satU8(sum[size_t(x)]);
+                sum[size_t(x)] = ya.alpha * buf[size_t(x)];
+            }
+            prev = ya.di;
+        } else {
+            for (int x = 0; x < dw; ++x)
+                sum[size_t(x)] += ya.alpha * buf[size_t(x)];
+        }
+    }
+    for (int x = 0; x < dw; ++x)
+        out.at(x, prev) = satU8(sum[size_t(x)]);
+    return out;
+}
+
+Gray CvLike::resizeNearest(const Gray &m, int dw, int dh) {
+    const double fx = double(m.w) / dw, fy = double(m.h) / dh;
+    Gray out(dw, dh);
+    for (int y = 0; y < dh; ++y) {
+        const int syy = std::min(int(std::floor(y * fy)), m.h - 1);
+        for (int x = 0; x < dw; ++x)
+            out.at(x, y) = m.at(std::min(int(std::floor(x * fx)), m.w - 1), syy);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- поворот (imgwarp.cpp)
+
+void CvLike::rotationMatrix(double cx, double cy, double angleDeg, double scale, double m[6]) {
+    // центр в OpenCV — Point2f
+    const double fx = double(float(cx)), fy = double(float(cy));
+    const double a = angleDeg * M_PI / 180;
+    const double alpha = std::cos(a) * scale, beta = std::sin(a) * scale;
+    m[0] = alpha;
+    m[1] = beta;
+    m[2] = (1 - alpha) * fx - beta * fy;
+    m[3] = -beta;
+    m[4] = alpha;
+    m[5] = beta * fx + (1 - alpha) * fy;
+}
+
+Gray CvLike::warpAffineNearest(const Gray &src, const double Min[6], int dw, int dh) {
+    // обратное преобразование (warpAffine без WARP_INVERSE_MAP)
+    double M[6] = {Min[0], Min[1], Min[2], Min[3], Min[4], Min[5]};
+    double D = M[0] * M[4] - M[1] * M[3];
+    D = D != 0 ? 1. / D : 0;
+    const double A11 = M[4] * D, A22 = M[0] * D;
+    M[0] = A11;
+    M[1] *= -D;
+    M[3] *= -D;
+    M[4] = A22;
+    const double b1 = -M[0] * M[2] - M[1] * M[5], b2 = -M[3] * M[2] - M[4] * M[5];
+    M[2] = b1;
+    M[5] = b2;
+    constexpr int AB_BITS = 10, AB_SCALE = 1 << AB_BITS, round_delta = AB_SCALE / 2;
+    auto sat = [](double v) { return int(std::lrint(v)); };
+    std::vector<int> adelta(static_cast<size_t>(dw)), bdelta(static_cast<size_t>(dw));
+    for (int x = 0; x < dw; ++x) {
+        adelta[size_t(x)] = sat(M[0] * x * AB_SCALE);
+        bdelta[size_t(x)] = sat(M[3] * x * AB_SCALE);
+    }
+    Gray out(dw, dh);
+    for (int y = 0; y < dh; ++y) {
+        const int X0 = sat((M[1] * y + M[2]) * AB_SCALE) + round_delta;
+        const int Y0 = sat((M[4] * y + M[5]) * AB_SCALE) + round_delta;
+        for (int x = 0; x < dw; ++x) {
+            const int X = (X0 + adelta[size_t(x)]) >> AB_BITS, Y = (Y0 + bdelta[size_t(x)]) >> AB_BITS;
+            out.at(x, y) = X >= 0 && Y >= 0 && X < src.w && Y < src.h ? src.at(X, Y) : 0;
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- k-средних (kmeans.cpp)
+
+namespace {
+inline float normL2Sqr(const float *a, const float *b, int n) {
+    float d = 0.f;
+    for (int j = 0; j < n; ++j) {
+        const float t = a[j] - b[j];
+        d += t * t;
+    }
+    return d;
+}
+void centersPP(const std::vector<float> &data, int dims, int N, int K, Rng &rng, int trials, std::vector<float> &out) {
+    std::vector<int> centers(static_cast<size_t>(K));
+    std::vector<float> buf(static_cast<size_t>(N) * 3);
+    float *dist = buf.data(), *tdist = dist + N, *tdist2 = tdist + N;
+    double sum0 = 0;
+    centers[0] = int(rng.next() % unsigned(N));
+    for (int i = 0; i < N; ++i) {
+        dist[i] = normL2Sqr(&data[size_t(i) * dims], &data[size_t(centers[0]) * dims], dims);
+        sum0 += dist[i];
+    }
+    for (int k = 1; k < K; ++k) {
+        double bestSum = DBL_MAX;
+        int bestCenter = -1;
+        for (int j = 0; j < trials; ++j) {
+            double p = rng.uniform01() * sum0;
+            int ci = 0;
+            for (; ci < N - 1; ++ci) {
+                p -= dist[ci];
+                if (p <= 0)
+                    break;
+            }
+            for (int i = 0; i < N; ++i)
+                tdist2[i] = std::min(normL2Sqr(&data[size_t(i) * dims], &data[size_t(ci) * dims], dims), dist[i]);
+            double s = 0;
+            for (int i = 0; i < N; ++i)
+                s += tdist2[i];
+            if (s < bestSum) {
+                bestSum = s;
+                bestCenter = ci;
+                std::swap(tdist, tdist2);
+            }
+        }
+        centers[size_t(k)] = bestCenter < 0 ? 0 : bestCenter;
+        sum0 = bestSum;
+        std::swap(dist, tdist);
+    }
+    out.assign(size_t(K) * dims, 0.f);
+    for (int k = 0; k < K; ++k)
+        for (int j = 0; j < dims; ++j)
+            out[size_t(k) * dims + j] = data[size_t(centers[size_t(k)]) * dims + j];
+}
+}
+
+double CvLike::kmeans(const std::vector<float> &data, int dims, int K, int maxCount, double eps, int attempts, Rng &rng,
+                      std::vector<int> &bestLabels, std::vector<float> &bestCenters) {
+    const int N = int(data.size()) / dims;
+    attempts = std::max(attempts, 1);
+    eps = std::max(eps, 0.) * std::max(eps, 0.);
+    maxCount = std::min(std::max(maxCount, 2), 100);
+    std::vector<int> labels(static_cast<size_t>(N), 0), counters(static_cast<size_t>(K));
+    std::vector<double> dists(static_cast<size_t>(N));
+    std::vector<float> centers(static_cast<size_t>(K) * dims), old(static_cast<size_t>(K) * dims), temp(static_cast<size_t>(dims));
+    double best = DBL_MAX;
+    bestLabels.assign(size_t(N), 0);
+    bestCenters.assign(size_t(K) * dims, 0.f);
+    for (int a = 0; a < attempts; ++a) {
+        double compactness = 0;
+        for (int iter = 0;;) {
+            double maxShift = iter == 0 ? DBL_MAX : 0.0;
+            std::swap(centers, old);
+            if (iter == 0) {
+                centersPP(data, dims, N, K, rng, 3, centers);
+            } else {
+                std::fill(centers.begin(), centers.end(), 0.f);
+                std::fill(counters.begin(), counters.end(), 0);
+                for (int i = 0; i < N; ++i) {
+                    const int k = labels[size_t(i)];
+                    for (int j = 0; j < dims; ++j)
+                        centers[size_t(k) * dims + j] += data[size_t(i) * dims + j];
+                    ++counters[size_t(k)];
+                }
+                for (int k = 0; k < K; ++k) {
+                    if (counters[size_t(k)] != 0)
+                        continue;
+                    // пустая группа: самая дальняя точка самой большой группы — в неё
+                    int maxK = 0;
+                    for (int k1 = 1; k1 < K; ++k1)
+                        if (counters[size_t(maxK)] < counters[size_t(k1)])
+                            maxK = k1;
+                    double maxDist = 0;
+                    int far = -1;
+                    const float scale = 1.f / counters[size_t(maxK)];
+                    for (int j = 0; j < dims; ++j)
+                        temp[size_t(j)] = centers[size_t(maxK) * dims + j] * scale;
+                    for (int i = 0; i < N; ++i) {
+                        if (labels[size_t(i)] != maxK)
+                            continue;
+                        const double d = normL2Sqr(&data[size_t(i) * dims], temp.data(), dims);
+                        if (maxDist <= d) {
+                            maxDist = d;
+                            far = i;
+                        }
+                    }
+                    --counters[size_t(maxK)];
+                    ++counters[size_t(k)];
+                    labels[size_t(far)] = k;
+                    for (int j = 0; j < dims; ++j) {
+                        centers[size_t(maxK) * dims + j] -= data[size_t(far) * dims + j];
+                        centers[size_t(k) * dims + j] += data[size_t(far) * dims + j];
+                    }
+                }
+                for (int k = 0; k < K; ++k) {
+                    const float scale = 1.f / counters[size_t(k)];
+                    for (int j = 0; j < dims; ++j)
+                        centers[size_t(k) * dims + j] *= scale;
+                    if (iter > 0) {
+                        double d = 0;
+                        for (int j = 0; j < dims; ++j) {
+                            const double t = double(centers[size_t(k) * dims + j]) - double(old[size_t(k) * dims + j]);
+                            d += t * t;
+                        }
+                        maxShift = std::max(maxShift, d);
+                    }
+                }
+            }
+            const bool last = ++iter == std::max(maxCount, 2) || maxShift <= eps;
+            if (last) {
+                // метки не меняем (чтобы не было пустых групп), только расстояния
+                compactness = 0;
+                for (int i = 0; i < N; ++i) {
+                    dists[size_t(i)] = normL2Sqr(&data[size_t(i) * dims], &centers[size_t(labels[size_t(i)]) * dims], dims);
+                    compactness += dists[size_t(i)];
+                }
+                break;
+            }
+            for (int i = 0; i < N; ++i) {
+                int kb = 0;
+                double md = DBL_MAX;
+                for (int k = 0; k < K; ++k) {
+                    const double d = normL2Sqr(&data[size_t(i) * dims], &centers[size_t(k) * dims], dims);
+                    if (md > d) {
+                        md = d;
+                        kb = k;
+                    }
+                }
+                dists[size_t(i)] = md;
+                labels[size_t(i)] = kb;
+            }
+        }
+        if (compactness < best) {
+            best = compactness;
+            bestCenters = centers;
+            bestLabels = labels;
+        }
+    }
+    return best;
 }

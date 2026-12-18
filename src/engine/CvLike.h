@@ -51,6 +51,29 @@ Gray enclosed(const Gray &m);
 // np.round — округление половин к чётному
 inline double roundEven(double v) { return std::nearbyint(v); }
 
+// cv2.cvtColor(RGB2GRAY) для одной точки: целочисленная формула OpenCV 4 (веса 0,299 / 0,587 / 0,114, сдвиг 15 — подобрано и сверено)
+inline uint8_t gray(const uint8_t *rgb) { return uint8_t((rgb[0] * 9798 + rgb[1] * 19235 + rgb[2] * 3735 + 16384) >> 15); }
+// Порог Оцу (cv2.threshold(..., THRESH_OTSU)) по полутоновой картинке
+int otsu(const Gray &g);
+// cv2.resize: INTER_AREA (уменьшение) и INTER_NEAREST
+Gray resizeArea(const Gray &m, int w, int h);
+Gray resizeNearest(const Gray &m, int w, int h);
+// cv2.getRotationMatrix2D и cv2.warpAffine(..., INTER_NEAREST), за краем — 0
+void rotationMatrix(double cx, double cy, double angleDeg, double scale, double m[6]);
+Gray warpAffineNearest(const Gray &m, const double M[6], int w, int h);
+
+// Генератор случайных чисел OpenCV (cv::RNG): нужен, чтобы cv2.kmeans давал те же центры
+struct Rng {
+    uint64_t state = 0xffffffffu;
+    explicit Rng(uint64_t s = 0xffffffffu) : state(s ? s : 0xffffffffu) {}
+    unsigned next() { state = uint64_t(unsigned(state)) * 4164903690u + unsigned(state >> 32); return unsigned(state); }
+    double uniform01() { const unsigned t = next(); return double((uint64_t(t) << 32) | next()) * 5.4210108624275221700372640043497e-20; }
+};
+// cv2.kmeans(data, K, None, (EPS + MAX_ITER, maxCount, eps), attempts, KMEANS_PP_CENTERS):
+// data — N точек по dims чисел; labels — номер группы каждой точки; centers — K × dims
+double kmeans(const std::vector<float> &data, int dims, int K, int maxCount, double eps, int attempts, Rng &rng,
+              std::vector<int> &labels, std::vector<float> &centers);
+
 // Картинка RGB одним куском (без отступов строк): из QImage любого формата
 struct Rgb {
     int w = 0, h = 0;

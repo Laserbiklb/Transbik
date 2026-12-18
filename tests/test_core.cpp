@@ -19,6 +19,8 @@
 #include "core/Translation.h"
 #include "core/Spell.h"
 #include "core/ModelApi.h"
+#include "core/Comfy.h"
+#include <QtConcurrent>
 #include <QUrlQuery>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -27,6 +29,84 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+
+// Поддельный ComfyUI: принимает задание (/prompt), «считает» несколько опросов /history, кладёт итог туда, куда
+// велит узел «Сохранить в папку» (копия первой картинки из папки задания), отвечает на /interrupt.
+// mode: ok — всё хорошо; reject — задание не принято (400 и ошибки узлов); fail — ошибка при счёте; nosave — не сохранил
+class FakeComfy : public QObject {
+public:
+    QTcpServer server;
+    QString mode = QStringLiteral("ok");
+    int polls = 2;                     // столько опросов /history задание «идёт»
+    QJsonObject prompt;                // что прислали последним
+    int interrupts = 0, seen = 0;
+    FakeComfy() {
+        server.listen(QHostAddress::LocalHost);
+        connect(&server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *s = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [this, s, buf] {
+                    *buf += s->readAll();
+                    const int end = int(buf->indexOf("\r\n\r\n"));
+                    if (end < 0)
+                        return;
+                    int len = 0;
+                    for (const QByteArray &l : buf->left(end).split('\n'))
+                        if (l.toLower().startsWith("content-length:"))
+                            len = l.mid(15).trimmed().toInt();
+                    if (buf->size() < end + 4 + len)
+                        return;
+                    const QByteArray first = buf->left(buf->indexOf('\r'));
+                    answer(s, QString::fromLatin1(first.split(' ').value(1)), buf->mid(end + 4, len));
+                    buf->clear();
+                });
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()); }
+    void reply(QTcpSocket *s, int code, const QByteArray &body) {
+        s->write("HTTP/1.1 " + QByteArray::number(code) + (code == 200 ? " OK" : " Bad Request") + "\r\nContent-Type: application/json\r\nContent-Length: "
+                 + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+        s->disconnectFromHost();
+    }
+    void answer(QTcpSocket *s, const QString &path, const QByteArray &body) {
+        if (path == QLatin1String("/system_stats"))
+            return reply(s, 200, "{}");
+        if (path == QLatin1String("/interrupt")) {
+            ++interrupts;
+            return reply(s, 200, "{}");
+        }
+        if (path == QLatin1String("/prompt")) {
+            prompt = QJsonDocument::fromJson(body).object()["prompt"].toObject();
+            seen = 0;
+            if (mode == QLatin1String("reject"))
+                return reply(s, 400, R"({"error":{"message":"Prompt outputs failed validation"},"node_errors":{"451":{"class_type":"UNETLoader","errors":[{"message":"Value not in list","details":"unet_name"}]}}})");
+            return reply(s, 200, R"({"prompt_id":"p1","number":0})");
+        }
+        if (path == QLatin1String("/history/p1")) {
+            if (++seen <= polls)
+                return reply(s, 200, "{}");
+            if (mode == QLatin1String("fail"))
+                return reply(s, 200, R"({"p1":{"status":{"status_str":"error","completed":false,"messages":[["execution_error",{"node_type":"KSampler","exception_message":"нехватка памяти"}]]}}})");
+            if (mode != QLatin1String("nosave")) {
+                QString folder, sub;
+                for (const QJsonValue &n : prompt) {
+                    const QJsonObject o = n.toObject();
+                    if (o["class_type"].toString() == QLatin1String("SaveImageToFolder")) {
+                        folder = o["inputs"].toObject()["folder"].toString();
+                        sub = o["inputs"].toObject()["subfolder"].toString();
+                    }
+                }
+                const QStringList imgs = QDir(folder).entryList({QStringLiteral("*.png")}, QDir::Files, QDir::Name);
+                QDir().mkpath(folder + "/" + sub);
+                QImage(folder + "/" + imgs.value(0)).save(folder + "/" + sub + "/" + QFileInfo(imgs.value(0)).completeBaseName() + ".png");
+            }
+            return reply(s, 200, R"({"p1":{"status":{"status_str":"success","completed":true},"outputs":{}}})");
+        }
+        reply(s, 404, "{}");
+    }
+};
 
 // Маленький HTTP-сервер для проверки скачивания: отдаёт файлы по пути, умеет Range и разные поломки
 class TinyHttp : public QObject {
@@ -246,6 +326,111 @@ private:
 
 
 private slots:
+    // Связь с ComfyUI — как в старом Transbik (эталон tools/old_comfy_gen.py): граф «Чистка папки Qwen», свой workflow,
+    // ошибки ComfyUI, шаг Qwen из журнала
+    void comfyLikeOld() {
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/comfy.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject g = QJsonDocument::fromJson(f.readAll()).object();
+        const QJsonObject d = g["defaults"].toObject();
+        Comfy::Settings s;
+        QCOMPARE(s.prompt, d["prompt"].toString());
+        QCOMPARE(s.negative, d["negative"].toString());
+        QCOMPARE(s.unet, d["unet"].toString());
+        QCOMPARE(s.resolution, d["resolution"].toInt());
+        QCOMPARE(QJsonDocument(Comfy::buildPrompt(QStringLiteral("C:/work/job1"), QStringLiteral("clean"), s, 123456789012LL)).toJson(QJsonDocument::Compact),
+                 QJsonDocument(g["prompt"].toObject()).toJson(QJsonDocument::Compact));
+        Comfy::Settings gg;
+        gg.unet = QStringLiteral("qwen_image_2.1_Q4_K_M.gguf");
+        gg.steps = 14;
+        gg.resolution = 1280;
+        QCOMPARE(QJsonDocument(Comfy::buildPrompt(QStringLiteral("D:/x"), QStringLiteral("clean"), gg, 7)).toJson(QJsonDocument::Compact),
+                 QJsonDocument(g["prompt_gguf"].toObject()).toJson(QJsonDocument::Compact));
+        QString err;
+        const QJsonObject ex = g["exported"].toObject();
+        QCOMPARE(QJsonDocument(Comfy::patchExported(ex, QStringLiteral("E:/w"), QStringLiteral("clean"), 42, 1536, &err)).toJson(QJsonDocument::Compact),
+                 QJsonDocument(g["patched"].toObject()).toJson(QJsonDocument::Compact));
+        QCOMPARE(QJsonDocument(Comfy::patchExported(ex, QStringLiteral("E:/w"), QStringLiteral("clean"), 42, 0, &err)).toJson(QJsonDocument::Compact),
+                 QJsonDocument(g["patched_nores"].toObject()).toJson(QJsonDocument::Compact));
+        QVERIFY(Comfy::patchExported(QJsonObject{{"1", QJsonObject{{"class_type", "KSampler"}, {"inputs", QJsonObject{}}}}}, "a", "b", 1, 0, &err).isEmpty());
+        QCOMPARE(err, g["patch_error"].toString());
+        for (const QJsonValue &v : g["errors"].toArray())
+            QCOMPARE(Comfy::formatError(v[0].toString().toUtf8()), v[1].toString());
+        for (const QJsonValue &v : g["steps"].toArray()) {
+            const Comfy::Step st = Comfy::parseStep(v[0].toString());
+            const QJsonObject w = v[1].toObject();
+            QCOMPARE(st.ok(), !w.isEmpty());
+            if (st.ok()) {
+                QCOMPARE(st.step, w["step"].toInt());
+                QCOMPARE(st.total, w["total"].toInt());
+                QCOMPARE(st.eta, w["eta"].isNull() ? -1 : w["eta"].toInt());
+            }
+        }
+    }
+    // Задание для ComfyUI (поддельного): итог, шаги из журнала, не принял, ошибка при счёте, не сохранил, «Стоп»
+    void comfyRun() {
+        FakeComfy fake;
+        QTemporaryDir tmp;
+        const QString img = tmp.filePath(QStringLiteral("кусок 1.png")), log = tmp.filePath(QStringLiteral("comfyui.log"));
+        QImage pic(40, 30, QImage::Format_RGB888);
+        pic.fill(Qt::red);
+        QVERIFY(pic.save(img));
+        QVERIFY(Comfy::alive(fake.url()));
+        QVERIFY(!Comfy::alive(QStringLiteral("http://127.0.0.1:9")));
+        auto go = [&](QString *error, std::shared_ptr<std::atomic_bool> cancel = {}, QList<Comfy::Step> *steps = nullptr) {
+            Comfy::Job job;
+            job.server = fake.url();
+            job.image = img;
+            job.work = tmp.filePath(QStringLiteral("work"));
+            job.log = log;
+            job.cancel = cancel;
+            job.tick = [steps, log](double, Comfy::Step st) {
+                if (steps)
+                    *steps << st;
+                QFile lf(log);                  // «Qwen» пишет полоску шагов в журнал
+                if (lf.open(QIODevice::Append))
+                    lf.write(" 13/25 [06:20<08:25, 26.46s/it]\n");
+            };
+            QFuture<QString> fut = QtConcurrent::run([job, error] { return Comfy::run(job, error); });
+            while (!fut.isFinished())
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            return fut.result();
+        };
+        QFile(log).open(QIODevice::WriteOnly);
+        QString err;
+        QList<Comfy::Step> steps;
+        const QString out = go(&err, {}, &steps);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(out, tmp.filePath(QStringLiteral("work/кусок 1/clean/кусок 1.png")));
+        QCOMPARE(QImage(out).size(), QSize(40, 30));
+        QVERIFY(steps.size() >= 2 && !steps[0].ok() && steps.last().ok() && steps.last().step == 13 && steps.last().eta == 505);
+        // граф: страница из папки задания, итог — в её «clean»
+        QCOMPARE(fake.prompt["1"].toObject()["inputs"].toObject()["folder"].toString(), tmp.filePath(QStringLiteral("work/кусок 1")));
+        QCOMPARE(fake.prompt["50"].toObject()["inputs"].toObject()["subfolder"].toString(), QStringLiteral("clean"));
+        fake.mode = QStringLiteral("reject");
+        QVERIFY(go(&err).isEmpty());
+        QCOMPARE(err, QStringLiteral("ComfyUI не принял задание: Prompt outputs failed validation; узел 451 (UNETLoader): Value not in list unet_name"));
+        fake.mode = QStringLiteral("fail");
+        QVERIFY(go(&err).isEmpty());
+        QCOMPARE(err, QStringLiteral("Ошибка в ComfyUI: KSampler: нехватка памяти"));
+        fake.mode = QStringLiteral("nosave");
+        fake.polls = 0;
+        QVERIFY(go(&err).isEmpty());
+        QCOMPARE(err, QStringLiteral("ComfyUI закончил, но не сохранил картинку"));
+        fake.mode = QStringLiteral("ok");
+        fake.polls = 1000;
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        QTimer::singleShot(2500, [cancel] { cancel->store(true); });
+        QVERIFY(go(&err, cancel).isEmpty());
+        QCOMPARE(err, QStringLiteral("Остановлено"));
+        QCOMPARE(fake.interrupts, 1);
+        Comfy::Job none;
+        none.server = QStringLiteral("http://127.0.0.1:9");
+        none.image = img;
+        none.work = tmp.filePath(QStringLiteral("work"));
+        QVERIFY(Comfy::run(none, &err).isEmpty() && err.startsWith(QStringLiteral("Нет связи с ComfyUI")));
+    }
+
     // ---- Скачивание моделей ----
     // Настоящее скачивание по HTTPS с Hugging Face (маленький файл): защищённое соединение и пересылки работают.
     // Только когда задано TRANSBIK_NET_TEST=1 (автосборка на Windows)

@@ -15,6 +15,7 @@ qt_add_library(tbcore STATIC
     src/core/CrashDumps.h src/core/CrashDumps.cpp
     src/core/Settings.h src/core/Settings.cpp
     src/core/Download.h src/core/Download.cpp
+    src/core/Comfy.h src/core/Comfy.cpp
     src/core/Cuda.h src/core/Cuda.cpp
     src/core/NaturalSort.h src/core/NaturalSort.cpp
     src/core/ChapterFolder.h src/core/ChapterFolder.cpp
@@ -108,7 +109,7 @@ qt_add_qml_module(Transbik2
         src/app/RecentModel.h src/app/RecentModel.cpp
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
-        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp
+        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp src/app/ChapterQwen.cpp
         src/app/Models.h src/app/Models.cpp
         src/app/PhraseList.h src/app/PhraseList.cpp
         src/app/PageView.h src/app/PageView.cpp
@@ -162,6 +163,7 @@ qt_add_qml_module(Transbik2
         qml/screens/SettingsWindow.qml
         qml/screens/SetClean.qml
         qml/screens/BrushPaint.qml
+        qml/screens/QwenPiece.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml

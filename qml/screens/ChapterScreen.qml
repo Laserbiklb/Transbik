@@ -174,6 +174,8 @@ Item {
                     page: page; k: 1 / snap.xScale
                     visible: root.result && page.pageSize.width > 0 && (Chapter.running || Chapter.view !== "clean") && Chapter.pageResult.started
                 }
+                // идёт «Старт»: кусок, который Qwen стирает сейчас
+                QwenPiece { page: page; k: 1 / snap.xScale }
                 // кисть шага «Результат»: мазки по странице
                 BrushPaint {
                     page: page
@@ -295,7 +297,7 @@ Item {
                     PillButton { icon: Icons.eraser; text: "Стереть заново"; on: actPill.can; tip: "Стереть английский и вставить перевод на этой странице заново"
                         onClicked: { const err = Chapter.redraw(true); if (err.length > 0) root.findMessage(err) } }
                     // чем стирается текст поверх рисунка — в настройках «Чистка и вставка» (пока Qwen нет — LaMa)
-                    PillButton { icon: Icons.down; iconSize: 12; text: "Чистка: LaMa"; tip: "Чем стирать текст поверх рисунка — настройки «Чистка и вставка»"
+                    PillButton { icon: Icons.down; iconSize: 12; text: "Чистка: " + Chapter.cleanerLabel; tip: "Чем стирать текст поверх рисунка — настройки «Чистка и вставка»"
                         onClicked: root.openSettings("clean") }
                 }
             }

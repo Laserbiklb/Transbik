@@ -1,0 +1,909 @@
+{
+ "defaults": {
+  "resolution": 1536,
+  "steps": 25,
+  "cfg": 1.0,
+  "sampler": "euler",
+  "scheduler": "simple",
+  "threshold": 0.07,
+  "grow": 12,
+  "blur_radius": 6,
+  "blur_sigma": 3.0,
+  "cell": 48,
+  "max_shift": 0.06,
+  "unet": "qwen_image_2.1_int8_convrot.safetensors",
+  "clip": "qwen3vl_8b_int8_convrot.safetensors",
+  "vae": "qwen_image_2.1_vae_bf16.safetensors",
+  "prompt": "Remove all lettering from <image1>: dialogue, captions and sound effects written in letters (for example HOOMPH, BOOM, BANG, WHAM) — including large, stylized, outlined, colored, rotated or vertical letters drawn over the artwork. Restore the artwork underneath those letters naturally. Every speech bubble, thought bubble and caption box must stay: keep its shape, outline and fill color exactly, even if its color is close to the background — only the letters inside disappear, leaving the bubble empty. Keep drawn marks that are not letters: emotion marks, shock lines, squiggles, sweat drops, motion lines. Keep everything else exactly the same: characters, faces, line art, colors, shading, panel borders and composition. Do not add anything new.",
+  "negative": "text, letters, words, numbers, captions, sound effects, sound effect lettering, leftover letters, watermark, signature, logo, missing speech bubbles, removed bubble outlines, removed emotion marks"
+ },
+ "prompt": {
+  "1": {
+   "class_type": "LoadImageFromFolderByIndex",
+   "inputs": {
+    "folder": "C:/work/job1",
+    "index": 0
+   }
+  },
+  "451": {
+   "class_type": "UNETLoader",
+   "inputs": {
+    "unet_name": "qwen_image_2.1_int8_convrot.safetensors",
+    "weight_dtype": "default"
+   }
+  },
+  "453": {
+   "class_type": "CLIPLoader",
+   "inputs": {
+    "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+    "type": "qwen_image",
+    "device": "default"
+   }
+  },
+  "454": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+   }
+  },
+  "469": {
+   "class_type": "QwenImage21Cache",
+   "inputs": {
+    "model": [
+     "451",
+     0
+    ],
+    "device": "auto",
+    "dtype": "default"
+   }
+  },
+  "474": {
+   "class_type": "TextEncodeQwenImage21",
+   "inputs": {
+    "clip": [
+     "453",
+     0
+    ],
+    "vae": [
+     "454",
+     0
+    ],
+    "images.image_1": [
+     "1",
+     0
+    ],
+    "prompt": "Remove all lettering from <image1>: dialogue, captions and sound effects written in letters (for example HOOMPH, BOOM, BANG, WHAM) — including large, stylized, outlined, colored, rotated or vertical letters drawn over the artwork. Restore the artwork underneath those letters naturally. Every speech bubble, thought bubble and caption box must stay: keep its shape, outline and fill color exactly, even if its color is close to the background — only the letters inside disappear, leaving the bubble empty. Keep drawn marks that are not letters: emotion marks, shock lines, squiggles, sweat drops, motion lines. Keep everything else exactly the same: characters, faces, line art, colors, shading, panel borders and composition. Do not add anything new.",
+    "negative_prompt": "text, letters, words, numbers, captions, sound effects, sound effect lettering, leftover letters, watermark, signature, logo, missing speech bubbles, removed bubble outlines, removed emotion marks",
+    "resolution": 1536
+   }
+  },
+  "458": {
+   "class_type": "KSampler",
+   "inputs": {
+    "model": [
+     "469",
+     0
+    ],
+    "positive": [
+     "474",
+     0
+    ],
+    "negative": [
+     "474",
+     1
+    ],
+    "latent_image": [
+     "474",
+     2
+    ],
+    "seed": 123456789012,
+    "steps": 25,
+    "cfg": 1.0,
+    "sampler_name": "euler",
+    "scheduler": "simple",
+    "denoise": 1.0
+   }
+  },
+  "457": {
+   "class_type": "VAEDecode",
+   "inputs": {
+    "samples": [
+     "458",
+     0
+    ],
+    "vae": [
+     "454",
+     0
+    ]
+   }
+  },
+  "3": {
+   "class_type": "GetImageSize",
+   "inputs": {
+    "image": [
+     "1",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "ImageScale",
+   "inputs": {
+    "image": [
+     "457",
+     0
+    ],
+    "upscale_method": "lanczos",
+    "width": [
+     "3",
+     0
+    ],
+    "height": [
+     "3",
+     1
+    ],
+    "crop": "disabled"
+   }
+  },
+  "52": {
+   "class_type": "MatchSoftness",
+   "inputs": {
+    "original": [
+     "1",
+     0
+    ],
+    "qwen_small": [
+     "457",
+     0
+    ]
+   }
+  },
+  "51": {
+   "class_type": "ColorMatchToOriginal",
+   "inputs": {
+    "original": [
+     "52",
+     0
+    ],
+    "edited": [
+     "4",
+     0
+    ],
+    "cell": 48,
+    "max_shift": 0.06
+   }
+  },
+  "5": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "52",
+     0
+    ],
+    "image2": [
+     "51",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "difference"
+   }
+  },
+  "6": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "51",
+     0
+    ],
+    "image2": [
+     "52",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "difference"
+   }
+  },
+  "7": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "5",
+     0
+    ],
+    "image2": [
+     "6",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "screen"
+   }
+  },
+  "8": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "red"
+   }
+  },
+  "9": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "green"
+   }
+  },
+  "10": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "blue"
+   }
+  },
+  "11": {
+   "class_type": "MaskComposite",
+   "inputs": {
+    "destination": [
+     "8",
+     0
+    ],
+    "source": [
+     "9",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "operation": "add"
+   }
+  },
+  "12": {
+   "class_type": "MaskComposite",
+   "inputs": {
+    "destination": [
+     "11",
+     0
+    ],
+    "source": [
+     "10",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "operation": "add"
+   }
+  },
+  "13": {
+   "class_type": "ThresholdMask",
+   "inputs": {
+    "mask": [
+     "12",
+     0
+    ],
+    "value": 0.07
+   }
+  },
+  "14": {
+   "class_type": "GrowMask",
+   "inputs": {
+    "mask": [
+     "13",
+     0
+    ],
+    "expand": 12,
+    "tapered_corners": true
+   }
+  },
+  "15": {
+   "class_type": "MaskToImage",
+   "inputs": {
+    "mask": [
+     "14",
+     0
+    ]
+   }
+  },
+  "16": {
+   "class_type": "ImageBlur",
+   "inputs": {
+    "image": [
+     "15",
+     0
+    ],
+    "blur_radius": 6,
+    "sigma": 3.0
+   }
+  },
+  "17": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "16",
+     0
+    ],
+    "channel": "red"
+   }
+  },
+  "19": {
+   "class_type": "ImageCompositeMasked",
+   "inputs": {
+    "destination": [
+     "1",
+     0
+    ],
+    "source": [
+     "51",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "resize_source": false,
+    "mask": [
+     "17",
+     0
+    ]
+   }
+  },
+  "50": {
+   "class_type": "SaveImageToFolder",
+   "inputs": {
+    "images": [
+     "19",
+     0
+    ],
+    "folder": "C:/work/job1",
+    "subfolder": "clean",
+    "filename": [
+     "1",
+     1
+    ]
+   }
+  }
+ },
+ "prompt_gguf": {
+  "1": {
+   "class_type": "LoadImageFromFolderByIndex",
+   "inputs": {
+    "folder": "D:/x",
+    "index": 0
+   }
+  },
+  "451": {
+   "class_type": "UnetLoaderGGUF",
+   "inputs": {
+    "unet_name": "qwen_image_2.1_Q4_K_M.gguf"
+   }
+  },
+  "453": {
+   "class_type": "CLIPLoader",
+   "inputs": {
+    "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+    "type": "qwen_image",
+    "device": "default"
+   }
+  },
+  "454": {
+   "class_type": "VAELoader",
+   "inputs": {
+    "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+   }
+  },
+  "469": {
+   "class_type": "QwenImage21Cache",
+   "inputs": {
+    "model": [
+     "451",
+     0
+    ],
+    "device": "auto",
+    "dtype": "default"
+   }
+  },
+  "474": {
+   "class_type": "TextEncodeQwenImage21",
+   "inputs": {
+    "clip": [
+     "453",
+     0
+    ],
+    "vae": [
+     "454",
+     0
+    ],
+    "images.image_1": [
+     "1",
+     0
+    ],
+    "prompt": "Remove all lettering from <image1>: dialogue, captions and sound effects written in letters (for example HOOMPH, BOOM, BANG, WHAM) — including large, stylized, outlined, colored, rotated or vertical letters drawn over the artwork. Restore the artwork underneath those letters naturally. Every speech bubble, thought bubble and caption box must stay: keep its shape, outline and fill color exactly, even if its color is close to the background — only the letters inside disappear, leaving the bubble empty. Keep drawn marks that are not letters: emotion marks, shock lines, squiggles, sweat drops, motion lines. Keep everything else exactly the same: characters, faces, line art, colors, shading, panel borders and composition. Do not add anything new.",
+    "negative_prompt": "text, letters, words, numbers, captions, sound effects, sound effect lettering, leftover letters, watermark, signature, logo, missing speech bubbles, removed bubble outlines, removed emotion marks",
+    "resolution": 1280
+   }
+  },
+  "458": {
+   "class_type": "KSampler",
+   "inputs": {
+    "model": [
+     "469",
+     0
+    ],
+    "positive": [
+     "474",
+     0
+    ],
+    "negative": [
+     "474",
+     1
+    ],
+    "latent_image": [
+     "474",
+     2
+    ],
+    "seed": 7,
+    "steps": 14,
+    "cfg": 1.0,
+    "sampler_name": "euler",
+    "scheduler": "simple",
+    "denoise": 1.0
+   }
+  },
+  "457": {
+   "class_type": "VAEDecode",
+   "inputs": {
+    "samples": [
+     "458",
+     0
+    ],
+    "vae": [
+     "454",
+     0
+    ]
+   }
+  },
+  "3": {
+   "class_type": "GetImageSize",
+   "inputs": {
+    "image": [
+     "1",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "ImageScale",
+   "inputs": {
+    "image": [
+     "457",
+     0
+    ],
+    "upscale_method": "lanczos",
+    "width": [
+     "3",
+     0
+    ],
+    "height": [
+     "3",
+     1
+    ],
+    "crop": "disabled"
+   }
+  },
+  "52": {
+   "class_type": "MatchSoftness",
+   "inputs": {
+    "original": [
+     "1",
+     0
+    ],
+    "qwen_small": [
+     "457",
+     0
+    ]
+   }
+  },
+  "51": {
+   "class_type": "ColorMatchToOriginal",
+   "inputs": {
+    "original": [
+     "52",
+     0
+    ],
+    "edited": [
+     "4",
+     0
+    ],
+    "cell": 48,
+    "max_shift": 0.06
+   }
+  },
+  "5": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "52",
+     0
+    ],
+    "image2": [
+     "51",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "difference"
+   }
+  },
+  "6": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "51",
+     0
+    ],
+    "image2": [
+     "52",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "difference"
+   }
+  },
+  "7": {
+   "class_type": "ImageBlend",
+   "inputs": {
+    "image1": [
+     "5",
+     0
+    ],
+    "image2": [
+     "6",
+     0
+    ],
+    "blend_factor": 1.0,
+    "blend_mode": "screen"
+   }
+  },
+  "8": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "red"
+   }
+  },
+  "9": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "green"
+   }
+  },
+  "10": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "7",
+     0
+    ],
+    "channel": "blue"
+   }
+  },
+  "11": {
+   "class_type": "MaskComposite",
+   "inputs": {
+    "destination": [
+     "8",
+     0
+    ],
+    "source": [
+     "9",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "operation": "add"
+   }
+  },
+  "12": {
+   "class_type": "MaskComposite",
+   "inputs": {
+    "destination": [
+     "11",
+     0
+    ],
+    "source": [
+     "10",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "operation": "add"
+   }
+  },
+  "13": {
+   "class_type": "ThresholdMask",
+   "inputs": {
+    "mask": [
+     "12",
+     0
+    ],
+    "value": 0.07
+   }
+  },
+  "14": {
+   "class_type": "GrowMask",
+   "inputs": {
+    "mask": [
+     "13",
+     0
+    ],
+    "expand": 12,
+    "tapered_corners": true
+   }
+  },
+  "15": {
+   "class_type": "MaskToImage",
+   "inputs": {
+    "mask": [
+     "14",
+     0
+    ]
+   }
+  },
+  "16": {
+   "class_type": "ImageBlur",
+   "inputs": {
+    "image": [
+     "15",
+     0
+    ],
+    "blur_radius": 6,
+    "sigma": 3.0
+   }
+  },
+  "17": {
+   "class_type": "ImageToMask",
+   "inputs": {
+    "image": [
+     "16",
+     0
+    ],
+    "channel": "red"
+   }
+  },
+  "19": {
+   "class_type": "ImageCompositeMasked",
+   "inputs": {
+    "destination": [
+     "1",
+     0
+    ],
+    "source": [
+     "51",
+     0
+    ],
+    "x": 0,
+    "y": 0,
+    "resize_source": false,
+    "mask": [
+     "17",
+     0
+    ]
+   }
+  },
+  "50": {
+   "class_type": "SaveImageToFolder",
+   "inputs": {
+    "images": [
+     "19",
+     0
+    ],
+    "folder": "D:/x",
+    "subfolder": "clean",
+    "filename": [
+     "1",
+     1
+    ]
+   }
+  }
+ },
+ "exported": {
+  "1": {
+   "class_type": "LoadImageFromFolderByIndex",
+   "inputs": {
+    "folder": "old",
+    "index": 3
+   }
+  },
+  "2": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": 1,
+    "steps": 20
+   }
+  },
+  "3": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": [
+     "9",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "TextEncodeQwenImage21",
+   "inputs": {
+    "resolution": 1024
+   }
+  },
+  "5": {
+   "class_type": "SaveImageToFolder",
+   "inputs": {
+    "folder": "a",
+    "subfolder": "b"
+   }
+  },
+  "6": "мусор"
+ },
+ "patched": {
+  "1": {
+   "class_type": "LoadImageFromFolderByIndex",
+   "inputs": {
+    "folder": "E:/w",
+    "index": 0
+   }
+  },
+  "2": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": 42,
+    "steps": 20
+   }
+  },
+  "3": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": [
+     "9",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "TextEncodeQwenImage21",
+   "inputs": {
+    "resolution": 1536
+   }
+  },
+  "5": {
+   "class_type": "SaveImageToFolder",
+   "inputs": {
+    "folder": "E:/w",
+    "subfolder": "clean"
+   }
+  },
+  "6": "мусор"
+ },
+ "patched_nores": {
+  "1": {
+   "class_type": "LoadImageFromFolderByIndex",
+   "inputs": {
+    "folder": "E:/w",
+    "index": 0
+   }
+  },
+  "2": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": 42,
+    "steps": 20
+   }
+  },
+  "3": {
+   "class_type": "KSampler",
+   "inputs": {
+    "seed": [
+     "9",
+     0
+    ]
+   }
+  },
+  "4": {
+   "class_type": "TextEncodeQwenImage21",
+   "inputs": {
+    "resolution": 1024
+   }
+  },
+  "5": {
+   "class_type": "SaveImageToFolder",
+   "inputs": {
+    "folder": "E:/w",
+    "subfolder": "clean"
+   }
+  },
+  "6": "мусор"
+ },
+ "patch_error": "В файле qwen_api.json нет узлов «Страницы из папки» и «Сохранить в папку». Экспортируй именно workflow «Чистка папки Qwen».",
+ "errors": [
+  [
+   "не json вовсе",
+   "не json вовсе"
+  ],
+  [
+   "{\"error\": {\"type\": \"prompt_outputs_failed_validation\", \"message\": \"Prompt outputs failed validation\"}, \"node_errors\": {\"451\": {\"class_type\": \"UNETLoader\", \"errors\": [{\"message\": \"Value not in list\", \"details\": \"unet_name: 'x' not in []\"}]}}}",
+   "Prompt outputs failed validation; узел 451 (UNETLoader): Value not in list unet_name: 'x' not in []"
+  ],
+  [
+   "{\"error\": \"\\u043f\\u0440\\u043e\\u0441\\u0442\\u0430\\u044f \\u0441\\u0442\\u0440\\u043e\\u043a\\u0430\"}",
+   "простая строка"
+  ],
+  [
+   "{\"node_errors\": {}}",
+   "{\"node_errors\": {}}"
+  ],
+  [
+   "{\"error\": {\"message\": \"\"}, \"node_errors\": {\"5\": {\"class_type\": \"A\", \"errors\": [{\"message\": \"m1\"}, {\"message\": \"m2\", \"details\": \"d2\"}]}}}",
+   "узел 5 (A): m1 ; узел 5 (A): m2 d2"
+  ]
+ ],
+ "steps": [
+  [
+   "",
+   {}
+  ],
+  [
+   "  0%|          | 0/25 [00:00<?, ?it/s]",
+   {
+    "step": 0,
+    "total": 25,
+    "eta": null
+   }
+  ],
+  [
+   "loading\n 52%|#####2    | 13/25 [06:20<08:25, 26.46s/it]\n",
+   {
+    "step": 13,
+    "total": 25,
+    "eta": 505
+   }
+  ],
+  [
+   " 4/14 [00:10<00:25,  2.5s/it]\n 5/14 [00:12<00:22,  2.4s/it]",
+   {
+    "step": 5,
+    "total": 14,
+    "eta": 22
+   }
+  ],
+  [
+   " 13/25 [1:06:20<1:08:25, 26.46s/it]",
+   {
+    "step": 13,
+    "total": 25,
+    "eta": 4105
+   }
+  ],
+  [
+   " 3/25 [00:20<?, ?it/s]",
+   {
+    "step": 3,
+    "total": 25,
+    "eta": null
+   }
+  ],
+  [
+   " 30/25 [00:20<00:01, 1s/it]",
+   {}
+  ]
+ ]
+}

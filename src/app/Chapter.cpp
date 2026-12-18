@@ -83,8 +83,10 @@ void Chapter::init(Settings *settings) {
     connect(settings, &Settings::changed, this, [this](const QString &key) {
         if (key == QLatin1String("save/every"))
             applyAutosave();
-        if (key == QLatin1String("clean/fast"))   // меняет отпечаток чистки: страницы снова ждут «Старт»
-            resultRefresh();
+        if (key == QLatin1String("clean/fast") || key == QLatin1String("clean/method") || key.startsWith(QLatin1String("comfy/"))) {
+            resultRefresh();     // меняет отпечаток чистки: страницы снова ждут «Старт»
+            emit cleanerChanged();
+        }
         if (key == QLatin1String("spell/words"))
             SpellChecker::instance()->setWords(m_settings->value(key).toStringList());
         if (key == QLatin1String("spell/on"))

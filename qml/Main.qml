@@ -968,6 +968,63 @@ Window {
         property int darkStart: 0
     }
 
+    // Qwen в «Старт» — через поддельный ComfyUI (tools/fake_comfy.py, адрес — в TRANSBIK_DEV_COMFY_URL):
+    // qwen-check — фразы поверх рисунка стёрты Qwen, виден кусок с шагом, общие листы, «Стереть заново» берёт запомненные
+    // куски; qwen-running — снимок посреди работы (макет ResultRunning); qwen-reject — ComfyUI не принял задание
+    Timer {
+        id: devQwen
+        interval: 200; repeat: true
+        property int n: 0
+        property bool bad: false
+        property bool sawPiece: false
+        property bool sawStep: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("qwen-check: не прошло — " + what) } }
+        onTriggered: {
+            if (Chapter.busy) {
+                if (Chapter.qwenPiece.label !== undefined) sawPiece = true
+                if (Chapter.busyTitle.indexOf("шаг ") >= 0) sawStep = true
+                return
+            }
+            const r = Chapter.pageResult
+            if (n === 0) {
+                App.setSetting("comfy/url", App.env("TRANSBIK_DEV_COMFY_URL"))
+                Chapter.part = 0
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
+                Chapter.step = 3
+                Chapter.page = 2
+                ok(Chapter.cleanerLabel === "Qwen · Обычно", "чистка не Qwen: " + Chapter.cleanerLabel)
+                ok(!Chapter.needsLama(), "с Qwen спрашивают про LaMa")
+                ok(Chapter.start() === "", "«Старт» не начался")
+                if (App.devAction === "qwen-running") { Chapter.page = 0; stop(); return }   // стр. 1: её кусок Qwen стирает отдельно
+            } else if (n === 1) {
+                if (App.devAction === "qwen-reject") {
+                    ok(r.error.indexOf("Qwen: ComfyUI не принял задание: Prompt outputs failed validation") === 0, "ошибка не та: " + r.error)
+                    ok(r.waiting === 1, "фраза поверх рисунка должна ждать: " + JSON.stringify(r))
+                    App.devLog("Проверка Qwen (не принял)" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
+                    stop(); return
+                }
+                ok(r.started && r.placed === 3 && r.waiting === 0 && !r.error, "стр. 3 после «Старт» с Qwen: " + JSON.stringify(r))
+                ok(Chapter.phraseResultOf(11).how === "qwen", "фраза 11 стёрта не Qwen: " + JSON.stringify(Chapter.phraseResultOf(11)))
+                ok(Chapter.toStart === 0, "после «Старт» осталось страниц: " + Chapter.toStart)
+                ok(sawPiece && sawStep, "не видно куска на странице или шага Qwen: кусок " + sawPiece + ", шаг " + sawStep)
+                let sheet = false
+                for (const l of Chapter.runLog) if (l.text.indexOf("Qwen: лист 1 из") === 0) sheet = true
+                ok(sheet, "общих листов не было")
+                sawPiece = false; sawStep = false
+                ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
+            } else if (n === 2) {
+                ok(!sawStep, "«Стереть заново» снова звал Qwen вместо запомненных кусков")
+                ok(r.placed === 3 && r.waiting === 0 && Chapter.phraseResultOf(11).how === "qwen", "после «Стереть заново»: " + JSON.stringify(r))
+                Chapter.view = "ready"
+                Chapter.selected = 11
+                App.devLog("Проверка Qwen" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
+                stop()
+            }
+            ++n
+        }
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
@@ -975,7 +1032,7 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
@@ -984,6 +1041,7 @@ Window {
         }
         if (App.devAction.startsWith("result")) devResult.start()
         if (App.devAction.startsWith("lama-")) devLama.start()
+        if (App.devAction.startsWith("qwen-")) devQwen.start()
         if (App.devAction.startsWith("brush")) devBrush.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()

@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QQuickItem>
+#include "core/Comfy.h"
 #include "core/Project.h"
 #include "engine/CvLike.h"
 #include "engine/Layer.h"
@@ -83,6 +84,8 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(bool running READ running NOTIFY busyChanged)                     // идёт «Старт»
     Q_PROPERTY(bool brushWorking READ brushWorking NOTIFY brushWorkingChanged)  // мазок кисти ещё считается (умная заливка)
     Q_PROPERTY(bool samWorking READ samWorking NOTIFY samChanged)               // «По объекту»: нейросеть ищет контур
+    Q_PROPERTY(QVariantMap qwenPiece READ qwenPiece NOTIFY busyChanged)         // кусок, который Qwen стирает сейчас (на странице)
+    Q_PROPERTY(QString cleanerLabel READ cleanerLabel NOTIFY cleanerChanged)    // «Qwen · Обычно» или «LaMa» — на кнопке «Чистка: …»
     Q_PROPERTY(QRectF samBox READ samBox NOTIFY samChanged)                     // …в этой рамке (точки страницы)
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
     Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
@@ -157,6 +160,8 @@ public:
     // иначе — что не так
     Q_INVOKABLE QString brushObject(const QString &kind, double x, double y, double w, double h);
     bool samWorking() const { return m_samWorking; }
+    QVariantMap qwenPiece() const { return m_qwenPiece; }
+    QString cleanerLabel() const;
     QRectF samBox() const { return m_samBox; }
     bool brushWorking() const { return m_brushJobs > 0; }
     Q_INVOKABLE QVariantMap phraseResultOf(int n) const;   // итог «Старт» для фразы n (для проверок)
@@ -280,6 +285,7 @@ signals:
     void brushWorkingChanged();
     void brushDone();       // все мазки посчитаны и на странице
     void samChanged();
+    void cleanerChanged();
     void brushObjectDone(const QString &error);   // «По объекту» закончил: "" — мазок добавлен, иначе что не так
     void logChanged();
     void messagesChanged();
@@ -413,6 +419,29 @@ private:
     static Layer brushLayerOf(const CvLike::Rgb &orig, const CvLike::Rgb &clean, const QJsonArray &ops);
     void brushRefresh(const QString &pid);      // пересчитать слой «Кисти», если он не про нынешние мазки
     static QByteArray brushSig(const QJsonArray &ops);   // отпечаток списка мазков (слой «Кисти» — про него)
+    // ---- Qwen в ComfyUI (ChapterQwen.cpp) ----
+    struct QwenSetup {
+        bool on = false;               // текст поверх рисунка стирает Qwen (иначе LaMa)
+        QString server;                // адрес ComfyUI
+        Comfy::Settings settings;
+        QString speed;                 // fast | normal | quality
+        QJsonObject exported;          // свой workflow (data\qwen_api.json)
+        QString log;                   // журнал ComfyUI (шаги Qwen)
+        QString cache, work;           // запомненные куски и рабочая папка
+    };
+    QwenSetup qwenSetup() const;
+    QString hardCleanerSig() const;     // чем стирается текст поверх рисунка — в отпечатке чистки
+    // ход Qwen: что стирает («кусок 1 из 2», «вся страница», «лист 1 из 2: …»), где на странице, шаг, секунд
+    using QwenTick = std::function<void(const QString &, const QRect &, Comfy::Step, double)>;
+    struct QwenPage { int page; QString path; CvLike::Rgb orig; QList<QRect> boxes; };
+    static QString qwenCropFile(const QwenSetup &q, const QString &pagePath, const QRect &rect, int r);
+    // страница после Qwen (куски или целиком); пусто — error
+    static CvLike::Rgb qwenNet(const QwenSetup &q, const QString &pagePath, const CvLike::Rgb &orig, const QList<QRect> &boxes,
+                               const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel, QString *error);
+    // общие листы: мелкие куски с разных страниц за один запуск; "" — сделано (или нечего), иначе — что остановило
+    static QString qwenSheets(const QwenSetup &q, int count, const std::function<QwenPage(int)> &pageAt, const QwenTick &tick,
+                              const std::shared_ptr<std::atomic_bool> &cancel, const std::function<void(const QString &)> &log);
+    QVariantMap m_qwenPiece;            // что стирает Qwen сейчас: page, x, y, w, h, label
     int m_brushJobs = 0;
     QString addStroke(const QString &pid, const QJsonObject &op);
     bool m_samWorking = false;

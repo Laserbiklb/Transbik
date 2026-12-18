@@ -53,7 +53,9 @@ Item {
             // во время «Старт»: чем стёрта фраза и готова ли
             readonly property string how: row.result.how === "fast" ? "стёрто сразу — простой пузырь"
                 : row.result.how === "lama" ? "стёрто умной заливкой LaMa"
-                : row.result.how === "wait" && row.result.run === "working" ? (row.cls === "text_free" ? "поверх рисунка — стирает LaMa" : "пузырь — стирает LaMa")
+                : row.result.how === "qwen" ? "стёрто Qwen"
+                : (row.result.how === "wait" || (row.result.how === "" && row.cls === "text_free")) && row.result.run === "working"
+                    ? (row.cls === "text_free" ? "поверх рисунка — стирает " : "пузырь — стирает ") + (Chapter.cleanerLabel === "LaMa" ? "LaMa" : "Qwen")
                 : row.result.how === "wait" ? (row.cls === "text_free" ? "поверх рисунка — ждёт чистки нейросетью" : "пузырь — ждёт чистки нейросетью")
                 : row.kind === "skip" ? "не трогать" : row.missing ? "нет перевода — не стирается" : ""
             width: plist.width
@@ -139,7 +141,8 @@ Item {
         TText {
             visible: root.running
             width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
-            text: "Простые пузыри стираются сразу, без нейросети. Текст поверх рисунка Qwen стирает кусками — с запасом вокруг, чтобы видел рисунок. Одна плохая страница не останавливает главу."
+            text: Chapter.cleanerLabel === "LaMa" ? "Простые пузыри стираются сразу, без нейросети. Текст поверх рисунка стирает умная заливка LaMa. Одна плохая страница не останавливает главу."
+                : "Простые пузыри стираются сразу, без нейросети. Текст поверх рисунка Qwen стирает кусками — с запасом вокруг, чтобы видел рисунок. Одна плохая страница не останавливает главу."
         }
         TText { visible: root.running; topPadding: 4; text: "ХОД РАБОТЫ"; size: 11; w: 600; color: Theme.faint; font.letterSpacing: 0.66 }
         Repeater {

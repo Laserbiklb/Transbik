@@ -66,6 +66,22 @@ if [ -s "$SAM/onnx/vision_encoder.onnx_data" ]; then
 else
   echo "пропущено: «По объекту» — нет модели $SAM"
 fi
+# Qwen через поддельный ComfyUI (tools/fake_comfy.py): «Старт», общие листы, запомненные куски; снимок посреди работы;
+# ComfyUI не принял задание
+CLOG="$T/comfy.log"
+for c in "qwen-check:200000:2:ok" "qwen-running:32000:14:ok" "qwen-reject:90000:2:reject"; do
+  IFS=: read -r a ms sec mode <<< "$c"
+  : > "$CLOG"
+  python3 "$D/fake_comfy.py" 18736 "$CLOG" "$sec" "$mode" & FC=$!; sleep 0.7
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  rm -rf "$T/home/data/cache/qwen"
+  out=$(TRANSBIK_DEV_COMFY_URL=http://127.0.0.1:18736 TRANSBIK_DEV_COMFY_LOG="$CLOG" "$D/shot.sh" "$T/shot_$a.png" $a "$T/home" $ms)
+  kill $FC 2>/dev/null; wait $FC 2>/dev/null || true
+  if [ "$a" != qwen-running ]; then
+    echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: $a"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
+  fi
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
+done
 # Умная заливка LaMa в «Старт»: модели нет — «Старт» спрашивает, скачать ли (снимок окна)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_lamaask.png" lama-ask "$T/home" 3000)

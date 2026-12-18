@@ -1,0 +1,249 @@
+// Шаг «Результат»: текст поверх рисунка и в непростых пузырях стирает Qwen в ComfyUI.
+// Qwen получает не всю страницу, а куски вокруг этих фраз (QwenPlan); стёртые куски запоминаются в data\cache\qwen,
+// поэтому новая фраза на странице стоит одного нового куска. При «Старт» на нескольких страницах мелкие куски
+// складываются в общие листы и стираются за один запуск. Дальше — та же вклейка, что у LaMa (Clean::pasteRegions).
+#include "Chapter.h"
+#include "core/Paths.h"
+#include "core/Settings.h"
+#include "engine/QwenPlan.h"
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QJsonDocument>
+
+Chapter::QwenSetup Chapter::qwenSetup() const {
+    QwenSetup q;
+    const QString method = m_settings ? m_settings->value(QStringLiteral("clean/method"), QStringLiteral("qwen")).toString() : QStringLiteral("qwen");
+    q.server = m_settings ? m_settings->value(QStringLiteral("comfy/url")).toString().trimmed() : QString();
+    while (q.server.endsWith(QLatin1Char('/')))
+        q.server.chop(1);
+    // своего ComfyUI ещё нет (следующий шаг) — Qwen только по адресу из настроек; иначе стирает LaMa
+    q.on = method == QLatin1String("qwen") && !q.server.isEmpty();
+    // скорость: «Быстро» — 14 шагов, 1280; «Обычно» — 25, 1536; «Качество» — 40, 1536
+    q.speed = m_settings ? m_settings->value(QStringLiteral("comfy/speed"), QStringLiteral("normal")).toString() : QStringLiteral("normal");
+    if (q.speed == QLatin1String("fast")) {
+        q.settings.steps = 14;
+        q.settings.resolution = 1280;
+    } else if (q.speed == QLatin1String("quality")) {
+        q.settings.steps = 40;
+        q.settings.resolution = 1536;
+    } else {
+        q.speed = QStringLiteral("normal");
+    }
+    // свой workflow: data\qwen_api.json (Export API из ComfyUI)
+    QFile ex(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json")));
+    if (ex.open(QIODevice::ReadOnly))
+        q.exported = QJsonDocument::fromJson(ex.readAll()).object();
+    q.log = qEnvironmentVariable("TRANSBIK_DEV_COMFY_LOG");    // журнал ComfyUI (свой ComfyUI — следующий шаг)
+    q.cache = QDir(Paths::cacheDir()).filePath(QStringLiteral("qwen"));
+    q.work = QDir(q.cache).filePath(QStringLiteral("work"));
+    return q;
+}
+
+QString Chapter::cleanerLabel() const {
+    const QwenSetup q = qwenSetup();
+    if (!q.on)
+        return QStringLiteral("LaMa");
+    return QStringLiteral("Qwen · ") + (q.speed == QLatin1String("fast") ? QStringLiteral("Быстро") : q.speed == QLatin1String("quality") ? QStringLiteral("Качество")
+                                                                                                                                         : QStringLiteral("Обычно"));
+}
+
+QString Chapter::hardCleanerSig() const {
+    const QwenSetup q = qwenSetup();
+    if (!q.on)
+        return QStringLiteral("lama");
+    return QStringLiteral("qwen|%1|%2|%3|%4").arg(q.settings.steps).arg(q.settings.resolution).arg(q.settings.unet)
+        .arg(QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(q.exported).toJson(QJsonDocument::Compact), QCryptographicHash::Md5).toHex()));
+}
+
+QString Chapter::qwenCropFile(const QwenSetup &q, const QString &pagePath, const QRect &rect, int r) {
+    // кусок зависит от картинки страницы, места, размера для Qwen, модели, числа шагов и своего workflow
+    const QFileInfo fi(pagePath);
+    const QByteArray key = QStringLiteral("%1|%2|%3|%4,%5,%6,%7|%8|%9|%10|%11")
+                               .arg(fi.absoluteFilePath()).arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch())
+                               .arg(rect.x()).arg(rect.y()).arg(rect.width()).arg(rect.height()).arg(r)
+                               .arg(q.settings.unet).arg(q.settings.steps).arg(q.exported.isEmpty() ? 0 : 1)
+                               .toUtf8();
+    return QDir(q.cache).filePath(fi.completeBaseName() + QStringLiteral("__") +
+                                  QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Md5).toHex().left(12)) + QStringLiteral(".png"));
+}
+
+namespace {
+CvLike::Rgb loadRgb(const QString &path) {
+    const QImage img(path);
+    return img.isNull() ? CvLike::Rgb() : CvLike::Rgb::from(img);
+}
+bool saveRgb(const CvLike::Rgb &img, const QString &path) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    return img.toImage().save(path);
+}
+CvLike::Rgb cropOf(const CvLike::Rgb &img, const QRect &r) {
+    CvLike::Rgb out{r.width(), r.height(), std::vector<uint8_t>(size_t(r.width()) * r.height() * 3)};
+    for (int y = 0; y < r.height(); ++y)
+        std::copy_n(img.at(r.x(), r.y() + y), size_t(r.width()) * 3, &out.px[size_t(y) * r.width() * 3]);
+    return out;
+}
+}
+
+CvLike::Rgb Chapter::qwenNet(const QwenSetup &q, const QString &pagePath, const CvLike::Rgb &orig, const QList<QRect> &boxes,
+                             const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel, QString *error) {
+    const int W = orig.w, H = orig.h, full = q.settings.resolution;
+    const std::optional<QList<QRect>> crops = QwenPlan::crops(boxes, W, H, full);
+    Comfy::Job base;
+    base.server = q.server;
+    base.work = q.work;
+    base.settings = q.settings;
+    base.exported = q.exported;
+    base.log = q.log;
+    base.cancel = cancel;
+    if (!crops) {
+        // текста поверх рисунка много — Qwen стирает страницу целиком
+        const QString file = qwenCropFile(q, pagePath, QRect(0, 0, W, H), full);
+        CvLike::Rgb done = loadRgb(file);
+        if (done.px.empty()) {
+            Comfy::Job job = base;
+            job.image = pagePath;
+            job.tick = [&tick, W, H](double sec, Comfy::Step st) { if (tick) tick(QStringLiteral("вся страница"), QRect(0, 0, W, H), st, sec); };
+            const QString out = Comfy::run(job, error);
+            if (out.isEmpty())
+                return {};
+            done = loadRgb(out);
+            QDir(QFileInfo(out).absolutePath()).removeRecursively();
+            QDir(QFileInfo(QFileInfo(out).absolutePath()).absolutePath()).removeRecursively();
+            if (done.px.empty()) {
+                if (error)
+                    *error = QStringLiteral("не читается итог Qwen");
+                return {};
+            }
+            saveRgb(done, file);
+        }
+        return done.w == W && done.h == H ? done : QwenPlan::resizeLanczos(done, W, H);
+    }
+    CvLike::Rgb res = orig;
+    for (int k = 0; k < crops->size(); ++k) {
+        const QRect c = (*crops)[k];
+        const int r = QwenPlan::res(c.width(), c.height(), full);
+        const QString file = qwenCropFile(q, pagePath, c, r);
+        CvLike::Rgb piece = loadRgb(file);
+        if (piece.px.empty()) {
+            const QString src = QDir(q.work).filePath(QStringLiteral("_crops/") + QFileInfo(file).completeBaseName() + QStringLiteral(".png"));
+            if (!saveRgb(cropOf(orig, c), src)) {
+                if (error)
+                    *error = QStringLiteral("не записывается кусок для Qwen");
+                return {};
+            }
+            Comfy::Job job = base;
+            job.image = src;
+            job.settings.resolution = r;
+            const QString part = QStringLiteral("кусок %1 из %2").arg(k + 1).arg(crops->size());
+            job.tick = [&tick, part, c](double sec, Comfy::Step st) { if (tick) tick(part, c, st, sec); };
+            const QString out = Comfy::run(job, error);
+            QFile::remove(src);
+            if (out.isEmpty())
+                return {};
+            piece = loadRgb(out);
+            QDir(QFileInfo(QFileInfo(out).absolutePath()).absolutePath()).removeRecursively();
+            if (piece.px.empty()) {
+                if (error)
+                    *error = QStringLiteral("не читается итог Qwen");
+                return {};
+            }
+            saveRgb(piece, file);
+        }
+        if (piece.w != c.width() || piece.h != c.height())
+            piece = QwenPlan::resizeLanczos(piece, c.width(), c.height());
+        for (int y = 0; y < c.height(); ++y)
+            std::copy_n(&piece.px[size_t(y) * c.width() * 3], size_t(c.width()) * 3, res.at(c.x(), c.y() + y));
+    }
+    return res;
+}
+
+QString Chapter::qwenSheets(const QwenSetup &q, int count, const std::function<QwenPage(int)> &pageAt, const QwenTick &tick,
+                            const std::shared_ptr<std::atomic_bool> &cancel, const std::function<void(const QString &)> &log) {
+    // куски страниц, которых ещё нет в запомненных (страницы — по одной: в памяти остаются только куски)
+    struct Piece { int page; QString file; CvLike::Rgb img; int w, h, r; };
+    QList<Piece> jobs;
+    const int full = q.settings.resolution;
+    for (int i = 0; i < count; ++i) {
+        if (cancel && cancel->load())
+            return QStringLiteral("Остановлено");
+        const QwenPage p = pageAt(i);
+        if (p.boxes.isEmpty())
+            continue;
+        const std::optional<QList<QRect>> crops = QwenPlan::crops(p.boxes, p.orig.w, p.orig.h, full);
+        if (!crops)
+            continue;                        // эту страницу Qwen стирает целиком — отдельным запуском
+        for (const QRect &c : *crops) {
+            const int r = QwenPlan::res(c.width(), c.height(), full);
+            const QString file = qwenCropFile(q, p.path, c, r);
+            if (!QFileInfo::exists(file))
+                jobs << Piece{p.page, file, cropOf(p.orig, c), c.width(), c.height(), r};
+        }
+    }
+    QList<QwenPlan::Size> sizes;
+    for (const Piece &j : jobs)
+        sizes << QwenPlan::Size{j.w, j.h, j.r};
+    QList<QwenPlan::Sheet> sheets;
+    for (const QwenPlan::Sheet &s : QwenPlan::packSheets(sizes, full))
+        if (s.items.size() > 1)              // одиночные куски — обычным путём
+            sheets << s;
+    for (int n = 0; n < sheets.size(); ++n) {
+        if (cancel && cancel->load())
+            return QStringLiteral("Остановлено");
+        const QwenPlan::Sheet &sh = sheets[n];
+        CvLike::Rgb canvas{sh.W, sh.H, std::vector<uint8_t>(size_t(sh.W) * sh.H * 3, 255)};
+        QList<int> pagesOf;
+        for (const QwenPlan::Item &it : sh.items) {
+            const Piece &j = jobs[it.k];
+            const CvLike::Rgb piece = it.w == j.w && it.h == j.h ? j.img : QwenPlan::resizeLanczos(j.img, it.w, it.h);
+            for (int y = 0; y < it.h; ++y)
+                std::copy_n(&piece.px[size_t(y) * it.w * 3], size_t(it.w) * 3, canvas.at(it.x, it.y + y));
+            if (!pagesOf.contains(j.page + 1))
+                pagesOf << j.page + 1;
+        }
+        std::sort(pagesOf.begin(), pagesOf.end());
+        QStringList pg;
+        for (int p : pagesOf)
+            pg << QString::number(p);
+        const QString label = QStringLiteral("лист %1 из %2: %3 кусков со стр. %4").arg(n + 1).arg(sheets.size()).arg(sh.items.size()).arg(pg.join(QStringLiteral(", ")));
+        const QString src = QDir(q.work).filePath(QStringLiteral("_crops/_sheet_%1_%2.png").arg(n + 1).arg(QDateTime::currentSecsSinceEpoch()));
+        saveRgb(canvas, src);
+        Comfy::Job job;
+        job.server = q.server;
+        job.work = q.work;
+        job.settings = q.settings;
+        job.settings.resolution = sh.r;
+        job.exported = q.exported;
+        job.log = q.log;
+        job.cancel = cancel;
+        job.image = src;
+        job.tick = [&tick, label](double sec, Comfy::Step st) { if (tick) tick(label, QRect(), st, sec); };
+        QString err;
+        const QString out = Comfy::run(job, &err);
+        QFile::remove(src);
+        if (out.isEmpty()) {
+            if (err == QLatin1String("Остановлено") || err.startsWith(QLatin1String("ComfyUI не принял")))
+                return err;
+            log(QStringLiteral("Qwen: %1 — не получилось (%2), куски сотрутся по одному").arg(label, err));
+            continue;
+        }
+        CvLike::Rgb res = loadRgb(out);
+        QDir(QFileInfo(QFileInfo(out).absolutePath()).absolutePath()).removeRecursively();
+        if (res.px.empty())
+            continue;
+        if (res.w != sh.W || res.h != sh.H)
+            res = QwenPlan::resizeLanczos(res, sh.W, sh.H);
+        for (const QwenPlan::Item &it : sh.items) {
+            const Piece &j = jobs[it.k];
+            CvLike::Rgb piece = cropOf(res, QRect(it.x, it.y, it.w, it.h));
+            if (it.w != j.w || it.h != j.h)
+                piece = QwenPlan::resizeLanczos(piece, j.w, j.h);
+            saveRgb(piece, j.file);
+        }
+        log(QStringLiteral("Qwen: %1").arg(label));
+    }
+    return {};
+}

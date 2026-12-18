@@ -2,12 +2,14 @@
 #include "Chapter.h"
 #include "Models.h"
 #include "PageView.h"
+#include "core/Comfy.h"
 #include "core/Paths.h"
 #include "core/Settings.h"
 #include "core/Translation.h"
 #include "engine/Clean.h"
 #include "engine/Insert.h"
 #include "engine/Lama.h"
+#include "engine/QwenPlan.h"
 #include "engine/PageDoc.h"
 #include "engine/Typeset.h"
 #include <QCryptographicHash>
@@ -23,8 +25,7 @@
 namespace {
 // Меняется, когда меняется сама вставка (разбор, раскладка): готовые страницы становятся устаревшими
 constexpr int kRenderVersion = 1;
-// Чем стирается текст, который не стёрт заливкой простого пузыря. Пока Qwen (часть 4) не сделан — LaMa
-const char *const kHardCleaner = "lama";
+
 
 QByteArray md5(const QJsonArray &a) {
     return QCryptographicHash::hash(QJsonDocument(a).toJson(QJsonDocument::Compact), QCryptographicHash::Md5).toHex();
@@ -81,7 +82,7 @@ QString Chapter::fontFor(const QString &kind) const {
 QByteArray Chapter::cleanSig(int page) const {
     const QFileInfo fi(m_pages.value(page));
     QJsonArray a{kRenderVersion, double(fi.size()), double(fi.lastModified().toMSecsSinceEpoch()),
-                 !m_settings || m_settings->value(QStringLiteral("clean/fast"), true).toBool(), QString::fromLatin1(kHardCleaner)};
+                 !m_settings || m_settings->value(QStringLiteral("clean/fast"), true).toBool(), hardCleanerSig()};
     for (const Project::Phrase &p : pagePhraseList(page))
         if (erases(p, m_sfx))
             a << QJsonArray{p.n, p.x, p.y, p.w, p.h, p.cls, p.kind, p.simple, p.manual};
@@ -275,7 +276,7 @@ bool Chapter::lamaCan() const {
 }
 
 bool Chapter::needsLama() const {
-    if (!isOpen() || Models::instance()->lamaReady())
+    if (!isOpen() || Models::instance()->lamaReady() || qwenSetup().on)
         return false;
     const bool fast = !m_settings || m_settings->value(QStringLiteral("clean/fast"), true).toBool();
     for (int i = 0; i < m_pages.size(); ++i) {
@@ -306,7 +307,7 @@ QString Chapter::start() {
             pages << i;
         else if (pageWaits(i)) {
             waits = true;
-            if (lamaCan())
+            if (lamaCan() || qwenSetup().on)
                 pages << i;
         }
     }
@@ -336,7 +337,7 @@ namespace {
 // Итог одной страницы «Старт»
 struct PageOut {
     PageDoc::Doc doc;
-    int placed = 0, waiting = 0, lama = 0;
+    int placed = 0, waiting = 0, lama = 0, qwen = 0;
     QString device;                    // где считала LaMa
 };
 }
@@ -351,6 +352,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
     auto lama = std::make_shared<std::atomic_int>(Models::instance()->lamaReady() ? 2 : Models::instance()->lamaDownloading() ? 1 : 0);
     m_lamaState = lama;
     const QString lamaPath = QDir(Paths::modelsDir()).filePath(Lama::modelRel());
+    const QwenSetup qw = qwenSetup();      // текст поверх рисунка стирает Qwen в ComfyUI (иначе LaMa)
     QList<StartJob> jobs;
     QHash<QString, QByteArray> before;
     for (int page : pages) {
@@ -377,7 +379,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
         }
         // готовая страница пропускается; та, где фразы ждут нейросеть, — только если LaMa есть или качается
         if (!forceAll && !j.items.isEmpty() && m_info.value(j.pid)["render"].toString().toLatin1() == j.renderSig
-            && (!pageWaits(page) || lama->load() == 0))
+            && (!pageWaits(page) || (lama->load() == 0 && !qw.on)))
             continue;
         const QByteArray old = m_project.doc(j.pid);
         before.insert(j.pid, old);
@@ -428,6 +430,24 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
     timer.start();
     auto post = [this, job](auto fn) { QMetaObject::invokeMethod(this, [this, job, fn] { if (job == m_job) fn(); }, Qt::QueuedConnection); };
 
+    // Ход Qwen: внизу «Стр. 7 из 12 · Qwen… шаг 13 из 25 · 2 мин 10 с», на странице — кусок с подписью
+    auto qwenTick = [=](int page, const QString &part, const QRect &rect, Comfy::Step st, double sec) {
+        const QString step = st.ok() ? QStringLiteral("шаг %1 из %2").arg(st.step).arg(st.total) : QString();
+        const int m = int(sec) / 60, sc = int(sec) % 60;
+        post([=] {
+            const QString time = QStringLiteral("%1 мин %2 с").arg(m).arg(sc);
+            // страница: «Стр. 7 из 12 · Qwen… шаг 13 из 25 · 2 мин 10 с»; общий лист: «Qwen: лист 1 из 2: … · шаг 13 из 25 · 2 мин 10 с»
+            m_busyTitle = (page >= 0 ? QStringLiteral("Стр. %1 из %2 · Qwen… ").arg(page + 1).arg(pageCount) : QStringLiteral("Qwen: %1 · ").arg(part))
+                          + (step.isEmpty() ? time : step + QStringLiteral(" · ") + time);
+            if (st.ok() && st.eta >= 0)
+                m_busyEta = QStringLiteral("осталось ≈ %1").arg(secondsText(st.eta));
+            m_qwenPiece = page < 0 || rect.isEmpty() ? QVariantMap()
+                                                     : QVariantMap{{"page", page}, {"x", rect.x()}, {"y", rect.y()}, {"w", rect.width()}, {"h", rect.height()},
+                                                                   {"label", QStringLiteral("Qwen · ") + part + (step.isEmpty() ? QString() : QStringLiteral(" · ") + step)}};
+            emit busyChanged();
+        });
+    };
+
     // Одна страница: чистка (заливка простых пузырей, умная заливка, если можно), вставка перевода, документ
     auto doPage = [=](const StartJob &j0, bool useLama) {
         StartJob j = j0;
@@ -460,7 +480,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
             for (Insert::Phrase &p : j.items) {
                 const QJsonObject o = ph[QString::number(p.item.n)].toObject();
                 const QString how = o["how"].toString();
-                if (how == QLatin1String("fast") || how == QLatin1String("lama")) {
+                if (how == QLatin1String("fast") || how == QLatin1String("lama") || how == QLatin1String("qwen")) {
                     p.item.cleaned = how;
                     if (o.contains("ebox"))
                         p.item.ebox = rectOf(o["ebox"]);
@@ -475,7 +495,51 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
         }
         if (cancel->load())
             return res;
-        if (useLama && !waiting.isEmpty()) {
+        if (qw.on && !waiting.isEmpty()) {
+            // Qwen: куски вокруг фраз (или страница целиком) → вклейка с мягким краем, как у LaMa
+            post([=] {
+                m_busyTitle = QStringLiteral("Стр. %1 из %2 · Qwen…").arg(j.page + 1).arg(pageCount);
+                for (int n : waiting)
+                    m_phraseRun[n] = QStringLiteral("working");
+                m_pagePhrases.refreshResult();
+                emit busyChanged();
+            });
+            QList<Clean::HardBox> hard;
+            QList<QRect> others, boxes;
+            QList<int> hardN;
+            for (const Insert::Phrase &p : j.items) {
+                if (waiting.contains(p.item.n)) {
+                    hard << Clean::HardBox{p.item.bbox, p.item.kind == QLatin1String("sfx") || p.item.cls == QLatin1String("text_free"), p.trust};
+                    boxes << p.item.bbox;
+                    hardN << p.item.n;
+                } else {
+                    others << p.item.bbox;
+                }
+            }
+            QString err;
+            const int page = j.page;
+            const CvLike::Rgb net = qwenNet(qw, j.path, orig, boxes,
+                                            [&](const QString &part, const QRect &rect, Comfy::Step st, double sec) { qwenTick(page, part, rect, st, sec); },
+                                            cancel, &err);
+            post([=] { m_qwenPiece.clear(); m_busyEta.clear(); emit busyChanged(); });
+            if (net.px.empty()) {
+                if (cancel->load())
+                    return res;
+                info["error"] = QStringLiteral("Qwen: %1").arg(err);
+            } else {
+                const QList<QRect> eb = Clean::pasteRegions(orig, net, hard, clean, others);
+                for (Insert::Phrase &p : j.items) {
+                    const int k = int(hardN.indexOf(p.item.n));
+                    if (k < 0)
+                        continue;
+                    p.item.cleaned = QStringLiteral("qwen");
+                    if (k < eb.size())
+                        p.item.ebox = eb[k];
+                }
+                res.qwen = int(hardN.size());
+                waiting.clear();
+            }
+        } else if (useLama && !waiting.isEmpty()) {
             // умная заливка: маска букв на странице → LaMa → вклейка с мягким краем (значки и чужие надписи — как были)
             post([=] {
                 m_busyTitle = QStringLiteral("Стр. %1 из %2 · умная заливка LaMa стирает текст…").arg(j.page + 1).arg(pageCount);
@@ -630,6 +694,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
                 }
                 logRun(QStringLiteral("Стр. %1: вставлен перевод · %2").arg(j.page + 1).arg(res.placed)
                        + (res.lama ? QStringLiteral(" · умная заливка LaMa стёрла: %1").arg(res.lama) : QString())
+                       + (res.qwen ? QStringLiteral(" · Qwen стёр: %1").arg(res.qwen) : QString())
                        + (res.waiting ? (later ? QStringLiteral(" · ждут умную заливку LaMa (скачивается): %1").arg(res.waiting)
                                                : QStringLiteral(" · ждут чистки нейросетью: %1").arg(res.waiting))
                                       : QString()));
@@ -645,6 +710,38 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
     QtConcurrent::run([=] {
         int k = 0, total = int(jobs.size());
         QList<int> later;      // страницы, которые доделает умная заливка, когда скачается
+        if (qw.on && jobs.size() > 1) {
+            // общие листы: мелкие куски с разных страниц Qwen стирает за один запуск (страницы потом берут готовые куски)
+            post([=] { m_busyTitle = QStringLiteral("Готовлю куски для Qwen…"); emit busyChanged(); });
+            const QString why = qwenSheets(qw, int(jobs.size()), [=](int i) {
+                const StartJob &j = jobs[i];
+                QwenPage p{j.page, j.path, {}, {}};
+                QImageReader r(j.path);
+                r.setAutoTransform(false);
+                const QImage img = r.read();
+                if (img.isNull())
+                    return p;
+                p.orig = CvLike::Rgb::from(img);
+                QList<int> wait;
+                if (!j.reuseClean.isNull() && j.reuseClean.size() == img.size()) {
+                    const QJsonObject ph = j.reuseInfo["phrases"].toObject();
+                    for (const Insert::Phrase &it : j.items)
+                        if (it.erase && ph[QString::number(it.item.n)].toObject()["how"].toString() == QLatin1String("wait"))
+                            wait << it.item.n;
+                } else {
+                    QList<Insert::Phrase> items = j.items;
+                    wait = Insert::clean(p.orig, items, fast).waiting;
+                }
+                for (const Insert::Phrase &it : j.items)
+                    if (wait.contains(it.item.n))
+                        p.boxes << it.item.bbox;
+                return p;
+            }, [=](const QString &part, const QRect &rect, Comfy::Step st, double sec) { qwenTick(-1, part, rect, st, sec); },
+               cancel, [=](const QString &line) { post([=] { logRun(line); }); });
+            post([=] { m_qwenPiece.clear(); m_busyEta.clear(); emit busyChanged(); });
+            if (!why.isEmpty() && why != QLatin1String("Остановлено"))
+                post([=] { logRun(QStringLiteral("Qwen: общие листы не стёрлись — %1").arg(why), QStringLiteral("error")); });
+        }
         for (int idx = 0; idx < jobs.size(); ++idx) {
             if (cancel->load())
                 break;
@@ -655,11 +752,11 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
                 m_busyTitle = QStringLiteral("Стр. %1 из %2 · чистка").arg(j.page + 1).arg(pageCount);
                 emit busyChanged();
             });
-            const int state = lama->load();
+            const int state = qw.on ? 2 : lama->load();
             PageOut res = doPage(j, state == 2);
             if (cancel->load())
                 break;
-            const bool wait = res.waiting > 0 && state == 1 && res.doc.info["error"].toString().isEmpty();
+            const bool wait = !qw.on && res.waiting > 0 && state == 1 && res.doc.info["error"].toString().isEmpty();
             if (wait)
                 later << idx;
             finishPage(j, std::move(res), ++k, total, wait);

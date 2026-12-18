@@ -1044,6 +1044,8 @@ Window {
                 if (["qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install"].indexOf(App.devAction) < 0)
                     App.setSetting("comfy/url", App.env("TRANSBIK_DEV_COMFY_URL"))
                 if (App.env("TRANSBIK_DEV_MODEL_URL") !== "") App.setSetting("model/url", App.env("TRANSBIK_DEV_MODEL_URL"))
+                // qwen-install: распакован ComfyUI для Windows — его Python здесь не запустить, прогрев не нужен
+                if (App.devAction === "qwen-install") App.setSetting("comfy/prewarm", false)
                 Chapter.part = 0
                 Chapter.copyText(false)
                 Chapter.pasteAnswer(Chapter.devTranslateDemo(false))

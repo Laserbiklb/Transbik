@@ -111,7 +111,7 @@ qt_add_qml_module(Transbik2
         src/app/RecentModel.h src/app/RecentModel.cpp
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
-        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp src/app/ChapterQwen.cpp
+        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp src/app/ChapterQwen.cpp src/app/ChapterOutput.cpp
         src/app/Models.h src/app/Models.cpp src/app/ModelsQwen.cpp
         src/app/PhraseList.h src/app/PhraseList.cpp
         src/app/PageView.h src/app/PageView.cpp
@@ -145,6 +145,8 @@ qt_add_qml_module(Transbik2
         qml/controls/SettingsCard.qml
         qml/controls/SettingsRow.qml
         qml/controls/Note.qml
+        qml/controls/LimitNote.qml
+        qml/controls/FormatChips.qml
         qml/screens/StartScreen.qml
         qml/screens/ChapterCard.qml
         qml/screens/FolderPicker.qml
@@ -165,9 +167,12 @@ qt_add_qml_module(Transbik2
         qml/screens/SettingsWindow.qml
         qml/screens/SetClean.qml
         qml/screens/SetComfy.qml
+        qml/screens/SetOutput.qml
+        qml/screens/SetChapter.qml
         qml/screens/BrushPaint.qml
         qml/screens/QwenPiece.qml
         qml/screens/NoComfyDialog.qml
+        qml/screens/NewChapterDialog.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml

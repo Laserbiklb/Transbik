@@ -19,7 +19,7 @@ Window {
             { id: "clean", text: "Чистка и вставка", icon: Icons.eraser, words: "простые пузыри чистить сразу заливка текст поверх рисунка qwen lama лама умная заливка звуки вставка перевода" },
             { id: "translate", text: "Перевод", icon: Icons.bubble, words: "chatgpt часть страниц задание инструкция проверка ошибок словарь languagetool орфография" },
             { id: "", text: "Улучшение картинок", icon: Icons.wand },
-            { id: "", text: "Готовые файлы", icon: Icons.folder },
+            { id: "output", text: "Готовые файлы", icon: Icons.folder, words: "формат png jpg webp psd качество предел веса оригинал слой папка готово" },
             { id: "", text: "Водяной знак", icon: Icons.stamp }] },
         { name: "ПРОГРАММА", items: [
             { id: "view", text: "Вид и окно", icon: Icons.eye, words: "рамка окно windows заголовок масштаб язык тема" },
@@ -85,18 +85,28 @@ Window {
             placeholderText: "Найти настройку"
             Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; path: Icons.search; size: 15; color: Theme.faint }
         }
-        // Настройки открытой главы — появятся вместе с окном новой главы
+        // Настройки открытой главы (макет ChapterLang): выбрана — синяя рамка; глава не открыта — погашено
         Rectangle {
             id: chapterBox
             x: 12; y: 58; width: 216; height: 68
             radius: 10
-            color: Theme.raised
-            opacity: 0.45
+            readonly property bool on: win.section === "chapter"
+            color: cba.containsMouse && Chapter.isOpen && !on ? Theme.hover : Theme.raised
+            border.width: on ? 1.5 : 0
+            border.color: Theme.acc
+            opacity: Chapter.isOpen ? 1 : 0.45
             visible: search.text.trim().length === 0
+            activeFocusOnTab: Chapter.isOpen
+            Keys.onReturnPressed: if (Chapter.isOpen) win.section = "chapter"
+            Accessible.role: Accessible.PageTab
+            Accessible.name: "Открытая глава"
             TText { x: 12; y: 10; text: "ОТКРЫТАЯ ГЛАВА"; size: 11; w: 600; font.letterSpacing: 0.66; color: Theme.faint }
             TText { x: 12; y: 26; width: parent.width - 24; elide: Text.ElideRight; text: Chapter.isOpen ? Chapter.name : "Глава не открыта"; w: 600 }
             TText { x: 12; y: 44; text: "формат, язык, звуки, улучшение"; size: 12; color: Theme.faint }
+            MouseArea { id: cba; anchors.fill: parent; hoverEnabled: true; cursorShape: Chapter.isOpen ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: if (Chapter.isOpen) win.section = "chapter" }
         }
+        // глава закрылась, пока открыты её настройки — к «Сохранению»
+        Connections { target: Chapter; function onOpenChanged() { if (!Chapter.isOpen && win.section === "chapter") win.section = "save" } }
         // Список разделов прокручивается, если окно низкое: «Помощь» внизу всегда видна и ничем не перекрыта
         Flickable {
             y: chapterBox.visible ? 129 : 48
@@ -148,7 +158,7 @@ Window {
             Loader {
                 id: pageLoader
                 width: parent.width
-                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : win.section === "comfy" ? "SetComfy.qml" : "SetSave.qml"
+                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : win.section === "comfy" ? "SetComfy.qml" : win.section === "output" ? "SetOutput.qml" : win.section === "chapter" && Chapter.isOpen ? "SetChapter.qml" : "SetSave.qml"
                 onLoaded: if (item.hasOwnProperty("picker")) item.picker = picker
             }
         }

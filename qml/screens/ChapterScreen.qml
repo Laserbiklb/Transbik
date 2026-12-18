@@ -709,6 +709,18 @@ Item {
         onUseLama: { App.setSetting("clean/method", "lama"); root.startAll() }
         onCanceled: root.runStart()
     }
+    // новая глава: в каких форматах записывать готовые файлы (окно «Новая глава»)
+    NewChapterDialog { id: newChapter }
+    function askFormats() {
+        if (!Chapter.askFormats || newChapter.visible) return
+        // проверки других функций (--dev-action) открывают новые главы: окно само соглашается с прошлым выбором
+        if (App.devAction !== "" && !App.devAction.startsWith("new-chapter")) { Chapter.setOutput(Chapter.outputDefaultsMap(), false); return }
+        newChapter.open()
+    }
+    Connections { target: Chapter; function onOutputChanged() { root.askFormats() } }
+    Component.onCompleted: askFormats()
+    function newChapterShown() { return newChapter.visible }       // для проверки
+    function newChapterDialog() { return newChapter }
     function comfyAsking() { return comfyDialog.visible ? comfyDialog.kind : "" }     // для проверки (--dev-action qwen-…)
     function comfyAccept() { comfyDialog.accept() }
     function runStart() { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }

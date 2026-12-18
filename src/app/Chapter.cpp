@@ -177,6 +177,13 @@ QString Chapter::open(const QString &id, const QString &folder) {
         const QFileInfo fi(p);
         scanned << Project::Page{fi.fileName(), fi.size(), fi.lastModified().toMSecsSinceEpoch(), {}, {}};
     }
+    // новая глава (страниц в проекте ещё не было) — форматы готовых файлов спросит окно «Новая глава»;
+    // у глав, сделанных до выбора форматов, — умолчания, записываются в проект (дальше их не меняют настройки)
+    const bool fresh = m_project.pages().isEmpty();
+    m_askFormats = fresh && m_project.meta(QStringLiteral("output")).toString().isEmpty();
+    if (!fresh && m_project.meta(QStringLiteral("output")).toString().isEmpty())
+        m_project.setMeta(QStringLiteral("output"), QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(outputDefaults(m_settings).toMap())).toJson(QJsonDocument::Compact)));
+    emit outputChanged();
     const QList<Project::Page> rec = Project::reconcile(scanned, m_project.pages());
     m_project.setPages(rec);
     m_project.setMeta(QStringLiteral("folder"), folder);

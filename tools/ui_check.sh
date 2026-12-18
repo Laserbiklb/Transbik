@@ -6,12 +6,17 @@ T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
 export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
 # Перевод моделью — пробная модель на своём компьютере (как LM Studio), см. tools/fake_model.py
 python3 "$D/fake_model.py" 18734 >/dev/null 2>&1 & FAKE=$!; trap 'kill $FAKE 2>/dev/null' EXIT; sleep 0.5
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate settings-clean settings-comfy; do
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate settings-clean settings-comfy settings-output settings-chapter new-chapter; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
   [ -s "$T/shot_$a.png" ] || { echo "нет снимка: $a"; fail=1; }
 done
+# Окно «Новая глава»: выбор форматов и предела веса, запоминание, следующая новая глава, «Отмена»
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_newchapter-check.png" new-chapter-check "$T/home" 15000)
+echo "$out" | grep -q "new-chapter-ok" || { echo "СБОЙ: окно «Новая глава»"; echo "$out" | grep "new-chapter" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Шаг «Перевод»: части, вставка, правка, отмена, «съехал», запись и открытие заново
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_trcheck.png" translate-check "$T/home" 4000)
@@ -36,8 +41,16 @@ echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # (без умной заливки LaMa и без ComfyUI в папке проверки: фразы поверх рисунка ждут чистки)
 rm -rf "$T/home/models/lama" "$T/home/comfy" "$T/home/models/qwen" "$T/home/libs"
 python3 "$D/make_test_data.py" "$T" >/dev/null
-out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 50000)
+out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 150000)
 echo "$out" | grep -q "result-ok" || { echo "СБОЙ: шаг «Результат»"; echo "$out" | grep "result-check" | tail -5; fail=1; }
+# PSD с «Оригиналом» скрытым слоем (форматы главы): самый нижний слой «Оригинал», выключен
+python3 -c '
+import sys
+from psd_tools import PSDImage
+p = PSDImage.open(sys.argv[1]); l = list(p)
+assert l[0].name == "Оригинал" and not l[0].visible, [(x.name, x.visible) for x in l]
+assert l[1].name == "Чистая страница" and l[1].visible
+' "$T/Комиксы/Глава 12 · Дождь/Transbik/Готово/3.psd" || { echo "СБОЙ: в PSD нет «Оригинала» скрытым слоем"; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 for a in result:40000 result-running:6800 result-messages:40000; do
   python3 "$D/make_test_data.py" "$T" >/dev/null

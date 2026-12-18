@@ -1,4 +1,5 @@
 #pragma once
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
@@ -7,6 +8,7 @@
 #include "core/Project.h"
 #include "engine/CvLike.h"
 #include "engine/Layer.h"
+#include "engine/Export.h"
 #include "PhraseList.h"
 #include "core/ModelApi.h"
 #include <atomic>
@@ -92,6 +94,11 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
     Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
     Q_PROPERTY(QVariantList runLog READ runLog NOTIFY logChanged)                // ход работы: [{time, text, kind}], новые — в конце
+    // Форматы готовых файлов главы: png, jpg, webp, psd, jpgQuality, webpQuality, webpLossless, limitOn, limitMb, psdOriginal
+    Q_PROPERTY(QVariantMap output READ outputMap NOTIFY outputChanged)
+    // Глава только что создана: форматы ещё не выбраны (окно «Новая глава»)
+    Q_PROPERTY(bool askFormats READ askFormats NOTIFY outputChanged)
+    Q_PROPERTY(QString folderPath READ folderPath NOTIFY outputChanged)          // папка главы (как пишет Windows)
     Q_PROPERTY(int releaseCount READ releaseCount NOTIFY resultChanged)          // страниц, которые «Релиз» запишет заново
     Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)       // «Сообщения»: [{time, text, kind, hint}], новые — в начале
     Q_PROPERTY(bool messageError READ messageError NOTIFY messageChanged)        // сообщение внизу — об ошибке (красное)
@@ -173,11 +180,40 @@ public:
     Q_INVOKABLE QVariantMap phraseResultOf(int n) const;   // итог «Старт» для фразы n (для проверок)
     // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
     Q_INVOKABLE QString redraw(bool erase);
+    // «Переделать все страницы заново» (настройки главы): стереть и вставить перевод на всех страницах, даже готовых
+    Q_INVOKABLE QString redoAll();
+    Q_INVOKABLE QString fontName(const QString &kind) const;   // шрифт главы (dialog | sfx) — имя для показа
     // Показать страницу в выбранном виде: слои документа страницы поверх оригинала (элемент — PageView)
     Q_INVOKABLE void showLayers(QQuickItem *pageView);
     // «Релиз»: записать готовые файлы (новые и изменённые страницы) в папку комикса\Transbik\Готово. Пусто — началось
     Q_INVOKABLE QString release();
     int releaseCount() const;
+    // ---- Форматы готовых файлов (ChapterOutput.cpp) ----
+    struct Output {
+        bool png = true, jpg = false, webp = false, psd = true;
+        int jpgQuality = 90, webpQuality = 90;
+        bool webpLossless = false;
+        bool limitOn = false;
+        double limitMb = 5;             // предел веса файла, МБ
+        bool psdOriginal = false;       // в PSD — «Оригинал» скрытым слоем
+        QVariantMap toMap() const;
+        static Output fromMap(const QVariantMap &m);
+        static Output fromMap(const QVariantMap &m, const Output &base);
+        QList<Export::Options> formats() const;   // PNG, JPG, WebP — с пределом веса
+    };
+    static Output outputDefaults(Settings *s);    // умолчания для новых глав (настройки «Готовые файлы»)
+    Output output() const;
+    QVariantMap outputMap() const { return output().toMap(); }
+    bool askFormats() const { return isOpen() && m_askFormats; }
+    QString folderPath() const { return QDir::toNativeSeparators(m_folder); }
+    // Форматы этой главы; remember — ещё и умолчанием для новых глав (окно «Новая глава» предлагает прошлый выбор)
+    Q_INVOKABLE void setOutput(const QVariantMap &m, bool remember = false);
+    Q_INVOKABLE QVariantMap outputDefaultsMap() const { return outputDefaults(m_settings).toMap(); }
+    Q_INVOKABLE QStringList readyFiles() const;
+    Q_INVOKABLE void openReadyDir() const;        // «Папка с готовыми»: «Готово» в Проводнике (нет — создать)
+    // Предел веса: сжать страницы главы (оригиналы) в выбранных форматах с пределом и сравнить с файлом без предела —
+    // в фоне; ответ — limitEstimated({total, slight, strong}: сколько страниц станут немного / заметно хуже)
+    Q_INVOKABLE void estimateLimit(const QVariantMap &output);   // что лежит в «Готово» (имена файлов)
     QString readyDir() const;
     bool canRedo() const { return !m_redo.isEmpty() && !m_busy; }
 
@@ -287,6 +323,8 @@ signals:
     void methodChanged();
     void findMarkChanged();
     void viewChanged();
+    void outputChanged();
+    void limitEstimated(const QVariantMap &result);
     void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
     void brushWorkingChanged();
     void brushDone();       // все мазки посчитаны и на странице
@@ -463,6 +501,10 @@ private:
     void setWarm(const QString &s) { if (m_warm != s) { m_warm = s; emit warmChanged(); } }
     QString warmKey(const QwenSetup &q) const;
     QTimer m_warmTimer;
+    bool m_askFormats = false;
+    quint64 m_limitJob = 0;
+    struct LimitCache;
+    std::shared_ptr<LimitCache> m_limitCache;
     QString m_warm, m_warmKey, m_warmFailKey;
     bool m_warming = false;
     std::shared_ptr<std::atomic_bool> m_warmCancel, m_warmQuit;

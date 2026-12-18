@@ -812,6 +812,26 @@ Window {
                 Chapter.undo()   // перевод фразы 12
                 ok(!Chapter.pageResult.stale && Chapter.toStart === waitPages, "без перевода 12 страница снова как после «Старт»")
                 ok(Chapter.save(), "проект не записался")
+                // форматы главы: JPG, WebP без потерь, PSD с «Оригиналом» скрытым слоем, без PNG; предел веса 50 КБ
+                ok(Chapter.output.png && Chapter.output.psd && !Chapter.output.jpg, "форматы по умолчанию не PNG + PSD: " + JSON.stringify(Chapter.output))
+                Chapter.setOutput({ png: false, jpg: true, jpgQuality: 80, webp: true, webpLossless: true, psd: true, psdOriginal: true, limitOn: true, limitMb: 0.05 })
+                ok(Chapter.releaseCount > 0, "сменили форматы — «Релиз» должен переписать страницы")
+                ok(Chapter.release() === "", "«Релиз» не начался")
+            } else if (n === 4) {
+                const f = Chapter.readyFiles()
+                ok(f.indexOf("1.jpg") >= 0 && f.indexOf("1.webp") >= 0 && f.indexOf("3.psd") >= 0, "в «Готово» нет новых форматов: " + f.join(" "))
+                ok(f.filter(x => x.endsWith(".png")).length === 0, "PNG выключен, а файлы остались: " + f.join(" "))
+                ok(f.indexOf("11.psd") < 0 && f.indexOf("12.psd") < 0 && f.indexOf("11.jpg") >= 0, "у страниц без текста — картинка без PSD: " + f.join(" "))
+                let lim = false
+                for (const l of Chapter.runLog) if (l.text.indexOf("Предел веса: качество немного упало на стр. 1 (JPG)") === 0) lim = true
+                ok(lim, "нет предупреждения о пределе веса")
+                ok(Chapter.releaseCount === 0, "после «Релиз» осталось: " + Chapter.releaseCount)
+                // «Переделать все страницы заново» (настройки главы): все 12 стр., даже готовые
+                ok(Chapter.redoAll() === "", "«Переделать все страницы заново» не началось")
+            } else if (n === 5) {
+                let all = false
+                for (const l of Chapter.runLog) if (l.text === "«Переделать все страницы»: 12 стр. из 12 нужно сделать") all = true
+                ok(all, "«Переделать все страницы заново» — не все страницы")
                 App.devLog("Проверка шага «Результат»" + (bad ? " [result-bad]" : " [result-ok]"))
                 stop()
             }
@@ -1107,6 +1127,52 @@ Window {
         }
     }
 
+    // Окно «Новая глава» (форматы готовых файлов): new-chapter — снимок (предел веса включён, оценка показана);
+    // new-chapter-check — выбор JPG и предела, «Дальше» — форматы у главы и запомнены; следующая новая глава
+    // предлагает прошлый выбор; «Отмена» — глава с прошлым выбором
+    Timer {
+        id: devNewChapter
+        interval: 200; repeat: true
+        property int n: 0
+        property bool bad: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("new-chapter: не прошло — " + what) } }
+        onTriggered: {
+            const d = chapterScreen.newChapterDialog()
+            if (n === 0) {
+                if (!d.visible) return
+                ok(d.o.png && d.o.psd && !d.o.jpg && !d.o.webp, "по умолчанию не PNG + PSD: " + JSON.stringify(d.o))
+                d.set("limitOn", true)
+                d.set("limitMb", 0.1)
+                if (App.devAction === "new-chapter") { stop(); return }
+                d.set("jpg", true)
+                d.set("psd", false)
+                n = 1
+                return
+            }
+            if (n === 1) {
+                if (d.est.total === undefined) return
+                ok(d.est.total === Chapter.pageCount && d.est.slight + d.est.strong > 0, "оценка предела 0,1 МБ: " + JSON.stringify(d.est))
+                d.accept()
+                const o = Chapter.output
+                ok(!d.visible && o.png && o.jpg && !o.psd && o.limitOn && Math.abs(o.limitMb - 0.1) < 1e-6, "форматы главы после «Дальше»: " + JSON.stringify(o))
+                ok(App.setting("output/jpg", false) === true && App.setting("output/psd", true) === false, "выбор не запомнился для новых глав")
+                ok(!Chapter.askFormats, "окно ещё должно было бы спрашивать")
+                Recent.openAt(1)
+                n = 2
+                return
+            }
+            if (n === 2) {
+                if (!d.visible) return
+                ok(d.o.jpg && !d.o.psd && d.o.limitOn, "следующая новая глава не предлагает прошлый выбор: " + JSON.stringify(d.o))
+                d.set("webp", true)
+                d.cancel()
+                ok(Chapter.output.jpg && !Chapter.output.webp, "«Отмена» — глава с прошлым выбором: " + JSON.stringify(Chapter.output))
+                App.devLog("Проверка окна «Новая глава»" + (bad ? " [new-chapter-bad]" : " [new-chapter-ok]"))
+                stop()
+            }
+        }
+    }
+
     // Проверка настроек «ComfyUI и Qwen» (TRANSBIK_DEV_OWNDIR — папка с файлами для проверки, см. ui_check.sh):
     // settings-comfy-pick — своё окно выбора файла модели (снимок); settings-comfy-own — «Взять модели у другого
     // ComfyUI…», «Свой workflow…» (годный и негодные), «Указать свою модель…» (взята, выбрана, «Убрать»)
@@ -1170,17 +1236,22 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "qwen-warm", "qwen-warm-stop", "qwen-close", "settings-comfy"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "qwen-warm", "qwen-warm-stop", "qwen-close", "settings-comfy", "settings-output", "settings-chapter", "new-chapter", "new-chapter-check"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
+        // снимки «Готовые файлы» и «Открытая глава»: предел веса включён — видна оценка по страницам главы
+        if (App.devAction === "settings-output") { App.setSetting("output/limitOn", true); App.setSetting("output/limitMb", 0.1); App.setSetting("output/jpg", true) }
+        if (App.devAction === "settings-chapter") Chapter.setOutput({ limitOn: true, limitMb: 0.1, jpg: true })
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
-                                       : App.devAction === "settings-clean" ? "clean" : App.devAction.startsWith("settings-comfy") ? "comfy" : "save")
+                                       : App.devAction === "settings-clean" ? "clean" : App.devAction.startsWith("settings-comfy") ? "comfy"
+                                       : App.devAction === "settings-output" ? "output" : App.devAction === "settings-chapter" ? "chapter" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction.startsWith("result")) devResult.start()
         if (App.devAction.startsWith("lama-")) devLama.start()
         if (App.devAction.startsWith("qwen-")) devQwen.start()
         if (App.devAction === "settings-comfy-own" || App.devAction === "settings-comfy-pick") devComfySet.start()
+        if (App.devAction.startsWith("new-chapter")) devNewChapter.start()
         if (App.devAction.startsWith("brush")) devBrush.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()

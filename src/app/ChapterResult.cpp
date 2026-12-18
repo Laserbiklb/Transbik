@@ -335,6 +335,18 @@ QString Chapter::start() {
     return runStart(pages, false, false, QStringLiteral("«Старт»"));
 }
 
+QString Chapter::redoAll() {
+    QList<int> pages;
+    for (int i = 0; i < m_pages.size(); ++i)
+        pages << i;
+    return runStart(pages, true, true, QStringLiteral("«Переделать все страницы»"));
+}
+
+QString Chapter::fontName(const QString &kind) const {
+    const QString f = fontFor(kind);
+    return f.isEmpty() ? QStringLiteral("стандартный") : QFileInfo(f).completeBaseName();
+}
+
 QString Chapter::redraw(bool erase) {
     return runStart({m_page}, erase, true, erase ? QStringLiteral("«Стереть заново»") : QStringLiteral("«Перерисовать»"));
 }
@@ -903,7 +915,8 @@ Chapter::ReleasePlan Chapter::releasePlan() const {
     for (const Project::Exported &e : m_project.exported())
         rp.records << Release::Record{e.pid, e.ext, e.file, e.stamp};
     const QStringList onDisk = QDir(readyDir()).entryList(QDir::Files);
-    rp.plan = Release::plan(pages, {Export::Options{}}, rp.records, onDisk, true);
+    const Output o = output();
+    rp.plan = Release::plan(pages, o.formats(), rp.records, onDisk, o.psd, o.psdOriginal ? QStringLiteral("original") : QString());
     return rp;
 }
 
@@ -947,15 +960,22 @@ QString Chapter::release() {
     m_busyTotal = int(rp.plan.writes.size());
     setBusy(true, QStringLiteral("Записываю готовые файлы…"));
     logRun(QStringLiteral("Готовые файлы: %1 стр. записать заново").arg(rp.plan.pagesToWrite));
-    // слои страницы для готовой картинки и PSD (без оригинала: чистая страница закрывает его целиком)
-    auto layersOf = [docs, blobs](const QString &pid, QSize *size) {
+    // слои страницы для готовой картинки и PSD (без оригинала: чистая страница закрывает его целиком;
+    // в PSD — по галочке «Оригинал скрытым слоем»)
+    auto layersOf = [docs, blobs](const QString &pid, QSize *size, bool withOriginal = false) {
         std::vector<Layer> out;
         PageDoc::Doc doc;
         if (!PageDoc::parse(docs->value(pid), [blobs](const QByteArray &k) { return blobs->value(k); }, doc))
             return out;
         *size = doc.size;
         for (Layer &l : doc.layers)
-            if (l.role != QLatin1String("original")) {
+            if (l.role == QLatin1String("original")) {
+                if (withOriginal) {
+                    l.name = QStringLiteral("Оригинал");
+                    l.visible = false;
+                    out.push_back(std::move(l));
+                }
+            } else {
                 if (l.role == QLatin1String("clean"))
                     l.name = QStringLiteral("Чистая страница");
                 out.push_back(std::move(l));
@@ -983,9 +1003,10 @@ QString Chapter::release() {
             return orig;
         return Compositor::flatten(layers, size, Qt::transparent, 1);
     };
-    Release::RenderPsd renderPsd = [docs, original, layersOf](const QString &pid, QString *error) {
+    const bool psdOriginal = output().psdOriginal;
+    Release::RenderPsd renderPsd = [docs, original, layersOf, psdOriginal](const QString &pid, QString *error) {
         QSize size;
-        const std::vector<Layer> layers = layersOf(pid, &size);
+        const std::vector<Layer> layers = layersOf(pid, &size, psdOriginal);
         if (layers.empty()) {
             if (error)
                 *error = QStringLiteral("нет слоёв страницы");
@@ -1013,6 +1034,21 @@ QString Chapter::release() {
             setBusy(false);
             for (const QString &e : out.errors)
                 logRun(QStringLiteral("Готовые файлы: ") + e, QStringLiteral("error"));
+            // предел веса испортил качество: каких страниц и насколько (сравнение с файлом без предела)
+            QStringList slight, strong;
+            for (const Release::FileResult &f : out.files) {
+                if (!f.ok || f.psd)
+                    continue;
+                const QString n = QStringLiteral("%1 (%2)").arg(f.number).arg(Export::extension(f.format).toUpper());
+                if (f.loss == Export::Loss::Strong || !f.fits)
+                    strong << n;
+                else if (f.loss == Export::Loss::Slight)
+                    slight << n;
+            }
+            if (!strong.isEmpty())
+                logRun(QStringLiteral("Предел веса: качество сильно упало на стр. %1 — подними предел").arg(strong.join(QStringLiteral(", "))), QStringLiteral("warn"));
+            if (!slight.isEmpty())
+                logRun(QStringLiteral("Предел веса: качество немного упало на стр. %1").arg(slight.join(QStringLiteral(", "))), QStringLiteral("warn"));
             QString text = QStringLiteral("Готовые файлы: записано %1 %2 за %3").arg(out.written)
                                .arg(Translation::plural(out.written, QStringLiteral("файл"), QStringLiteral("файла"), QStringLiteral("файлов")))
                                .arg(secondsText(timer.elapsed() / 1000.0));

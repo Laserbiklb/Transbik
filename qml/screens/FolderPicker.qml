@@ -2,37 +2,58 @@ import QtQuick
 import QtQuick.Effects
 import Transbik
 
-// Своё окно выбора папки с главой (системное окно Windows не показывается).
+// Своё окно выбора (системное окно Windows не показывается): папка с главой, любая папка или файл.
+// ask() — открыть для другого выбора: заголовок, «folder» или «file», расширения файлов, надпись кнопки,
+// где запомнить папку, и что сделать с выбранным.
 FocusScope {
     id: root
     property string title: "Открыть папку с главой"
+    property string mode: "chapter"          // chapter | folder | file
+    property var exts: []                    // для file: ["gguf", "safetensors"]
+    property string okText: "Открыть главу"
+    property string memoryKey: "picker/folder"
+    property var callback: null
     property string selPath
     property string selName
     property int selPictures: 0
+    property bool selFile: false
+    property string selSize
     signal chosen(string folder)
     anchors.fill: parent
     visible: false
     z: 90
 
-    // Что откроется по кнопке: выбранная плитка, а без неё — сама открытая папка, если в ней есть картинки
-    readonly property string target: selPath.length > 0 ? (selPictures > 0 ? selPath : "") : (fb.herePictures > 0 ? fb.path : "")
+    // Что выберется по кнопке. Глава: выбранная плитка, а без неё — сама открытая папка, если в ней есть картинки.
+    // Папка: выбранная плитка, а без неё — открытая папка. Файл: только выбранный файл.
+    readonly property string target: mode === "file" ? (selFile ? selPath : "")
+        : mode === "folder" ? (selPath.length > 0 ? selPath : fb.path)
+        : selPath.length > 0 ? (selPictures > 0 ? selPath : "") : (fb.herePictures > 0 ? fb.path : "")
 
-    FolderBrowser { id: fb; onPathChanged: root.clearSelection() }
+    FolderBrowser { id: fb; chapters: root.mode === "chapter"; exts: root.mode === "file" ? root.exts : []; onPathChanged: root.clearSelection() }
 
     function open() {
         clearSelection()
-        fb.start(App.setting("picker/folder", ""))
+        fb.start(App.setting(memoryKey, ""))
         visible = true
         grid.forceActiveFocus()
     }
-    function close() { visible = false }
-    function clearSelection() { selPath = ""; selName = ""; selPictures = 0; grid.currentIndex = -1 }
+    function ask(t, m, e, ok, key, cb) {
+        title = t; mode = m; exts = e || []; okText = ok; memoryKey = key; callback = cb
+        open()
+    }
+    function close() {
+        visible = false
+        // в следующий раз — снова глава
+        title = "Открыть папку с главой"; mode = "chapter"; exts = []; okText = "Открыть главу"; memoryKey = "picker/folder"; callback = null
+    }
+    function clearSelection() { selPath = ""; selName = ""; selPictures = 0; selFile = false; selSize = ""; grid.currentIndex = -1 }
     function accept() {
         if (target.length === 0) return
-        if (fb.path.length > 0) App.setSetting("picker/folder", fb.path)
-        const t = target
+        if (fb.path.length > 0) App.setSetting(memoryKey, fb.path)
+        const t = target, cb = callback, wasChapter = mode === "chapter"
         close()
-        chosen(t)
+        if (cb) cb(t)
+        else if (wasChapter) chosen(t)
     }
     Keys.onEscapePressed: close()
 
@@ -132,7 +153,7 @@ FocusScope {
                 MouseArea { id: pa; anchors.fill: parent; hoverEnabled: true; onClicked: pl.clicked() }
             }
             Repeater { model: fb.places; Place { required property var modelData; label: modelData.name; current: fb.path === modelData.path; onClicked: fb.open(modelData.path) } }
-            Place { label: "Недавние главы"; current: fb.path.length === 0; onClicked: fb.openRecent() }
+            Place { visible: root.mode === "chapter"; label: "Недавние главы"; current: fb.path.length === 0; onClicked: fb.openRecent() }
             Item { width: 200; height: 17; Rectangle { x: 12; y: 8; width: 176; height: 1; color: Theme.line } }
             Repeater { model: fb.drives; Place { required property var modelData; label: modelData.name; indent: 13; icon: "M3 14 L21 14 L21 19 L3 19 Z M5 14 L7 6 L17 6 L19 14 M17 16.5 L17.01 16.5"; current: fb.path === modelData.path; onClicked: fb.open(modelData.path) } }
         }
@@ -153,8 +174,14 @@ FocusScope {
             boundsBehavior: Flickable.StopAtBounds
             highlightFollowsCurrentItem: false
             onCurrentItemChanged: if (currentItem) currentItem.select()
-            Keys.onReturnPressed: currentItem && currentItem.pictures === 0 ? fb.open(currentItem.path) : root.accept()
-            Keys.onEnterPressed: currentItem && currentItem.pictures === 0 ? fb.open(currentItem.path) : root.accept()
+            Keys.onReturnPressed: enter()
+            Keys.onEnterPressed: enter()
+            // Enter: глава — в папку без картинок войти, иначе открыть; папка — войти; файл — выбрать
+            function enter() {
+                if (!currentItem) return root.accept()
+                if (currentItem.isFile || (root.mode === "chapter" && currentItem.pictures > 0)) return root.accept()
+                fb.open(currentItem.path)
+            }
             delegate: Item {
                 id: tile
                 required property int index
@@ -163,8 +190,9 @@ FocusScope {
                 required property int pictures
                 required property string subtitle
                 required property var thumbs
+                required property bool isFile
                 readonly property bool sel: root.selPath === path
-                function select() { root.selPath = path; root.selName = name; root.selPictures = pictures }
+                function select() { root.selPath = path; root.selName = name; root.selPictures = pictures; root.selFile = isFile; root.selSize = isFile ? subtitle : "" }
                 width: grid.cellWidth; height: grid.cellHeight
                 Rectangle {
                     anchors.fill: parent; anchors.margins: 6
@@ -187,24 +215,25 @@ FocusScope {
                                 }
                             }
                         }
-                        Icon { anchors.centerIn: parent; visible: tile.thumbs.length === 0; path: Icons.folder; size: 34; stroke: 1.3; color: Theme.faint }
+                        Icon { anchors.centerIn: parent; visible: tile.thumbs.length === 0; path: tile.isFile ? Icons.file : Icons.folder; size: 34; stroke: 1.3; color: tile.isFile ? Theme.acc : Theme.faint }
                     }
                     TText { x: 10; y: parent.height - 10 - 14 - 8 - 16; width: parent.width - 20; height: 16; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; text: tile.name; size: 12; w: 600 }
-                    TText { x: 10; y: parent.height - 10 - 14; width: parent.width - 20; horizontalAlignment: Text.AlignHCenter; text: tile.subtitle; size: 11; color: tile.pictures > 0 ? Theme.acc : Theme.faint }
+                    TText { x: 10; y: parent.height - 10 - 14; width: parent.width - 20; horizontalAlignment: Text.AlignHCenter; text: tile.subtitle; size: 11; color: tile.pictures > 0 && root.mode === "chapter" ? Theme.acc : Theme.faint }
                 }
                 MouseArea {
                     id: ta
                     anchors.fill: parent; anchors.margins: 6
                     hoverEnabled: true
                     onClicked: { grid.currentIndex = tile.index; tile.select(); grid.forceActiveFocus() }
-                    onDoubleClicked: fb.open(tile.path)
+                    onDoubleClicked: tile.isFile ? root.accept() : fb.open(tile.path)
                 }
             }
             TText {
                 anchors.centerIn: parent
                 visible: grid.count === 0 && !fb.loading
                 color: Theme.faint
-                text: fb.filter.length > 0 ? "Ничего не найдено" : "Папок нет"
+                text: fb.filter.length > 0 ? "Ничего не найдено"
+                    : root.mode === "file" ? "Нет папок и файлов " + root.exts.map(e => "." + e).join(", ") : "Папок нет"
             }
         }
 
@@ -215,17 +244,24 @@ FocusScope {
             Rectangle { width: parent.width; height: 1; color: Theme.line }
             Row {
                 x: 16; anchors.verticalCenter: parent.verticalCenter
-                visible: root.selPath.length > 0 || fb.herePictures > 0
+                visible: root.mode === "chapter" && (root.selPath.length > 0 || fb.herePictures > 0)
                 TText { text: "Выбрано: "; color: Theme.dim }
                 TText { text: root.selPath.length > 0 ? root.selName : fb.hereName; w: 700 }
                 TText { text: " · " + fb.picturesText(root.selPath.length > 0 ? root.selPictures : fb.herePictures); color: Theme.dim }
+            }
+            Row {
+                x: 16; anchors.verticalCenter: parent.verticalCenter
+                visible: root.mode !== "chapter" && root.target.length > 0
+                TText { text: "Выбрано: "; color: Theme.dim }
+                TText { text: root.selPath.length > 0 ? root.selName : fb.hereName; w: 700 }
+                TText { visible: root.selSize.length > 0; text: " · " + root.selSize; color: Theme.dim }
             }
             Row {
                 anchors.right: parent.right; anchors.rightMargin: 16
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 10
                 TButton { text: "Отмена"; onClicked: root.close() }
-                TButton { kind: "primary"; text: "Открыть главу"; on: root.target.length > 0; onClicked: root.accept() }
+                TButton { kind: "primary"; text: root.okText; on: root.target.length > 0; onClicked: root.accept() }
             }
         }
     }

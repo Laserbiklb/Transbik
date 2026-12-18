@@ -36,6 +36,7 @@ Window {
         return q.length === 0 || item.text.toLowerCase().indexOf(q) >= 0 || (item.words || "").indexOf(q) >= 0
     }
     property Window mainWindow
+    readonly property alias picker: picker
     // «Свернуть» у настроек — не на панель задач: окно прячется, а в главном окне внизу слева остаётся плашка
     // «Настройки»; щелчок по ней возвращает окно. (Windows сама свернула бы привязанное окно в полоску,
     // которую обрезает край экрана и по щелчку которой открывается системное меню.)
@@ -49,7 +50,7 @@ Window {
         if (!visible) App.placeWindow(win, "settingsWindow", 1440, 900, mainWindow)
         raise(); requestActivate()
     }
-    Shortcut { sequences: ["Esc"]; onActivated: win.close() }
+    Shortcut { sequences: ["Esc"]; enabled: !picker.visible; onActivated: win.close() }
 
     TitleBar { id: titleBar; window: win; width: parent.width; plainTitle: "Настройки"; minimize: () => win.park() }
 
@@ -148,7 +149,11 @@ Window {
                 id: pageLoader
                 width: parent.width
                 source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : win.section === "comfy" ? "SetComfy.qml" : "SetSave.qml"
+                onLoaded: if (item.hasOwnProperty("picker")) item.picker = picker
             }
         }
     }
+
+    // Своё окно выбора папки или файла (разделу «ComfyUI и Qwen»)
+    FolderPicker { id: picker }
 }

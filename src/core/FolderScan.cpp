@@ -29,11 +29,29 @@ QList<FolderInfo> subfolders(const QString &folder) {
     return out;
 }
 
+QList<FolderInfo> files(const QString &folder, const QStringList &exts) {
+    QList<FolderInfo> out;
+    const auto list = QDir(folder).entryInfoList(QDir::Files | QDir::Readable);
+    for (const QFileInfo &fi : list) {
+        if (fi.isHidden() || !exts.contains(fi.suffix(), Qt::CaseInsensitive))
+            continue;
+        FolderInfo f;
+        f.path = fi.absoluteFilePath();
+        f.name = fi.fileName();
+        f.modifiedMs = fi.lastModified().toMSecsSinceEpoch();
+        f.isFile = true;
+        f.bytes = fi.size();
+        out << f;
+    }
+    return out;
+}
+
 void sort(QList<FolderInfo> &list, Sort by) {
     if (by == ByDate)
         std::stable_sort(list.begin(), list.end(), [](const FolderInfo &a, const FolderInfo &b) { return a.modifiedMs > b.modifiedMs; });
     else
         std::sort(list.begin(), list.end(), [](const FolderInfo &a, const FolderInfo &b) { return naturalLess(a.name, b.name); });
+    std::stable_partition(list.begin(), list.end(), [](const FolderInfo &f) { return !f.isFile; });
 }
 
 QList<FolderInfo> filtered(const QList<FolderInfo> &list, const QString &text) {
@@ -55,7 +73,15 @@ QString picturesText(int n) {
     return QStringLiteral("%1 %2").arg(n).arg(QString::fromUtf8(w));
 }
 
+QString sizeText(qint64 bytes) {
+    if (bytes >= 1000LL * 1000 * 1000)
+        return QString::number(bytes / 1e9, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')) + QStringLiteral(" ГБ");
+    return QStringLiteral("%1 МБ").arg(qMax<qint64>(1, qRound64(bytes / 1e6)));
+}
+
 QString subtitle(const FolderInfo &f) {
+    if (f.isFile)
+        return sizeText(f.bytes);
     if (f.pictures > 0)
         return picturesText(f.pictures);
     return f.hasFolders ? QStringLiteral("папки внутри") : QStringLiteral("нет картинок");

@@ -34,6 +34,8 @@ QJsonObject buildPrompt(const QString &folder, const QString &subfolder, const S
 // Нет узлов «Страницы из папки» и «Сохранить в папку» — пусто и error.
 QJsonObject patchExported(const QJsonObject &api, const QString &folder, const QString &subfolder, qint64 seed, int resolution,
                           QString *error);
+// Проверить файл своего workflow перед тем, как взять его: пусто — годится (api — он сам), иначе что не так
+QString checkExported(const QByteArray &json, QJsonObject *api);
 // Ответ ComfyUI с ошибкой — понятным текстом (сообщение и ошибки узлов)
 QString formatError(const QByteArray &body);
 

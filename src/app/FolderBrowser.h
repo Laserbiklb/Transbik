@@ -20,8 +20,11 @@ class FolderBrowser : public QAbstractListModel {
     Q_PROPERTY(QString hereName READ hereName NOTIFY pathChanged)
     Q_PROPERTY(QVariantList places READ places CONSTANT)
     Q_PROPERTY(QVariantList drives READ drives NOTIFY pathChanged)
+    // Что выбираем: главу (у папок — сколько картинок) или любую папку; exts — ещё и файлы с этими расширениями
+    Q_PROPERTY(bool chapters MEMBER m_chapters NOTIFY modeChanged)
+    Q_PROPERTY(QStringList exts MEMBER m_exts NOTIFY modeChanged)
 public:
-    enum Role { NameRole = Qt::UserRole + 1, PathRole, PicturesRole, SubtitleRole, ThumbsRole };
+    enum Role { NameRole = Qt::UserRole + 1, PathRole, PicturesRole, SubtitleRole, ThumbsRole, IsFileRole };
     explicit FolderBrowser(QObject *parent = nullptr);
 
     int rowCount(const QModelIndex & = {}) const override { return int(m_view.size()); }
@@ -55,6 +58,7 @@ signals:
     void filterChanged();
     void sortChanged();
     void loadingChanged();
+    void modeChanged();
 
 private:
     void go(const QString &path, bool remember);
@@ -63,6 +67,8 @@ private:
     QStringList m_back, m_forward;
     QString m_filter;
     int m_sort = 0;
+    bool m_chapters = true;
+    QStringList m_exts;
     bool m_loading = false;
     quint64 m_scan = 0;
     FolderInfo m_here;

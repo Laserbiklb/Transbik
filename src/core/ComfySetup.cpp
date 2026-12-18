@@ -152,7 +152,47 @@ qint64 freeBytes(const QString &path) {
 
 // ---------------------------------------------------------------- модели у другого ComfyUI
 
-QStringList legacyModelDirs() {
+namespace {
+bool hasModelFolders(const QDir &d) {
+    for (const char *s : {"diffusion_models", "unet", "text_encoders", "clip", "vae"})
+        if (QFileInfo(d.filePath(QString::fromLatin1(s))).isDir())
+            return true;
+    return false;
+}
+}
+
+QStringList modelsDirsOf(const QString &folder) {
+    QStringList out;
+    if (folder.isEmpty())
+        return out;
+    const QDir d(folder);
+    if (QFileInfo::exists(d.filePath(QStringLiteral("main.py")))) {
+        // ComfyUI Desktop держит модели в ComfyUI-Shared на уровень-другой выше
+        for (const QString &up : {QStringLiteral("../../.."), QStringLiteral("../.."), QStringLiteral("..")}) {
+            const QString shared = QDir::cleanPath(d.filePath(up + QStringLiteral("/ComfyUI-Shared/models")));
+            if (QFileInfo(shared).isDir()) {
+                out << shared;
+                break;
+            }
+        }
+    }
+    // папка ComfyUI (или portable: внутри ещё ComfyUI) — её models; или сама папка models
+    for (const QString &sub : {QStringLiteral("models"), QStringLiteral("ComfyUI/models")}) {
+        const QString m = QDir::cleanPath(d.filePath(sub));
+        if (QFileInfo(m).isDir() && !out.contains(m))
+            out << m;
+    }
+    if (out.isEmpty() && hasModelFolders(d))
+        out << QDir::cleanPath(d.absolutePath());
+    return out;
+}
+
+QStringList legacyModelDirs(const QStringList &extra) {
+    QStringList out;
+    for (const QString &e : extra)
+        for (const QString &m : modelsDirsOf(e))
+            if (!out.contains(m))
+                out << m;
     QStringList cands;
 #ifdef Q_OS_WIN
     for (const char d : QByteArrayLiteral("CDEFG")) {
@@ -165,23 +205,13 @@ QStringList legacyModelDirs() {
 #endif
     cands << QDir::home().filePath(QStringLiteral("Documents/ComfyUI")) << QDir::home().filePath(QStringLiteral("ComfyUI"));
     const QString own = QDir::cleanPath(QDir(ComfyServer::ownDir()).absolutePath());
-    QStringList out;
     for (const QString &c : cands) {
         const QDir d(c);
         if (!QFileInfo::exists(d.filePath(QStringLiteral("main.py"))) || QDir::cleanPath(QFileInfo(d.absolutePath()).absolutePath()) == own)
             continue;
-        // ComfyUI Desktop держит модели в ComfyUI-Shared на уровень-другой выше
-        for (const QString &up : {QStringLiteral("../../.."), QStringLiteral("../.."), QStringLiteral("..")}) {
-            const QString shared = QDir::cleanPath(d.filePath(up + QStringLiteral("/ComfyUI-Shared/models")));
-            if (QFileInfo(shared).isDir()) {
-                if (!out.contains(shared))
-                    out << shared;
-                break;
-            }
-        }
-        const QString m = QDir::cleanPath(d.filePath(QStringLiteral("models")));
-        if (QFileInfo(m).isDir() && !out.contains(m))
-            out << m;
+        for (const QString &m : modelsDirsOf(c))
+            if (!out.contains(m))
+                out << m;
     }
     return out;
 }
@@ -204,9 +234,7 @@ QString findLegacy(const QStringList &roots, const QString &folder, const QStrin
 
 int adopt(const QList<Download::File> &files, const QStringList &roots, const std::function<void(qint64, qint64, QString)> &progress,
           const std::shared_ptr<std::atomic_bool> &cancel, QString *error) {
-    struct Item { QString src, dst; qint64 size; };
-    QList<Item> todo;
-    qint64 total = 0;
+    QList<Copy> todo;
     for (const Download::File &f : files) {
         const QString dst = QDir(Paths::modelsDir()).filePath(f.rel);
         if (QFileInfo(dst).isFile())
@@ -218,12 +246,19 @@ int adopt(const QList<Download::File> &files, const QStringList &roots, const st
         // тот же файл, что закреплён (по размеру; содержимое проверить можно только чтением всех гигабайт)
         if (f.size > 0 && sz != f.size)
             continue;
-        todo << Item{src, dst, sz};
-        total += sz;
+        todo << Copy{src, dst, sz};
     }
+    return linkOrCopy(todo, progress, cancel, error);
+}
+
+int linkOrCopy(const QList<Copy> &todo, const std::function<void(qint64, qint64, QString)> &progress,
+               const std::shared_ptr<std::atomic_bool> &cancel, QString *error) {
+    qint64 total = 0;
+    for (const Copy &it : todo)
+        total += it.size;
     int n = 0;
     qint64 done = 0;
-    for (const Item &it : todo) {
+    for (const Copy &it : todo) {
         QDir().mkpath(QFileInfo(it.dst).absolutePath());
 #ifdef Q_OS_WIN
         const bool linked = CreateHardLinkW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(it.dst).utf16()),

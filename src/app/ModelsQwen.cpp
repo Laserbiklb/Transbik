@@ -1,5 +1,6 @@
 // ComfyUI и Qwen: установка своего ComfyUI и модели Qwen по этапам — в общей очереди скачиваний (полоса внизу окна).
 #include "Models.h"
+#include "core/Comfy.h"
 #include "core/ComfyServer.h"
 #include "core/ComfySetup.h"
 #include "core/Paths.h"
@@ -7,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QStorageInfo>
 #include <QtConcurrent>
 
@@ -27,6 +29,44 @@ QString sevenZipPath(const QString &libs) {
 }
 
 QString Models::libsDir() const { return QDir(Paths::programDir()).filePath(QStringLiteral("libs")); }
+
+QStringList Models::qwenRoots() const {
+    const QString other = m_settings ? m_settings->value(QStringLiteral("comfy/other")).toString() : QString();
+    return ComfySetup::legacyModelDirs(other.isEmpty() ? QStringList() : QStringList{other});
+}
+
+// «Своя»: главный файл — свой; текстовая модель и VAE — выбранного сейчас набора (их файлы — из списка, чтобы
+// докачать недостающее; текстовая модель не из списка — «Стандарта»)
+std::optional<ComfySetup::Tier> Models::tierFor(const QString &key) const {
+    if (key != QLatin1String("custom")) {
+        const ComfySetup::Tier *t = ComfySetup::tier(key);
+        return t ? std::optional<ComfySetup::Tier>(*t) : std::nullopt;
+    }
+    const QString path = m_qTier == key && !m_qCustom.isEmpty() ? m_qCustom
+                         : m_settings ? m_settings->value(QStringLiteral("comfy/custom")).toString() : QString();
+    if (path.isEmpty())
+        return std::nullopt;
+    ComfySetup::Tier c;
+    c.key = key;
+    c.title = QStringLiteral("Своя");
+    c.unet = QFileInfo(path).fileName();
+    const ComfySetup::Tier *std = ComfySetup::tier(QStringLiteral("std"));
+    auto pick = [&](const QString &name, const QString &folder, const QString &def) -> QString {
+        for (const ComfySetup::Tier &t : ComfySetup::tiers())
+            for (const Download::File &f : t.files)
+                if (QFileInfo(f.rel).fileName() == name && f.rel.contains(folder)) {
+                    c.files << f;
+                    return name;
+                }
+        for (const Download::File &f : std->files)
+            if (QFileInfo(f.rel).fileName() == def)
+                c.files << f;
+        return def;
+    };
+    c.clip = pick(qwenFile(QStringLiteral("clip")), QStringLiteral("/text_encoders/"), std->clip);
+    c.vae = pick(qwenFile(QStringLiteral("vae")), QStringLiteral("/vae/"), std->vae);
+    return c;
+}
 
 QString Models::qwenFile(const QString &kind) const {
     const ComfySetup::Tier *std = ComfySetup::tier(QStringLiteral("std"));
@@ -60,7 +100,7 @@ QVariantMap Models::comfyState() const {
     m[QStringLiteral("recommended")] = rec;
     m[QStringLiteral("current")] = cur;
     m[QStringLiteral("modelsReady")] = ComfySetup::modelsReady(qwenFile(QStringLiteral("unet")), qwenFile(QStringLiteral("clip")), qwenFile(QStringLiteral("vae")));
-    const QStringList roots = ComfySetup::legacyModelDirs();
+    const QStringList roots = qwenRoots();
     QVariantList list;
     const QStringList keep{qwenFile(QStringLiteral("unet")), qwenFile(QStringLiteral("clip")), qwenFile(QStringLiteral("vae"))};
     for (const ComfySetup::Tier &t : ComfySetup::tiers()) {
@@ -83,8 +123,36 @@ QVariantMap Models::comfyState() const {
                             {"current", t.key == cur}, {"recommended", t.key == rec},
                             {"downloading", m_kind == Kind::Qwen && m_qTier == t.key}};
     }
+    // «Своя»
+    if (const auto c = tierFor(QStringLiteral("custom"))) {
+        const QString orig = m_settings->value(QStringLiteral("comfy/custom")).toString();
+        const QString linked = QDir(Paths::modelsDir()).filePath(QStringLiteral("qwen/diffusion_models/") + c->unet);
+        const qint64 size = QFileInfo(linked).isFile() ? QFileInfo(linked).size() : QFileInfo(orig).size();
+        qint64 left = 0;
+        bool legacy = false;
+        for (const Download::File &f : c->files) {
+            if (QFileInfo(QDir(Paths::modelsDir()).filePath(f.rel)).isFile())
+                continue;
+            if (!ComfySetup::findLegacy(roots, f.rel.section(QLatin1Char('/'), 1, 1), QFileInfo(f.rel).fileName()).isEmpty())
+                legacy = true;
+            else
+                left += f.size;
+        }
+        const bool here = QFileInfo(linked).isFile();
+        const bool current = cur.isEmpty() && qwenFile(QStringLiteral("unet")) == c->unet;
+        list << QVariantMap{{"key", c->key}, {"title", c->title}, {"for", c->unet}, {"vram", QString()},
+                            {"note", QDir::toNativeSeparators(QFileInfo(orig).absolutePath())}, {"gb", qRound64(size / 1e9)},
+                            {"leftGb", qRound64(left / 1e9)}, {"left", double(left)}, {"removable", double(here && !current ? size : 0)},
+                            {"ready", here && left == 0 && !legacy}, {"legacy", false}, {"current", current}, {"recommended", false},
+                            {"downloading", m_kind == Kind::Qwen && m_qTier == c->key}, {"custom", true}};
+    }
     m[QStringLiteral("tiers")] = list;
     m[QStringLiteral("legacyDirs")] = roots;
+    m[QStringLiteral("other")] = QDir::toNativeSeparators(m_settings ? m_settings->value(QStringLiteral("comfy/other")).toString() : QString());
+    m[QStringLiteral("gguf")] = qwenFile(QStringLiteral("unet")).endsWith(QLatin1String(".gguf"), Qt::CaseInsensitive);
+    const bool wf = QFileInfo(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json"))).isFile();
+    QString wfName = m_settings ? m_settings->value(QStringLiteral("comfy/workflow_name")).toString() : QString();
+    m[QStringLiteral("workflow")] = !wf ? QString() : wfName.isEmpty() ? QStringLiteral("qwen_api.json") : wfName;
     return m;
 }
 
@@ -99,6 +167,11 @@ void Models::installQwen(const QString &tier) {
 }
 
 void Models::downloadTier(const QString &tier, bool select) {
+    if (tier == QLatin1String("custom")) {
+        if (m_settings && select)
+            useOwnModel(m_settings->value(QStringLiteral("comfy/custom")).toString());
+        return;
+    }
     if (!ComfySetup::tier(tier) || qwenDownloading())
         return;
     m_qTier = tier;
@@ -109,7 +182,7 @@ void Models::downloadTier(const QString &tier, bool select) {
 }
 
 void Models::selectTier(const QString &tier) {
-    const ComfySetup::Tier *t = ComfySetup::tier(tier);
+    const auto t = tierFor(tier);
     if (!t || !m_settings)
         return;
     m_settings->setValue(QStringLiteral("comfy/unet"), t->unet);
@@ -119,6 +192,19 @@ void Models::selectTier(const QString &tier) {
 }
 
 QString Models::removeTier(const QString &tier) {
+    if (tier == QLatin1String("custom")) {
+        const auto c = tierFor(tier);
+        if (!c || !m_settings || (m_kind == Kind::Qwen && m_qTier == tier) || qwenFile(QStringLiteral("unet")) == c->unet)
+            return {};
+        // своя копия (жёсткая ссылка) в models\qwen — удалить; сам файл, который указали, не трогается
+        const QString orig = m_settings->value(QStringLiteral("comfy/custom")).toString();
+        const QString linked = QDir(Paths::modelsDir()).filePath(QStringLiteral("qwen/diffusion_models/") + c->unet);
+        if (QDir::cleanPath(QFileInfo(linked).absoluteFilePath()) != QDir::cleanPath(QFileInfo(orig).absoluteFilePath()))
+            QFile::remove(linked);
+        m_settings->setValue(QStringLiteral("comfy/custom"), QString());
+        emit comfyChanged();
+        return QStringLiteral("Своя модель убрана из списка. Сам файл %1 не тронут.").arg(QDir::toNativeSeparators(orig));
+    }
     const ComfySetup::Tier *t = ComfySetup::tier(tier);
     if (!t || (m_kind == Kind::Qwen && m_qTier == tier))
         return {};
@@ -132,8 +218,11 @@ void Models::qwenDone(bool ok, bool stopped, const QString &message) {
     m_qStage = QStage::None;
     m_qTitle.clear();
     m_qCancel.reset();
+    if (ok && m_qTier == QLatin1String("custom") && m_settings)
+        m_settings->setValue(QStringLiteral("comfy/custom"), m_qCustom);
     if (ok && m_qSelect)
         selectTier(m_qTier);
+    m_qCustom.clear();
     if (ok)
         qInfo().noquote() << message;
     else
@@ -160,7 +249,9 @@ void Models::qwenJobDone(bool ok, bool stopped, const QString &error) {
 }
 
 void Models::qwenStep() {
-    const ComfySetup::Tier *t = ComfySetup::tier(m_qTier);
+    const std::optional<ComfySetup::Tier> t = tierFor(m_qTier);
+    if (!t)
+        return qwenDone(false, false, QStringLiteral("Модель Qwen не найдена"));
     auto next = [this](QStage s) { m_qStage = s; };
     switch (m_qStage) {
     case QStage::None: {
@@ -170,8 +261,10 @@ void Models::qwenStep() {
         qint64 need = qint64(1) << 30;
         if (needComfy)
             need += pt.file.size + pt.diskBytes;
+        const QStringList roots = qwenRoots();     // что есть у другого ComfyUI, возьмётся жёсткой ссылкой (копию проверит adopt)
         for (const Download::File &f : t->files)
-            if (!QFileInfo(QDir(Paths::modelsDir()).filePath(f.rel)).isFile())
+            if (!QFileInfo(QDir(Paths::modelsDir()).filePath(f.rel)).isFile()
+                && ComfySetup::findLegacy(roots, f.rel.section(QLatin1Char('/'), 1, 1), QFileInfo(f.rel).fileName()).isEmpty())
                 need += f.size;
         const qint64 free = ComfySetup::freeBytes(Paths::programDir());
         if (free < need)
@@ -253,8 +346,21 @@ void Models::qwenStep() {
     case QStage::Adopt: {
         // модели у другого ComfyUI — взять, чтобы не качать заново
         next(QStage::Model);
-        const QStringList roots = ComfySetup::legacyModelDirs();
+        const QStringList roots = qwenRoots();
         const QList<Download::File> files = t->files;
+        // «Своя»: свой главный файл — в models\qwen (жёсткой ссылкой, другой диск — копией)
+        QList<ComfySetup::Copy> own;
+        if (t->key == QLatin1String("custom")) {
+            const QString dst = QDir(Paths::modelsDir()).filePath(QStringLiteral("qwen/diffusion_models/") + t->unet);
+            const QFileInfo src(m_qCustom);
+            if (!src.isFile())
+                return qwenDone(false, false, QStringLiteral("Файл модели не найден: %1").arg(QDir::toNativeSeparators(m_qCustom)));
+            const QFileInfo have(dst);
+            if (have.isFile() && have.size() != src.size())
+                QFile::remove(dst);          // от прежней своей модели с тем же именем
+            if (!QFileInfo(dst).isFile() && QDir::cleanPath(src.absoluteFilePath()) != QDir::cleanPath(QFileInfo(dst).absoluteFilePath()))
+                own << ComfySetup::Copy{src.absoluteFilePath(), dst, src.size()};
+        }
         auto cancel = m_qCancel;
         m_qTitle.clear();
         auto *watch = new QFutureWatcher<QString>(this);
@@ -266,16 +372,19 @@ void Models::qwenStep() {
                 return qwenDone(false, err == QStringLiteral("Остановлено"), err);
             qwenStep();
         });
-        watch->setFuture(QtConcurrent::run([this, files, roots, cancel] {
+        watch->setFuture(QtConcurrent::run([this, files, roots, cancel, own] {
             QString err;
-            const int n = ComfySetup::adopt(files, roots, [this](qint64 done, qint64 total, const QString &name) {
+            auto progress = [this](qint64 done, qint64 total, const QString &name) {
                 QMetaObject::invokeMethod(this, [this, done, total, name] {
                     m_qTitle = QStringLiteral("Копирую модель Qwen %1 · %2 из %3 ГБ").arg(name, gbText(done), gbText(total));
                     m_done = done;
                     m_total = total;
                     emit progressChanged();
                 }, Qt::QueuedConnection);
-            }, cancel, &err);
+            };
+            if (!own.isEmpty() && ComfySetup::linkOrCopy(own, progress, cancel, &err) < own.size())
+                return err.isEmpty() ? QStringLiteral("Не получилось взять файл модели") : err;
+            const int n = ComfySetup::adopt(files, roots, progress, cancel, &err);
             if (n > 0)
                 qInfo().noquote() << QStringLiteral("Модели Qwen взяты у другого ComfyUI: %1").arg(n);
             return err;
@@ -284,8 +393,9 @@ void Models::qwenStep() {
     }
     case QStage::Model: {
         if (Download::ready(Paths::modelsDir(), t->files))
-            return qwenDone(true, false, m_qComfy ? QStringLiteral("ComfyUI и модель Qwen «%1» готовы").arg(t->title)
-                                                  : QStringLiteral("Модель Qwen «%1» скачана").arg(t->title));
+            return qwenDone(true, false, t->key == QLatin1String("custom") ? QStringLiteral("Своя модель Qwen готова: %1").arg(t->unet)
+                                         : m_qComfy ? QStringLiteral("ComfyUI и модель Qwen «%1» готовы").arg(t->title)
+                                                    : QStringLiteral("Модель Qwen «%1» скачана").arg(t->title));
         m_qTitle.clear();
         QStringList hosts = Download::defaultHosts();
         const QString dev = qEnvironmentVariable("TRANSBIK_DEV_MODEL_HOSTS");
@@ -298,4 +408,70 @@ void Models::qwenStep() {
         return;
     }
     }
+}
+
+void Models::useOwnModel(const QString &file) {
+    if (qwenDownloading() || file.isEmpty())
+        return;
+    const QFileInfo fi(file);
+    // модель из списка («Взять» её у другого ComfyUI быстрее) — так и выбрать
+    for (const ComfySetup::Tier &t : ComfySetup::tiers())
+        if (t.unet == fi.fileName()) {
+            if (m_settings)
+                m_settings->setValue(QStringLiteral("comfy/other"), fi.absolutePath());
+            return downloadTier(t.key, true);
+        }
+    m_qTier = QStringLiteral("custom");
+    m_qCustom = fi.absoluteFilePath();
+    m_qComfy = false;
+    m_qSelect = true;
+    enqueue(Kind::Qwen);
+    emit comfyChanged();
+}
+
+QString Models::addOtherComfy(const QString &folder) {
+    const QStringList dirs = ComfySetup::modelsDirsOf(folder);
+    if (dirs.isEmpty())
+        return QStringLiteral("В папке %1 нет моделей ComfyUI. Укажи папку ComfyUI или её папку models.").arg(QDir::toNativeSeparators(folder));
+    QStringList found;
+    for (const ComfySetup::Tier &t : ComfySetup::tiers()) {
+        bool any = false;
+        for (const Download::File &f : t.files)
+            if (QFileInfo(f.rel).fileName() == t.unet
+                && !ComfySetup::findLegacy(dirs, f.rel.section(QLatin1Char('/'), 1, 1), QFileInfo(f.rel).fileName()).isEmpty())
+                any = true;
+        if (any)
+            found << QStringLiteral("«%1»").arg(t.title);
+    }
+    if (found.isEmpty())
+        return QStringLiteral("В этом ComfyUI нет моделей Qwen-Image 2.1 из списка. Свою модель можно указать: «Указать свою модель…».");
+    if (m_settings)
+        m_settings->setValue(QStringLiteral("comfy/other"), QDir(folder).absolutePath());
+    emit comfyChanged();
+    return QStringLiteral("Нашлись модели: %1 — нажми «Взять»: место на диске не займут.").arg(found.join(QStringLiteral(", ")));
+}
+
+QString Models::setWorkflow(const QString &file) {
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return QStringLiteral("Файл не открывается: %1").arg(QDir::toNativeSeparators(file));
+    const QByteArray json = f.readAll();
+    const QString err = Comfy::checkExported(json, nullptr);
+    if (!err.isEmpty())
+        return err;
+    QDir().mkpath(Paths::dataDir());
+    QSaveFile out(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json")));
+    if (!out.open(QIODevice::WriteOnly) || out.write(json) != json.size() || !out.commit())
+        return QStringLiteral("Не записывается файл data\\qwen_api.json");
+    if (m_settings)
+        m_settings->setValue(QStringLiteral("comfy/workflow_name"), QFileInfo(file).fileName());
+    emit comfyChanged();
+    return {};
+}
+
+void Models::removeWorkflow() {
+    QFile::remove(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json")));
+    if (m_settings)
+        m_settings->setValue(QStringLiteral("comfy/workflow_name"), QString());
+    emit comfyChanged();
 }

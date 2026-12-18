@@ -1064,6 +1064,62 @@ Window {
         }
     }
 
+    // Проверка настроек «ComfyUI и Qwen» (TRANSBIK_DEV_OWNDIR — папка с файлами для проверки, см. ui_check.sh):
+    // settings-comfy-pick — своё окно выбора файла модели (снимок); settings-comfy-own — «Взять модели у другого
+    // ComfyUI…», «Свой workflow…» (годный и негодные), «Указать свою модель…» (взята, выбрана, «Убрать»)
+    Timer {
+        id: devComfySet
+        interval: 200; repeat: true
+        property int n: 0
+        property bool bad: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("comfy-set: не прошло — " + what) } }
+        function own() { for (const t of Models.comfy.tiers) if (t.key === "custom") return t; return null }
+        function std() { for (const t of Models.comfy.tiers) if (t.key === "std") return t; return null }
+        onTriggered: {
+            const dir = App.env("TRANSBIK_DEV_OWNDIR")
+            const sp = settingsWindow.picker
+            if (n === 0) {
+                if (App.devAction === "settings-comfy-pick") {
+                    App.setSetting("picker/comfy", dir)
+                    sp.ask("Своя модель Qwen", "file", ["safetensors", "gguf"], "Взять модель", "picker/comfy", (f) => {})
+                    stop(); return
+                }
+                let m = Models.addOtherComfy(dir + "/empty")
+                ok(m.indexOf("нет моделей ComfyUI") >= 0, "пустая папка: " + m)
+                m = Models.addOtherComfy(dir + "/OtherComfy")
+                ok(m.indexOf("Нашлись модели: «Стандарт»") === 0, "другой ComfyUI: " + m)
+                ok(std().legacy === true && !std().ready, "«Стандарт» у другого ComfyUI — не «Взять»: " + JSON.stringify(std()))
+                m = Models.setWorkflow(dir + "/ui_workflow.json")
+                ok(m.indexOf("Export (API)") >= 0, "обычный workflow: " + m)
+                m = Models.setWorkflow(dir + "/other_api.json")
+                ok(m.indexOf("нет узлов") >= 0, "чужой workflow: " + m)
+                m = Models.setWorkflow(dir + "/broken.json")
+                ok(m.indexOf("не читается") >= 0, "битый файл: " + m)
+                ok(Models.comfy.workflow === "", "негодный workflow взят")
+                m = Models.setWorkflow(dir + "/my_qwen_api.json")
+                ok(m === "" && Models.comfy.workflow === "my_qwen_api.json", "свой workflow не взят: " + m)
+                Models.useOwnModel(dir + "/my_qwen_q6.gguf")
+                ok(Models.qwenDownloading, "своя модель не берётся")
+            } else if (n === 1 || n === 3) {
+                if (Models.qwenDownloading) return
+                const o = own()
+                ok(o && o.current && o.ready && o["for"] === "my_qwen_q6.gguf", "своя модель не готова или не выбрана: " + JSON.stringify(o))
+                ok(Models.comfy.current === "" && Models.comfy.modelsReady && Models.comfy.gguf, "выбрана не своя: " + JSON.stringify({ c: Models.comfy.current, r: Models.comfy.modelsReady }))
+                ok(App.setting("comfy/clip", "") === "qwen3vl_8b_int8_convrot.safetensors", "текстовая модель не от «Стандарта»: " + App.setting("comfy/clip", ""))
+                if (n === 3) {
+                    App.devLog("Проверка настроек ComfyUI" + (bad ? " [comfy-bad]" : " [comfy-ok]"))
+                    stop(); return
+                }
+                ok(Models.removeTier("custom") === "", "выбранную свою модель убрали")
+                Models.selectTier("std")
+                const m = Models.removeTier("custom")
+                ok(m.indexOf("Своя модель убрана из списка") === 0 && own() === null, "своя модель не убралась: " + m)
+                Models.useOwnModel(dir + "/my_qwen_q6.gguf")
+            }
+            ++n
+        }
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
@@ -1075,12 +1131,13 @@ Window {
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
-                                       : App.devAction === "settings-clean" ? "clean" : App.devAction === "settings-comfy" ? "comfy" : "save")
+                                       : App.devAction === "settings-clean" ? "clean" : App.devAction.startsWith("settings-comfy") ? "comfy" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction.startsWith("result")) devResult.start()
         if (App.devAction.startsWith("lama-")) devLama.start()
         if (App.devAction.startsWith("qwen-")) devQwen.start()
+        if (App.devAction === "settings-comfy-own" || App.devAction === "settings-comfy-pick") devComfySet.start()
         if (App.devAction.startsWith("brush")) devBrush.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()

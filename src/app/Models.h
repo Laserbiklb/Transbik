@@ -6,6 +6,8 @@
 #include <memory>
 #include <QElapsedTimer>
 #include <QObject>
+#include "core/ComfySetup.h"
+#include <optional>
 #include <QQmlEngine>
 
 class Settings;
@@ -72,6 +74,14 @@ public:
     Q_INVOKABLE void selectTier(const QString &tier);
     Q_INVOKABLE QString removeTier(const QString &tier);   // удалить файлы (кроме нужных выбранной) — «освобождено N ГБ»
     Q_INVOKABLE void refreshComfy() { emit comfyChanged(); }
+    // «Своя» модель: свой главный файл (.safetensors или .gguf); текстовая модель и VAE — от выбранного набора.
+    // Файл берётся в models\qwen жёсткой ссылкой (другой диск — копией), недостающее докачивается, потом выбирается
+    Q_INVOKABLE void useOwnModel(const QString &file);
+    // «Взять модели у другого ComfyUI…»: запомнить папку; что там нашлось — «Нашлась модель …» / что не так
+    Q_INVOKABLE QString addOtherComfy(const QString &folder);
+    // Свой workflow (Export API из ComfyUI): проверить и положить в data\qwen_api.json; пусто — взят, иначе что не так
+    Q_INVOKABLE QString setWorkflow(const QString &file);
+    Q_INVOKABLE void removeWorkflow();
     // Выбранная модель Qwen: имена файлов для графа (по умолчанию — «Стандарт»)
     QString qwenFile(const QString &kind) const;           // unet | clip | vae
 
@@ -112,7 +122,8 @@ private:
     // докачать модель → выбрать
     enum class QStage { None, Download, Extract, Gguf, Adopt, Model };
     QStage m_qStage = QStage::None;
-    QString m_qTier;                // какую модель
+    QString m_qTier;                // какую модель (custom — «Своя»)
+    QString m_qCustom;              // «Своя»: путь к файлу
     bool m_qComfy = false;          // ставить и ComfyUI
     bool m_qSelect = false;         // потом выбрать модель
     QString m_qTitle;               // что делается сейчас (для полосы внизу), если не скачивание
@@ -121,6 +132,8 @@ private:
     void qwenDone(bool ok, bool stopped, const QString &message);
     void qwenJobDone(bool ok, bool stopped, const QString &error);
     QString libsDir() const;
+    QStringList qwenRoots() const;  // папки models других ComfyUI: указанной в настройках и найденных
+    std::optional<ComfySetup::Tier> tierFor(const QString &key) const;   // light | std | max | custom
     Kind m_kind = Kind::None;       // что качается сейчас
     QList<Kind> m_queue;            // что ждёт очереди
     void enqueue(Kind kind);

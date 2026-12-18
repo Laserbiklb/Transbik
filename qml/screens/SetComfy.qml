@@ -5,8 +5,9 @@ import Transbik
 // ComfyUI: состояние (свой — запущен, порт), адрес чужого ComfyUI (пусто — программа запускает свой), «Скачать», если
 // своего нет. Модель Qwen-Image 2.1 на выбор — «Лёгкий», «Стандарт», «Максимум»: вес, «Скачать», «Выбрать», «Удалить»,
 // «выбрана», «советую». Скорость: «Быстро», «Обычно», «Качество» (пока не выбрано вручную — по модели).
-// «Загружать Qwen заранее», «Взять модели у другого ComfyUI…», «Свой workflow…», «Указать свою модель…» — погашены, пока
-// не сделаны.
+// «Взять модели у другого ComfyUI…» — папка ComfyUI, чьи модели взять; «Свой workflow (Export API)…» — свой граф
+// вместо встроенного; «Указать свою модель…» — свой главный файл модели («Своя» в списке).
+// «Загружать Qwen заранее» — погашено, пока не сделано.
 Grid {
     id: page
     readonly property bool wide: width >= 1000
@@ -30,7 +31,8 @@ Grid {
     // состояние обновляется, пока страница открыта (ComfyUI запустился, скачалось)
     Timer { interval: 2000; repeat: true; running: page.visible; onTriggered: Models.refreshComfy() }
     // пока не выбрано вручную: «Лёгкая» — Быстро, остальные — Обычно
-    readonly property string speedNow: speed !== "" ? speed : st.current === "light" ? "fast" : "normal"
+    readonly property string speedNow: speed !== "" ? speed : st.gguf ? "fast" : "normal"
+    property var picker: null        // своё окно выбора (из окна настроек)
     spacing: 16
 
     Column {
@@ -79,9 +81,33 @@ Grid {
             Note { text: "Пока Qwen загружен заранее, занято много памяти видеокарты. Первый запуск ComfyUI — минута-две." }
             Row {
                 spacing: 8
-                TButton { text: "Взять модели у другого ComfyUI…"; on: false }
-                TButton { text: "Свой workflow (Export API)…"; on: false }
+                TButton {
+                    text: "Взять модели у другого ComfyUI…"
+                    on: !Models.qwenDownloading
+                    onClicked: page.picker.ask("Папка другого ComfyUI", "folder", [], "Взять модели", "picker/comfy",
+                                               (f) => page.comfyNote = Models.addOtherComfy(f))
+                }
+                TButton {
+                    text: "Свой workflow (Export API)…"
+                    onClicked: page.picker.ask("Свой workflow (Export API)", "file", ["json"], "Взять workflow", "picker/comfy", (f) => {
+                        const e = Models.setWorkflow(f)
+                        page.comfyNote = e.length > 0 ? e : "Свой workflow взят: Qwen стирает по нему."
+                    })
+                }
             }
+            // свой workflow: какой и «Убрать» (снова встроенный)
+            Row {
+                visible: (page.st.workflow || "").length > 0
+                spacing: 6
+                TText { text: "Свой workflow:"; size: 12; color: Theme.dim }
+                TText { text: page.st.workflow || ""; size: 12; w: 600 }
+                TText { text: "·"; size: 12; color: Theme.faint }
+                TText {
+                    text: "Убрать"; size: 12; w: 600; color: Theme.acc
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { Models.removeWorkflow(); page.comfyNote = "" } }
+                }
+            }
+            Note { visible: page.comfyNote.length > 0; text: page.comfyNote }
         }
     }
     Column {
@@ -106,7 +132,7 @@ Grid {
                         width: parent.width - 24 - tact.width - 10
                         TText { textFormat: Text.StyledText; w: 700
                             text: tr.modelData.title + " <font color='" + Theme.faint + "'><span style='font-weight:500;font-size:12px'>~ " + tr.modelData.gb + " ГБ</span></font>" }
-                        TText { width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap
+                        TText { width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; elide: Text.ElideMiddle; maximumLineCount: tr.modelData.custom ? 2 : 0
                             text: tr.modelData["for"] + " · " + tr.modelData.note
                                   + (tr.modelData.downloading ? " · качается" : !tr.modelData.ready && tr.modelData.leftGb > 0 && tr.modelData.leftGb < tr.modelData.gb ? " · осталось " + tr.modelData.leftGb + " ГБ" : "") }
                     }
@@ -118,19 +144,30 @@ Grid {
                             TText { id: c1; anchors.centerIn: parent; text: "выбрана"; size: 11; w: 600; color: Theme.ok } }
                         Rectangle { visible: tr.modelData.recommended; anchors.verticalCenter: parent.verticalCenter; width: c2.implicitWidth + 16; height: 20; radius: 6; color: Theme.raised
                             TText { id: c2; anchors.centerIn: parent; text: "советую"; size: 11; w: 600; color: Theme.acc } }
-                        TButton { visible: !tr.modelData.ready && !tr.modelData.downloading; text: tr.modelData.legacy ? "Взять" : "Скачать"; on: page.st.nvidia && !Models.qwenDownloading
+                        TButton { visible: !tr.modelData.ready && !tr.modelData.downloading && tr.modelData.custom !== true; text: tr.modelData.legacy ? "Взять" : "Скачать"; on: page.st.nvidia && !Models.qwenDownloading
                             onClicked: Models.downloadTier(tr.modelData.key, false) }
                         TButton { visible: !tr.modelData.current; text: "Выбрать"; on: !Models.qwenDownloading || !tr.modelData.downloading
                             onClicked: { if (tr.modelData.ready) Models.selectTier(tr.modelData.key); else Models.downloadTier(tr.modelData.key, true) } }
-                        // файлы выбранной модели не удаляются — сначала выбрать другую
-                        TButton { visible: (tr.modelData.current || tr.modelData.removable > 0) && !tr.modelData.downloading; text: "Удалить"; textColor: Theme.err
+                        // файлы выбранной модели не удаляются — сначала выбрать другую. «Своя» — «Убрать» из списка (свой файл не трогается)
+                        TButton { visible: (tr.modelData.current || tr.modelData.removable > 0 || tr.modelData.custom === true) && !tr.modelData.downloading
+                            text: tr.modelData.custom === true ? "Убрать" : "Удалить"; textColor: Theme.err
                             onClicked: page.note = tr.modelData.current ? "Это выбранная модель: сначала выбери другую — файлы выбранной не удаляются."
                                                                          : Models.removeTier(tr.modelData.key) }
                     }
                 }
             }
             Note { visible: page.note.length > 0; text: page.note }
-            TText { text: "Указать свою модель…"; size: 12; w: 600; color: Theme.acc; opacity: 0.45 }
+            TText {
+                text: "Указать свою модель…"; size: 12; w: 600; color: Theme.acc
+                opacity: Models.qwenDownloading ? 0.45 : 1
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor; enabled: !Models.qwenDownloading
+                    onClicked: page.picker.ask("Своя модель Qwen", "file", ["safetensors", "gguf"], "Взять модель", "picker/comfy", (f) => {
+                        page.note = ""
+                        Models.useOwnModel(f)
+                    })
+                }
+            }
         }
         SettingsCard {
             title: "Скорость и качество"
@@ -151,4 +188,5 @@ Grid {
         }
     }
     property string note: ""       // итог «Удалить»
+    property string comfyNote: ""  // итог «Взять модели у другого ComfyUI…» и «Свой workflow…»
 }

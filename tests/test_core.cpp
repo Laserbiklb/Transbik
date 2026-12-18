@@ -433,6 +433,33 @@ private slots:
         QCOMPARE(freed, st.files[0].size + st.files[1].size);
         QVERIFY(!QFileInfo::exists(mine) && QFileInfo::exists(QDir(Paths::modelsDir()).filePath(st.files[2].rel)));
         QVERIFY(QFileInfo::exists(om + "/unet/" + st.unet));                    // у другого ComfyUI файл остался
+        // папка, которую указали сами: ComfyUI (models внутри), portable (ComfyUI\models), Desktop (ComfyUI-Shared), сама models
+        QTemporaryDir pick;
+        const QString pk = pick.path();
+        QVERIFY(ComfySetup::modelsDirsOf(pk).isEmpty());                         // пустая — моделей нет
+        QVERIFY(QDir().mkpath(pk + "/port/ComfyUI/models/vae") && QDir().mkpath(pk + "/plain/models") && QDir().mkpath(pk + "/m/text_encoders"));
+        QVERIFY(sparse(pk + "/desk/Installs/a/ComfyUI/main.py", 1) && QDir().mkpath(pk + "/desk/ComfyUI-Shared/models"));
+        QCOMPARE(ComfySetup::modelsDirsOf(pk + "/port"), QStringList{QDir::cleanPath(pk + "/port/ComfyUI/models")});
+        QCOMPARE(ComfySetup::modelsDirsOf(pk + "/plain"), QStringList{QDir::cleanPath(pk + "/plain/models")});
+        QCOMPARE(ComfySetup::modelsDirsOf(pk + "/m"), QStringList{QDir::cleanPath(pk + "/m")});
+        QCOMPARE(ComfySetup::modelsDirsOf(pk + "/desk/Installs/a/ComfyUI"), QStringList{QDir::cleanPath(pk + "/desk/ComfyUI-Shared/models")});
+        QVERIFY(ComfySetup::legacyModelDirs({pk + "/plain"}).startsWith(QDir::cleanPath(pk + "/plain/models")));
+        // свой файл модели: жёсткая ссылка; тот же файл уже там — не трогать; файла нет — ошибка
+        QVERIFY(sparse(pk + "/own.gguf", 123456));
+        const QString ownDst = QDir(Paths::modelsDir()).filePath(QStringLiteral("qwen/diffusion_models/own.gguf"));
+        QCOMPARE(ComfySetup::linkOrCopy({{pk + "/own.gguf", ownDst, 123456}}, {}, {}, &err), 1);
+        QVERIFY(QFileInfo(ownDst).size() == 123456 && QFileInfo::exists(pk + "/own.gguf"));
+        QFile::remove(ownDst);
+        QCOMPARE(ComfySetup::linkOrCopy({{pk + "/none.gguf", ownDst, 5}}, {}, {}, &err), 0);
+        QVERIFY(!err.isEmpty());
+        err.clear();
+        // свой workflow: годный (Export API с «Страницы из папки» и «Сохранить в папку»), обычный, чужой, битый
+        QJsonObject api;
+        QCOMPARE(Comfy::checkExported(R"({"1":{"class_type":"LoadImageFromFolderByIndex","inputs":{}},"9":{"class_type":"SaveImageToFolder","inputs":{}}})", &api), QString());
+        QCOMPARE(api.size(), 2);
+        QVERIFY(Comfy::checkExported(R"({"nodes":[],"links":[]})", nullptr).contains(QStringLiteral("Export (API)")));
+        QVERIFY(Comfy::checkExported(R"({"3":{"class_type":"KSampler","inputs":{}}})", nullptr).contains(QStringLiteral("нет узлов")));
+        QVERIFY(Comfy::checkExported("{\"1\":", nullptr).contains(QStringLiteral("не читается")));
 
         // распаковка 7-Zip'ом: ComfyUI_windows_portable → comfy; нужные файлы на месте
         const QString seven = QStandardPaths::findExecutable(QStringLiteral("7z"));

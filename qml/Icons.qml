@@ -18,6 +18,8 @@ QtObject {
     readonly property string boom: "M12 3 L14 8.5 L19.5 6.5 L16.5 11.5 L21 14.5 L15 15 L14.5 21 L11 16.5 L6.5 20 L7.5 14.5 L3 12 L8.5 10 L6.5 4.5 L11 8 Z"
     readonly property string stop: "M7 7 L17 7 L17 17 L7 17 Z"
     readonly property string msg: "M5 5.5 L19 5.5 L19 16 L10 16 L5.5 19.5 L5.5 5.5"
+    // файл (окно выбора файла) — нарисован в том же стиле, в макете его нет
+    readonly property string file: "M6 3.5 L14 3.5 L18.5 8 L18.5 20.5 L6 20.5 Z M14 3.5 L14 8 L18.5 8"
     readonly property string folder: "M3.5 7 L9.5 7 L11.5 9 L20.5 9 L20.5 18.5 L3.5 18.5 Z"
     readonly property string al: "M4 6 L20 6 M4 10 L14 10 M4 14 L20 14 M4 18 L12 18"
     readonly property string ac: "M4 6 L20 6 M7 10 L17 10 M4 14 L20 14 M8 18 L16 18"

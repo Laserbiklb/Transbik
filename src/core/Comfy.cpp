@@ -112,6 +112,23 @@ QJsonObject patchExported(const QJsonObject &api, const QString &folder, const Q
     return out;
 }
 
+QString checkExported(const QByteArray &json, QJsonObject *api) {
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+        return QStringLiteral("Это не workflow ComfyUI: файл не читается.");
+    const QJsonObject o = doc.object();
+    // обычное сохранение ComfyUI (узлы и связи для холста), а нужен формат API
+    if (o.contains(QStringLiteral("nodes")) && o.value(QStringLiteral("nodes")).isArray())
+        return QStringLiteral("Это обычный workflow, а нужен формат API: в ComfyUI — меню Workflow → Export (API).");
+    QString e;
+    if (patchExported(o, QStringLiteral("x"), QStringLiteral("clean"), 1, 0, &e).isEmpty())
+        return QStringLiteral("В этом workflow нет узлов «Страницы из папки» и «Сохранить в папку». Экспортируй именно workflow «Чистка папки Qwen».");
+    if (api)
+        *api = o;
+    return {};
+}
+
 QString formatError(const QByteArray &body) {
     QJsonParseError pe;
     const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);

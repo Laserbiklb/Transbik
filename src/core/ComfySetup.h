@@ -51,13 +51,21 @@ QString version();             // его версия (comfyui_version.py); пу
 qint64 freeBytes(const QString &path);
 
 // ---- Модели у ComfyUI, установленного отдельно (ComfyUI Desktop, portable): взять, чтобы не качать заново ----
-QStringList legacyModelDirs();           // папки models найденных установок
+// Папки models установки, которую указали сами («Взять модели у другого ComfyUI…»): папка ComfyUI, portable
+// (внутри ComfyUI), ComfyUI Desktop (ComfyUI-Shared) или сама папка models. Пусто — моделей там нет
+QStringList modelsDirsOf(const QString &folder);
+QStringList legacyModelDirs(const QStringList &extra = {});   // папки models: указанных сами (extra) и найденных установок
 QString findLegacy(const QStringList &roots, const QString &folder, const QString &name);   // файл модели у них; пусто — нет
 // Взять файлы (что найдутся у другого ComfyUI): на том же диске — жёсткой ссылкой (мгновенно, места не занимает,
 // файл останется, даже если тот ComfyUI удалить), на другом — копией. progress(готово, всего байт, имя).
 // Возвращает, сколько взято; error — что не так ("Остановлено" — «Стоп»)
 int adopt(const QList<Download::File> &files, const QStringList &roots, const std::function<void(qint64, qint64, QString)> &progress,
           const std::shared_ptr<std::atomic_bool> &cancel, QString *error);
+
+// Взять файлы: на том же диске — жёсткой ссылкой, на другом — копией (с проверкой места). Возвращает, сколько взято
+struct Copy { QString src, dst; qint64 size; };
+int linkOrCopy(const QList<Copy> &todo, const std::function<void(qint64, qint64, QString)> &progress,
+               const std::shared_ptr<std::atomic_bool> &cancel, QString *error);
 
 // ---- Распаковка и установка (в фоне) ----
 // Распаковать архив ComfyUI 7-Zip'ом (sevenZip — путь к 7zr.exe или 7z) в comfy (прежнюю установку — заменить).

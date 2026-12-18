@@ -19,7 +19,11 @@ QVariant FolderBrowser::data(const QModelIndex &index, int role) const {
     case NameRole: return f.name;
     case PathRole: return f.path;
     case PicturesRole: return f.pictures;
-    case SubtitleRole: return FolderScan::subtitle(f);
+    case SubtitleRole:
+        if (!m_chapters && !f.isFile && f.pictures == 0)
+            return f.hasFolders ? QStringLiteral("папки внутри") : QString();
+        return FolderScan::subtitle(f);
+    case IsFileRole: return f.isFile;
     case ThumbsRole: {
         QStringList urls;
         for (const QString &p : f.firstPictures)
@@ -31,7 +35,7 @@ QVariant FolderBrowser::data(const QModelIndex &index, int role) const {
 }
 
 QHash<int, QByteArray> FolderBrowser::roleNames() const {
-    return {{NameRole, "name"}, {PathRole, "path"}, {PicturesRole, "pictures"}, {SubtitleRole, "subtitle"}, {ThumbsRole, "thumbs"}};
+    return {{NameRole, "name"}, {PathRole, "path"}, {PicturesRole, "pictures"}, {SubtitleRole, "subtitle"}, {ThumbsRole, "thumbs"}, {IsFileRole, "isFile"}};
 }
 
 QString FolderBrowser::displayPath() const { return m_path.isEmpty() ? QString() : QDir::toNativeSeparators(m_path); }
@@ -182,7 +186,8 @@ void FolderBrowser::go(const QString &path, bool remember) {
         emit pathChanged();
         rebuild();
     });
-    watch->setFuture(QtConcurrent::run([path, recent] {
+    const QStringList exts = m_exts;
+    watch->setFuture(QtConcurrent::run([path, recent, exts] {
         Result r;
         if (path.isEmpty()) {
             for (const QString &p : recent)
@@ -191,6 +196,10 @@ void FolderBrowser::go(const QString &path, bool remember) {
         } else {
             r.here = FolderScan::info(path);
             r.list = FolderScan::subfolders(path);
+            if (!exts.isEmpty()) {
+                r.list << FolderScan::files(path, exts);
+                FolderScan::sort(r.list, FolderScan::ByName);
+            }
         }
         return r;
     }));

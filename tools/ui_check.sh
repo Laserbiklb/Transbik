@@ -91,6 +91,29 @@ for c in "qwen-ask:NVIDIA GeForce RTX 4080,581.29,16384" "qwen-nvidia:"; do
   echo "$out" | grep -E "qwen-check: не прошло" && { echo "СБОЙ: $a"; fail=1; }
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
 done
+# Настройки «ComfyUI и Qwen»: «Взять модели у другого ComfyUI…» (папка с разреженными моделями «Стандарт»), «Свой
+# workflow…» (годный, обычный не-API, чужой, битый), «Указать свою модель…» (жёсткая ссылка, выбрана, «Убрать»);
+# снимок своего окна выбора файла модели
+OWN="$T/own"; rm -rf "$OWN"
+mkdir -p "$OWN/empty" "$OWN/Старые модели" "$OWN/OtherComfy/models/diffusion_models" "$OWN/OtherComfy/models/text_encoders" "$OWN/OtherComfy/models/vae"
+touch "$OWN/OtherComfy/main.py"
+truncate -s 7256783064 "$OWN/OtherComfy/models/diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
+truncate -s 9350798360 "$OWN/OtherComfy/models/text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+truncate -s 675509688 "$OWN/OtherComfy/models/vae/qwen_image_2.1_vae_bf16.safetensors"
+truncate -s 6012345678 "$OWN/my_qwen_q6.gguf"; truncate -s 12345678901 "$OWN/qwen_image_2.1_fp8_mix.safetensors"
+echo '{"last_node_id": 2, "nodes": [], "links": []}' > "$OWN/ui_workflow.json"
+echo '{"3": {"class_type": "KSampler", "inputs": {"seed": 1}}}' > "$OWN/other_api.json"
+echo '{"1": ' > "$OWN/broken.json"
+echo '{"1": {"class_type": "LoadImageFromFolderByIndex", "inputs": {"folder": "", "index": 0}}, "50": {"class_type": "SaveImageToFolder", "inputs": {"folder": "", "subfolder": "clean"}}}' > "$OWN/my_qwen_api.json"
+for a in settings-comfy-own settings-comfy-pick; do
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  rm -rf "$T/home/comfy" "$T/home/models/qwen" "$T/home/libs" "$T/home/data/qwen_api.json"
+  out=$(HOME="$OWN/empty" TRANSBIK_DEV_OWNDIR="$OWN" TRANSBIK_DEV_NVIDIA="NVIDIA GeForce RTX 4080,581.29,16384" "$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 5000)
+  echo "$out" | grep -E "comfy-set: не прошло" && { echo "СБОЙ: $a"; fail=1; }
+  [ $a = settings-comfy-own ] && { echo "$out" | grep -q "comfy-ok" || { echo "СБОЙ: $a — проверка не дошла до конца"; fail=1; }; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
+done
+rm -rf "$OWN" "$T/home/models/qwen" "$T/home/data/qwen_api.json"
 # Установка ComfyUI и модели Qwen целиком: настоящий архив ComfyUI (TRANSBIK_COMFY_ARCHIVE, по умолчанию
 # /tmp/xdl/ComfyUI_windows_portable_nvidia.7z) — со своего сервера, распаковка 7-Zip, модели «Стандарт» — у «другого
 # ComfyUI» (разреженные файлы того же размера, жёсткие ссылки); «Старт» идёт сразу, фраза поверх рисунка ждёт

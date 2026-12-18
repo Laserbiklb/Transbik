@@ -518,6 +518,8 @@ void Chapter::restore(const Snapshot &s) {
     }
     if (!s.docs.isEmpty())
         resultRefresh();
+    for (auto it = s.docs.cbegin(); it != s.docs.cend(); ++it)
+        brushRefresh(it.key());     // слой «Кисти» мог не успеть досчитаться до отмены
     m_phrases = s.phrases;
     m_searched = s.searched;
     m_pasteUndo = s.pasteUndo;

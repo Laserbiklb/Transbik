@@ -84,4 +84,9 @@ struct Rgb {
     uint8_t *at(int x, int y) { return &px[(size_t(y) * w + x) * 3]; }
 };
 
+// cv2.inpaint(src, mask, radius, INPAINT_TELEA): заполнить точки маски по соседним (метод Telea, «быстрый марш»).
+// Перенос OpenCV 4 (modules/photo/src/inpaint.cpp) точь-в-точь, с его особенностями (удвоенная разность в градиенте,
+// +0,5 перед округлением, цвет соседа — со сдвигом на точку у края)
+Rgb inpaintTelea(const Rgb &src, const Gray &mask, double radius);
+
 }

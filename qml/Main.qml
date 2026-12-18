@@ -134,7 +134,7 @@ Window {
         width: parent.width
         readonly property bool inChapter: win.screen === "chapter"
         bright: inChapter
-        ok: inChapter && Chapter.messageOk && !chapterScreen.adding
+        ok: inChapter && Chapter.messageOk && !chapterScreen.adding && chapterScreen.brush === ""
         // скачивание моделей — в той же полосе, что и поиск («Стоп» прерывает, скачанное остаётся)
         busy: Chapter.busy || Models.downloading
         busyTitle: Models.downloading ? Models.title : Chapter.busyTitle
@@ -147,6 +147,7 @@ Window {
         onMessagesClicked: messagesPanel.opened ? messagesPanel.close() : messagesPanel.show(false)
         text: !inChapter ? (Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав"))
             : chapterScreen.adding ? "Добавить фразу: обведи текст мышью"
+            : chapterScreen.brush !== "" ? chapterScreen.brushHint
             : Chapter.message.length > 0 ? Chapter.message
             : Chapter.searchedPages === 0 ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
             : "Глава открыта: " + Chapter.pageCount + " стр. · " + Chapter.phraseCount + " " + win.plural(Chapter.phraseCount, "фраза", "фразы", "фраз")
@@ -861,6 +862,83 @@ Window {
         }
     }
 
+    // Кисти шага «Результат»: brush — снимок как в макете ResultBrushes (кисть «Стереть», вопрос про LaMa);
+    // brush-check — «Стереть» убирает буквы фразы 12, «Вернуть оригинал» их возвращает, Ctrl+Z / Ctrl+Y по мазку,
+    // мазки переживают «Стереть заново». Модели LaMa в папке проверки нет — «Стереть» затирает по соседним точкам
+    Timer {
+        id: devBrush
+        interval: 300; repeat: true
+        property int n: 0
+        property bool bad: false
+        // зигзаг по тексту фразы 12 на стр. 3 («I KNOW. I'LL BE QUICK.» без перевода — остаётся в пузыре)
+        readonly property var zig: [[700, 995], [1120, 995], [1120, 1023], [700, 1023], [700, 1051], [1120, 1051]]
+        function ok(c, what) { if (!c) { bad = true; App.devLog("brush-check: не прошло — " + what) } }
+        function dark() {          // тёмных точек на строках текста (буквы) в виде «Чистая»
+            const pts = []
+            for (let x = 700; x <= 1120; x += 5)
+                for (const y of [1003, 1023, 1043])
+                    pts.push([x, y])
+            let k = 0
+            for (const c of Chapter.devCleanPixels(pts))
+                if (c.length === 3 && c[0] + c[1] + c[2] < 300) ++k
+            return k
+        }
+        onTriggered: {
+            if (Chapter.busy || Chapter.brushWorking) return
+            const r = Chapter.pageResult
+            if (n === 0) {
+                Chapter.part = 0
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
+                Chapter.step = 3
+                Chapter.page = 2
+                ok(Chapter.start() === "", "«Старт» не начался")
+            } else if (n === 1) {
+                ok(chapterScreen.brushCan, "после «Старт» кистью рисовать нельзя")
+                Chapter.view = "clean"
+                chapterScreen.setBrush("erase")
+                ok(chapterScreen.brush === "erase" && Chapter.view === "ready", "кисть «Стереть» не выбралась или вид не «Готовая»: " + Chapter.view)
+                ok(chapterScreen.brushAsking(), "без LaMa не предложено её скачать")
+                if (App.devAction === "brush") { stop(); return }
+                chapterScreen.brushAnswer(false)
+                ok(App.setting("brush/lamaAsked", false) === true, "ответ «Не сейчас» не запомнился")
+                devBrush.darkStart = dark()
+                ok(devBrush.darkStart > 10, "на странице не видно букв фразы 12: " + devBrush.darkStart)
+                ok(Chapter.brushStroke("erase", 18, zig) === "", "мазок «Стереть» не принят")
+            } else if (n === 2) {
+                const d = dark()
+                ok(r.strokes === 1 && r.brushed && d === 0, "после «Стереть»: мазков " + r.strokes + ", слой готов " + r.brushed + ", тёмных точек " + d)
+                const far = Chapter.devCleanPixels([[20, 20]])[0]
+                ok(far.length === 3 && far[0] > 200, "мазок задел точку вдали от себя")
+                if (App.devAction === "brush-erase") { chapterScreen.brush = ""; Chapter.view = "clean"; chapterScreen.view.setZoomPercent(100); stop(); return }
+                ok(Chapter.brushStroke("orig", 18, zig) === "", "мазок «Вернуть оригинал» не принят")
+            } else if (n === 3) {
+                const d = dark()
+                ok(r.strokes === 2 && r.brushed && d === devBrush.darkStart, "после «Вернуть оригинал»: мазков " + r.strokes + ", тёмных " + d + " из " + devBrush.darkStart)
+                Chapter.undo()
+                ok(Chapter.pageResult.strokes === 1 && dark() === 0, "Ctrl+Z не отменил мазок")
+                Chapter.redo()
+                ok(Chapter.pageResult.strokes === 2 && dark() === devBrush.darkStart, "Ctrl+Y не вернул мазок")
+                Chapter.undo()             // остаётся мазок «Стереть»
+                ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
+            } else if (n === 4) {
+                ok(r.strokes === 1 && r.brushed && dark() === 0, "мазок не пережил «Стереть заново»: мазков " + r.strokes + ", тёмных " + dark())
+                Chapter.undo()             // «Стереть заново»
+                Chapter.undo()             // мазок
+                ok(Chapter.pageResult.strokes === 0 && dark() === devBrush.darkStart, "после отмены всего буквы не вернулись")
+                chapterScreen.setBrush("erase")
+                ok(!chapterScreen.brushAsking(), "про LaMa спросили второй раз")
+                Chapter.view = "original"
+                ok(chapterScreen.brush === "", "кисть не убралась при смене вида")
+                ok(Chapter.save(), "проект не записался")
+                App.devLog("Проверка кистей" + (bad ? " [brush-bad]" : " [brush-ok]"))
+                stop()
+            }
+            ++n
+        }
+        property int darkStart: 0
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
@@ -868,7 +946,7 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
@@ -877,6 +955,7 @@ Window {
         }
         if (App.devAction.startsWith("result")) devResult.start()
         if (App.devAction.startsWith("lama-")) devLama.start()
+        if (App.devAction.startsWith("brush")) devBrush.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()
         if (App.devAction === "winstates") devStates.start()

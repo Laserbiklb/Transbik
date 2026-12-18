@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Effects
 import Transbik
 
 // Экран главы: страницы слева, страница посередине, справа — фразы страницы.
@@ -16,11 +17,31 @@ Item {
     readonly property bool result: Chapter.step === 3
     signal openMessages()
     Connections { target: Chapter; function onStepChanged() { Chapter.showLayers(page) } }
+    // Кисть шага «Результат»: "" — нет, orig — «Вернуть оригинал», erase — «Стереть». Работает только в виде «Готовая»
+    property string brush: ""
+    property real brushSize: App.setting("brush/size", 24)     // диаметр, точки страницы
+    readonly property bool brushCan: result && !Chapter.busy && Chapter.pageResult.started && Chapter.brushCan()
+    // ползунок «Размер»: 2…200 точек, 24 — на трети (как в макете)
+    function sizeAt(t) { return Math.round(2 + 198 * Math.pow(t, 1.825)) }
+    function posOf(sz) { return Math.pow((sz - 2) / 198, 1 / 1.825) }
+    function setBrush(kind) {
+        if (kind === root.brush || !root.brushCan) { root.brush = ""; return }
+        root.brush = kind
+        if (Chapter.view !== "ready") Chapter.view = "ready"
+        // первый выбор «Стереть» без LaMa — предложить её скачать (один раз)
+        if (kind === "erase" && !Models.lamaReady && !Models.lamaDownloading && !App.setting("brush/lamaAsked", false))
+            lamaBrushAsk.visible = true
+    }
+    readonly property string brushHint: brush === "orig" ? "Кисть «Вернуть оригинал»: проведи там, где вернуть исходную картинку"
+        : brush === "erase" ? "Кисть «Стереть»: проведи по остатку текста" : ""
+    onBrushCanChanged: if (!brushCan) brush = ""
+    Connections { target: Chapter; function onViewChanged() { if (Chapter.view !== "ready") root.brush = "" } }
+    Shortcut { sequences: ["Esc"]; enabled: root.visible && root.brush !== "" && !lamaBrushAsk.visible; onActivated: root.brush = "" }
     readonly property bool showTable: translate && table
     // идёт ввод текста (поле перевода, ответ ChatGPT, распознанный текст) — клавиши окна ему не мешают
     readonly property bool typing: { const f = Window.activeFocusItem; return f !== null && f.cursorRectangle !== undefined }
     onVisibleChanged: if (!visible) adding = false
-    Connections { target: Chapter; function onStepChanged() { root.adding = false; root.table = false } }
+    Connections { target: Chapter; function onStepChanged() { root.adding = false; root.table = false; root.brush = "" } }
     Connections { target: Chapter; function onBusyChanged() { if (Chapter.busy) root.adding = false } function onPageChanged() { frames.cancel() } }
 
     // ---- Страницы слева: миниатюры ----
@@ -141,6 +162,14 @@ Item {
                 ResultFrames {
                     page: page; k: 1 / snap.xScale
                     visible: root.result && page.pageSize.width > 0 && (Chapter.running || Chapter.view !== "clean") && Chapter.pageResult.started
+                }
+                // кисть шага «Результат»: мазки по странице
+                BrushPaint {
+                    page: page
+                    brush: root.brush
+                    size: root.brushSize
+                    onLeave: root.brush = ""
+                    onFailed: (t) => root.findMessage(t)
                 }
             }
         }
@@ -281,7 +310,7 @@ Item {
                 }
             }
         }
-        // Кисти шага «Результат» — вместе с LaMa и SAM (следующие части)
+        // Кисти шага «Результат»: выбранная — синим; «По объекту» — вместе с SAM (следующий шаг)
         Rectangle {
             visible: !root.panelsHidden && root.result
             x: 16; anchors.verticalCenter: parent.verticalCenter
@@ -291,8 +320,70 @@ Item {
                 x: 4; y: 4; spacing: 2
                 TText { width: 34; horizontalAlignment: Text.AlignHCenter; topPadding: 2; bottomPadding: 4; text: "КИСТИ"; size: 9; w: 600; color: Theme.faint; font.letterSpacing: 0.54 }
                 Repeater {
-                    model: [{ i: Icons.revert, t: "Вернуть оригинал" }, { i: Icons.eraser, t: "Стереть" }, { i: Icons.object, t: "По объекту" }]
-                    IconButton { required property var modelData; size: 34; icon: modelData.i; tip: modelData.t; enabled: false; opacity: 0.5 }
+                    model: [{ k: "orig", i: Icons.revert, t: "Вернуть оригинал" }, { k: "erase", i: Icons.eraser, t: "Стереть" }, { k: "object", i: Icons.object, t: "По объекту" }]
+                    Item {
+                        id: bb
+                        required property var modelData
+                        readonly property bool on: root.brush === modelData.k
+                        readonly property bool can: modelData.k !== "object" && root.brushCan
+                        width: 34; height: 34
+                        opacity: can ? 1 : 0.5
+                        Rectangle { anchors.fill: parent; radius: 8
+                            color: bb.on ? Qt.rgba(Theme.acc.r, Theme.acc.g, Theme.acc.b, 0.18) : bba.containsMouse && bb.can ? Theme.raised : "transparent" }
+                        Icon { anchors.centerIn: parent; path: bb.modelData.i; size: 17; color: bb.on ? Theme.acc : bba.containsMouse && bb.can ? Theme.text : Theme.dim }
+                        MouseArea { id: bba; anchors.fill: parent; hoverEnabled: true; onClicked: if (bb.can) root.setBrush(bb.modelData.k) }
+                        TToolTip { visible: bba.containsMouse; text: bb.modelData.t + (bb.modelData.k !== "object" && !root.brushCan ? " — после «Старт» на этой странице" : "") }
+                    }
+                }
+            }
+        }
+        // Панель кисти над страницей: кисть, размер, «По объекту», подсказка
+        Pill {
+            visible: !root.panelsHidden && root.brush !== ""
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: 60
+            Row {
+                height: 28; leftPadding: 8; rightPadding: 8; spacing: 6
+                Icon { anchors.verticalCenter: parent.verticalCenter; path: root.brush === "orig" ? Icons.revert : Icons.eraser; size: 14; color: Theme.acc }
+                TText { anchors.verticalCenter: parent.verticalCenter; text: root.brush === "orig" ? "Вернуть оригинал" : "Стереть"; size: 12; w: 600 }
+            }
+            TText { height: 28; verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 6; text: "Размер"; size: 12; color: Theme.dim }
+            Row {
+                width: 110; height: 28; spacing: 8
+                TSlider {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 110 - 46 - 8
+                    position: root.posOf(root.brushSize)
+                    onMoved: (t) => { root.brushSize = root.sizeAt(t); App.setSetting("brush/size", root.brushSize) }
+                }
+                TText { width: 46; height: 28; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; text: root.brushSize + " px"; size: 13; w: 600 }
+            }
+            PillButton { icon: Icons.object; text: "По объекту"; on: false; tip: "Обвести рамкой — кисть сработает по точному контуру (вместе с SAM, следующий шаг)" }
+            TText { height: 28; verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 8; text: "Esc — убрать кисть"; size: 12; color: Theme.faint }
+        }
+        // Первый выбор «Стереть» без умной заливки: предложить скачать LaMa
+        Rectangle {
+            id: lamaBrushAsk
+            visible: false
+            x: 66; anchors.bottom: parent.bottom; anchors.bottomMargin: 62
+            width: 330; height: askCol.implicitHeight + 28; radius: 12; color: Theme.panel
+            z: 20
+            function answer(download) {
+                visible = false
+                App.setSetting("brush/lamaAsked", true)
+                if (download) Models.downloadLama()
+            }
+            RectangularShadow { anchors.fill: parent; z: -1; offset.y: 18; blur: 44; radius: parent.radius; color: "#99000000" }
+            Column {
+                id: askCol
+                x: 14; y: 14; width: parent.width - 28; spacing: 10
+                TText { text: "Скачать умную заливку LaMa?"; size: 14; w: 700 }
+                TText { width: parent.width; size: 12; color: Theme.dim; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
+                    text: "С ней «Стереть» дорисовывает рисунок под мазком (на процессоре — несколько секунд на мазок). Без неё — затирает по соседним точкам. ~" + Models.lamaMb + " МБ, один раз." }
+                Row {
+                    anchors.right: parent.right; spacing: 8
+                    TButton { text: "Не сейчас"; onClicked: lamaBrushAsk.answer(false) }
+                    TButton { kind: "primary"; text: "Скачать · " + Models.lamaMb + " МБ"; onClicked: lamaBrushAsk.answer(true) }
                 }
             }
         }
@@ -363,7 +454,8 @@ Item {
             onOpenErrors: root.openSpellErrors()
             onSpellMenu: (n, err, sx, sy) => root.openSpellMenu(n, err, sx, sy) }
 
-        ResultSide { anchors.fill: parent; visible: root.result; onOpenMessages: root.openMessages() }
+        ResultSide { anchors.fill: parent; visible: root.result; brush: root.brush; onOpenMessages: root.openMessages()
+            onPickBrush: (k) => root.setBrush(k) }
 
         Item {
             visible: Chapter.step === 1
@@ -592,7 +684,9 @@ Item {
         root.runStart()
     }
     function runStart() { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }
-    function lamaAsking() { return lamaDialog.visible }      // для проверки (--dev-action lama-download)
+    function lamaAsking() { return lamaDialog.visible }
+    function brushAsking() { return lamaBrushAsk.visible }      // для проверки кистей (--dev-action brush-check)
+    function brushAnswer(download) { lamaBrushAsk.answer(download) }      // для проверки (--dev-action lama-download)
     function lamaAccept() { lamaDialog.accept() }
     ModelsAskDialog {
         id: lamaDialog

@@ -138,6 +138,10 @@ QVariantMap Chapter::pageResult() const {
     m[QStringLiteral("warns")] = info["warns"].toInt();
     m[QStringLiteral("error")] = info["error"].toString();
     m[QStringLiteral("placed")] = info["placed"].toInt();
+    // кисти: сколько мазков и посчитан ли по ним слой «Кисти»
+    const QJsonArray brush = info["brush"].toArray();
+    m[QStringLiteral("strokes")] = int(brush.size());
+    m[QStringLiteral("brushed")] = brush.isEmpty() || info["brushSig"].toString().toLatin1() == brushSig(brush);
     return m;
 }
 
@@ -245,8 +249,8 @@ void Chapter::showLayers(QQuickItem *item) {
     for (Layer &l : doc.layers) {
         if (l.role == QLatin1String("original"))
             continue;
-        if (m_view == QLatin1String("clean") && l.role != QLatin1String("clean"))
-            continue;          // «Чистая» — без перевода
+        if (m_view == QLatin1String("clean") && l.role != QLatin1String("clean") && l.role != QLatin1String("brush"))
+            continue;          // «Чистая» — без перевода (с мазками кистей)
         layers.push_back(std::move(l));
     }
     view->setExtraLayers(std::move(layers));
@@ -325,6 +329,7 @@ struct Chapter::StartJob {
     QImage reuseClean;                 // чистая страница прошлого «Старт» (отпечаток чистки тот же)
     QJsonObject reuseInfo;
     std::vector<Layer> keep;           // слои документа, которые «Старт» не трогает (их добавил человек)
+    QJsonArray brush;                  // мазки кистей шага «Результат»: накладываются на новую чистую страницу
 };
 
 namespace {
@@ -380,7 +385,10 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
             PageDoc::Doc doc;
             if (PageDoc::load(m_project, j.pid, doc)) {
                 const bool sameClean = !forceClean && doc.info["clean"].toString().toLatin1() == j.cleanSig;
+                j.brush = doc.info["brush"].toArray();
                 for (Layer &l : doc.layers) {
+                    if (l.role == QLatin1String("brush"))
+                        continue;                 // слой «Кисти» считается заново по мазкам
                     if (l.role == QLatin1String("clean") && sameClean) {
                         j.reuseClean = l.image;
                         j.reuseInfo = doc.info;
@@ -522,6 +530,14 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
         cl.name = QStringLiteral("Чистка");
         cl.image = clean.toImage().convertToFormat(QImage::Format_RGBA8888);
         doc.layers.push_back(std::move(cl));
+        if (!j.brush.isEmpty()) {
+            // мазки кистей — на новую чистую страницу (так они переживают «Стереть заново»); разбор шёл без них
+            Layer bl = brushLayerOf(orig, clean, j.brush);
+            if (!bl.image.isNull())
+                doc.layers.push_back(std::move(bl));
+            info["brush"] = j.brush;
+            info["brushSig"] = QString::fromLatin1(brushSig(j.brush));
+        }
         for (Layer &l : j.keep)
             doc.layers.push_back(std::move(l));
         QJsonObject phs;

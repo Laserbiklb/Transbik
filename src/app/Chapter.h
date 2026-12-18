@@ -1,8 +1,11 @@
 #pragma once
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
 #include <QQuickItem>
 #include "core/Project.h"
+#include "engine/CvLike.h"
+#include "engine/Layer.h"
 #include "PhraseList.h"
 #include "core/ModelApi.h"
 #include <atomic>
@@ -78,6 +81,7 @@ class Chapter : public QAbstractListModel {
     // ---- Шаг 3 «Результат» ----
     Q_PROPERTY(QString view READ view WRITE setView NOTIFY viewChanged)          // original | clean | ready | compare
     Q_PROPERTY(bool running READ running NOTIFY busyChanged)                     // идёт «Старт»
+    Q_PROPERTY(bool brushWorking READ brushWorking NOTIFY brushWorkingChanged)  // мазок кисти ещё считается (умная заливка)
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
     Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
     Q_PROPERTY(QVariantList runLog READ runLog NOTIFY logChanged)                // ход работы: [{time, text, kind}], новые — в конце
@@ -142,6 +146,11 @@ public:
     Q_INVOKABLE QString start();
     // «Старт» понадобится умная заливка LaMa, а её нет: спросить, скачать ли (до start)
     Q_INVOKABLE bool needsLama() const;
+    // Кисти шага «Результат» (вид «Готовая»): kind — orig («Вернуть оригинал») или erase («Стереть»);
+    // radius — точки страницы; points — [[x, y], …] в точках страницы. Возвращает "" или что не так
+    Q_INVOKABLE QString brushStroke(const QString &kind, double radius, const QVariantList &points);
+    Q_INVOKABLE bool brushCan() const;          // на этой странице можно рисовать кистью (после «Старт»)
+    bool brushWorking() const { return m_brushJobs > 0; }
     Q_INVOKABLE QVariantMap phraseResultOf(int n) const;   // итог «Старт» для фразы n (для проверок)
     // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
     Q_INVOKABLE QString redraw(bool erase);
@@ -232,6 +241,8 @@ public:
     // Проверка окна: фразы как в макете шага «Перевод» (48 фраз на 12 стр.); возвращает ответ ChatGPT для части 1 без № 12.
     // part2 — часть 2 (№ 38–48) уже переведена
     Q_INVOKABLE QString devTranslateDemo(bool part2);
+    // Проверка кистей: цвета точек [[x, y], …] страницы в виде «Чистая» (чистая страница с мазками) — [[r, g, b], …]
+    Q_INVOKABLE QVariantList devCleanPixels(const QVariantList &points) const;
 #endif   // открыть папку с картинками «С номерами»
     int nextNumber() const;
     QSize pageSize() const;
@@ -258,6 +269,8 @@ signals:
     void findMarkChanged();
     void viewChanged();
     void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
+    void brushWorkingChanged();
+    void brushDone();       // все мазки посчитаны и на странице
     void logChanged();
     void messagesChanged();
 
@@ -386,6 +399,11 @@ private:
     bool pageStale(int page) const;             // есть что стирать, и страница не сделана с теми же фразами и настройками
     bool pageWaits(int page) const;             // сделана, но фразы ждут чистки нейросетью
     bool lamaCan() const;                       // LaMa на месте или качается
+    // Кисти: слой «Кисти» — итог мазков ops на чистой странице (в фоне можно); пусто — мазки ничего не поменяли
+    static Layer brushLayerOf(const CvLike::Rgb &orig, const CvLike::Rgb &clean, const QJsonArray &ops);
+    void brushRefresh(const QString &pid);      // пересчитать слой «Кисти», если он не про нынешние мазки
+    static QByteArray brushSig(const QJsonArray &ops);   // отпечаток списка мазков (слой «Кисти» — про него)
+    int m_brushJobs = 0;
     std::shared_ptr<std::atomic_int> m_lamaState;   // для идущего «Старт»: 2 — LaMa есть, 1 — качается, 0 — нет, 3 — не скачалась
     QByteArray cleanSig(int page) const;        // отпечаток того, от чего зависит чистка страницы
     QByteArray renderSig(int page) const;       // … и вставка перевода

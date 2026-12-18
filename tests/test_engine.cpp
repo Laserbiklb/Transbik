@@ -29,6 +29,7 @@
 #include "engine/Parse.h"
 #include "engine/Insert.h"
 #include "engine/Lama.h"
+#include "engine/Brush.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -670,6 +671,107 @@ class TestEngine : public QObject {
 private slots:
     // ---- Шаг 3: чистка простых пузырей ----
     // Операции над масками — как в OpenCV 4 (tests/golden/cvlike.json, tools/old_cv_gen.py), точка в точку
+    // Кисти шага «Результат»: маска мазка, «Вернуть оригинал», «Стереть» без LaMa и с ней, запись мазка
+    void brushStrokes() {
+        const int W = 300, H = 200;
+        // маска: всё, что не дальше радиуса от ломаной
+        Brush::Stroke s;
+        s.t = QStringLiteral("orig");
+        s.r = 10;
+        s.pts = {QPointF(50, 100), QPointF(250, 100)};
+        QRect box;
+        const CvLike::Gray m = Brush::mask(W, H, s, &box);
+        QVERIFY(m.at(50, 110) && m.at(150, 90) && m.at(40, 100) && m.at(260, 100));
+        QVERIFY(!m.at(150, 111) && !m.at(150, 89) && !m.at(39, 100) && !m.at(261, 100));
+        QCOMPARE(box, QRect(QPoint(40 - 16, 90 - 16), QPoint(260 + 16, 110 + 16)));
+        Brush::Stroke mimo = s;
+        mimo.pts = {QPointF(-100, -100)};
+        Brush::mask(W, H, mimo, &box);
+        QVERIFY(box.isEmpty());
+        // «Вернуть оригинал»: середина мазка — точно оригинал, вдали — как было, край — мягкий
+        CvLike::Rgb orig, bg;
+        orig.w = bg.w = W;
+        orig.h = bg.h = H;
+        orig.px.assign(size_t(W) * H * 3, 0);
+        bg.px.assign(size_t(W) * H * 3, 255);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                orig.at(x, y)[0] = uint8_t(x), orig.at(x, y)[1] = uint8_t(y), orig.at(x, y)[2] = 200;
+        CvLike::Rgb out = bg;
+        Brush::apply(out, orig, s, {});
+        QVERIFY(std::equal(out.at(150, 100), out.at(150, 100) + 3, orig.at(150, 100)));
+        QVERIFY(std::equal(out.at(150, 108), out.at(150, 108) + 3, orig.at(150, 108)));
+        QVERIFY(out.at(150, 150)[0] == 255 && out.at(150, 50)[2] == 255);
+        const int edge = out.at(150, 111)[0];
+        QVERIFY2(edge > 150 && edge < 255, qPrintable(QString("край мазка: %1").arg(edge)));
+        // «Стереть» без LaMa: чёрная полоса на переходе цвета затирается соседними точками
+        CvLike::Rgb page = orig;
+        for (int y = 95; y <= 105; ++y)
+            for (int x = 60; x <= 240; ++x)
+                std::fill_n(page.at(x, y), 3, 0);
+        Brush::Stroke e;
+        e.t = QStringLiteral("erase");
+        e.r = 9;
+        e.pts = {QPointF(60, 100), QPointF(240, 100)};
+        CvLike::Rgb er = page;
+        Brush::apply(er, orig, e, {});
+        int worst = 0;
+        for (int x = 70; x <= 230; ++x)
+            for (int c = 0; c < 3; ++c)
+                worst = std::max(worst, std::abs(int(er.at(x, 100)[c]) - int(orig.at(x, 100)[c])));
+        QVERIFY2(worst <= 12, qPrintable(QString("полоса затёрлась неровно: отличие до %1").arg(worst)));
+        QVERIFY(std::equal(er.at(10, 10), er.at(10, 10) + 3, page.at(10, 10)));
+        // с умной заливкой: заливка получает маску и рамку мазка, затирание по соседним точкам не идёт
+        bool called = false;
+        CvLike::Rgb sm = page;
+        Brush::apply(sm, orig, e, [&](CvLike::Rgb &b, const CvLike::Gray &mk, const QRect &bx) {
+            called = mk.at(150, 100) && bx.contains(150, 100) && b.w == W;
+            std::fill_n(b.at(150, 100), 3, 77);
+            return true;
+        });
+        QVERIFY(called && sm.at(150, 100)[0] == 77 && sm.at(100, 100)[0] == 0);
+        // запись мазка в проект и обратно
+        Brush::Stroke p;
+        p.t = QStringLiteral("erase");
+        p.r = 7.5;
+        p.poly = {QPolygonF({QPointF(10, 10), QPointF(40, 10), QPointF(40, 30)})};
+        p.grow = 3;
+        const Brush::Stroke back = Brush::Stroke::fromJson(p.toJson());
+        QVERIFY(back.t == p.t && back.r == p.r && back.poly == p.poly && back.grow == 3 && back.pts.isEmpty());
+        const Brush::Stroke back2 = Brush::Stroke::fromJson(s.toJson());
+        QVERIFY(back2.pts == s.pts && back2.poly.isEmpty());
+        // «По объекту»: контур залит и расширен на grow
+        const CvLike::Gray pm = Brush::mask(W, H, p, &box);
+        QVERIFY(pm.at(35, 15) && pm.at(43, 12) && !pm.at(15, 28) && !pm.at(50, 20));
+    }
+    // Затирание по соседним точкам (кисть «Стереть» без LaMa) — как cv2.inpaint(…, INPAINT_TELEA) в старом Transbik
+    void inpaintLikeOpenCv() {
+        const QString dir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/inpaint/");
+        const CvLike::Rgb src = CvLike::Rgb::from(QImage(dir + "src.png"));
+        QVERIFY(src.w == 200 && src.h == 150);
+        for (int k = 0; k < 3; ++k) {
+            const QImage mi = QImage(dir + QString("mask%1.png").arg(k)).convertToFormat(QImage::Format_Grayscale8);
+            CvLike::Gray m(mi.width(), mi.height());
+            for (int y = 0; y < m.h; ++y)
+                for (int x = 0; x < m.w; ++x)
+                    m.at(x, y) = mi.constScanLine(y)[x] > 127;
+            for (int r : {3, 5}) {
+                QElapsedTimer t;
+                t.start();
+                const CvLike::Rgb got = CvLike::inpaintTelea(src, m, r);
+                const double ms = t.nsecsElapsed() / 1e6;
+                const CvLike::Rgb want = CvLike::Rgb::from(QImage(dir + QString("out%1_r%2.png").arg(k).arg(r)));
+                int diff = 0, maxd = 0;
+                for (size_t i = 0; i < got.px.size(); ++i) {
+                    const int d = std::abs(int(got.px[i]) - int(want.px[i]));
+                    diff += d > 0;
+                    maxd = std::max(maxd, d);
+                }
+                qInfo().noquote() << QString("маска %1, радиус %2: отличий %3 (не больше %4), %5 мс").arg(k).arg(r).arg(diff).arg(maxd).arg(ms, 0, 'f', 1);
+                QVERIFY2(diff == 0, qPrintable(QString("маска %1, радиус %2: %3 значений не как у OpenCV (до %4)").arg(k).arg(r).arg(diff).arg(maxd)));
+            }
+        }
+    }
     void cvLikeOpenCv() {
         QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/cvlike.json"));
         QVERIFY(f.open(QIODevice::ReadOnly));

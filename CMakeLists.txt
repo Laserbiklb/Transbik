@@ -108,7 +108,7 @@ qt_add_qml_module(Transbik2
         src/app/RecentModel.h src/app/RecentModel.cpp
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
-        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp
+        src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp
         src/app/Models.h src/app/Models.cpp
         src/app/PhraseList.h src/app/PhraseList.cpp
         src/app/PageView.h src/app/PageView.cpp
@@ -120,6 +120,7 @@ qt_add_qml_module(Transbik2
         qml/controls/Icon.qml
         qml/controls/Wave.qml
         qml/controls/TSwitch.qml
+        qml/controls/TSlider.qml
         qml/controls/TCheck.qml
         qml/controls/TText.qml
         qml/controls/TToolTip.qml
@@ -160,6 +161,7 @@ qt_add_qml_module(Transbik2
         qml/screens/RelinkDialog.qml
         qml/screens/SettingsWindow.qml
         qml/screens/SetClean.qml
+        qml/screens/BrushPaint.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml
@@ -218,6 +220,7 @@ qt_add_library(tbengine STATIC
     src/engine/Parse.h src/engine/Parse.cpp
     src/engine/Insert.h src/engine/Insert.cpp
     src/engine/Lama.h src/engine/Lama.cpp
+    src/engine/Brush.h src/engine/Brush.cpp
     src/engine/Numbered.h src/engine/Numbered.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах

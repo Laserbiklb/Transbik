@@ -3,6 +3,7 @@
 #include <climits>
 #include <cmath>
 #include <numeric>
+#include <queue>
 
 using namespace CvLike;
 
@@ -706,4 +707,226 @@ double CvLike::kmeans(const std::vector<float> &data, int dims, int K, int maxCo
         }
     }
     return best;
+}
+
+// ---------------------------------------------------------------- cv2.inpaint, метод Telea
+namespace {
+enum : uint8_t { kKnown = 0, kBand = 1, kInside = 2, kChange = 3 };
+
+// Матрица с рамкой в одну точку, как у OpenCV (строки и столбцы — с 0, рамка — первая и последняя)
+template <typename T> struct Mat2 {
+    int rows = 0, cols = 0;
+    std::vector<T> v;
+    Mat2(int r, int c, T init) : rows(r), cols(c), v(size_t(r) * c, init) {}
+    T &operator()(int i, int j) { return v[size_t(i) * cols + j]; }
+    T operator()(int i, int j) const { return v[size_t(i) * cols + j]; }
+};
+
+// Очередь как CvPriorityQueueFloat в OpenCV 4: наименьшее время, при равенстве — что положили раньше
+struct TQueue {
+    struct Item {
+        float t;
+        int order, i, j;
+        bool operator>(const Item &o) const { return t > o.t || (!(t < o.t) && order > o.order); }
+    };
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> q;
+    int next = 0;
+    void add(const Mat2<uint8_t> &f) {
+        for (int i = 0; i < f.rows; ++i)
+            for (int j = 0; j < f.cols; ++j)
+                if (f(i, j) != 0)
+                    push(i, j, 0);
+    }
+    void push(int i, int j, float t) { q.push({t == 0.0f ? 0.0f : t, next++, i, j}); }
+    bool pop(int &i, int &j) {
+        if (q.empty())
+            return false;
+        i = q.top().i;
+        j = q.top().j;
+        q.pop();
+        return true;
+    }
+};
+
+float fmSolve(int i1, int j1, int i2, int j2, const Mat2<uint8_t> &f, const Mat2<float> &t) {
+    double sol;
+    const double a11 = t(i1, j1), a22 = t(i2, j2), m12 = std::min(a11, a22);
+    if (f(i1, j1) != kInside) {
+        if (f(i2, j2) != kInside) {
+            if (std::fabs(a11 - a22) >= 1.0)
+                sol = 1 + m12;
+            else
+                sol = (a11 + a22 + std::sqrt(2 - (a11 - a22) * (a11 - a22))) * 0.5;
+        } else {
+            sol = 1 + a11;
+        }
+    } else if (f(i2, j2) != kInside) {
+        sol = 1 + a22;
+    } else {
+        sol = 1 + m12;
+    }
+    return float(sol);
+}
+
+float fmDist(int i, int j, const Mat2<uint8_t> &f, const Mat2<float> &t) {
+    return std::min(std::min(fmSolve(i - 1, j, i, j - 1, f, t), fmSolve(i + 1, j, i, j - 1, f, t)),
+                    std::min(fmSolve(i - 1, j, i, j + 1, f, t), fmSolve(i + 1, j, i, j + 1, f, t)));
+}
+
+const int kDi[4] = {-1, 0, 1, 0}, kDj[4] = {0, -1, 0, 1};
+
+// icvCalcFMM: расстояние до края маски снаружи (negate — со знаком минус)
+void calcFmm(Mat2<uint8_t> &f, Mat2<float> &t, TQueue &heap, bool negate) {
+    int ii = 0, jj = 0;
+    while (heap.pop(ii, jj)) {
+        f(ii, jj) = negate ? kChange : kKnown;
+        for (int q = 0; q < 4; ++q) {
+            const int i = ii + kDi[q], j = jj + kDj[q];
+            if (i <= 0 || j <= 0 || i > f.rows || j > f.cols)
+                continue;
+            if (f(i, j) == kInside) {
+                const float dist = fmDist(i, j, f, t);
+                t(i, j) = dist;
+                f(i, j) = kBand;
+                heap.push(i, j, dist);
+            }
+        }
+    }
+    if (negate)
+        for (int i = 0; i < f.rows; ++i)
+            for (int j = 0; j < f.cols; ++j)
+                if (f(i, j) == kChange) {
+                    f(i, j) = kKnown;
+                    t(i, j) = -t(i, j);
+                }
+}
+
+// Расширить на крест 3×3 (или квадрат size×size) — как cvDilate с рамкой нулей
+Mat2<uint8_t> dilateM(const Mat2<uint8_t> &m, int r, bool cross) {
+    Mat2<uint8_t> o(m.rows, m.cols, 0);
+    for (int i = 0; i < m.rows; ++i)
+        for (int j = 0; j < m.cols; ++j) {
+            uint8_t v = 0;
+            for (int di = -r; di <= r; ++di)
+                for (int dj = -r; dj <= r; ++dj) {
+                    if (cross && di != 0 && dj != 0)
+                        continue;
+                    const int y = i + di, x = j + dj;
+                    if (y >= 0 && x >= 0 && y < m.rows && x < m.cols)
+                        v = std::max(v, m(y, x));
+                }
+            o(i, j) = v;
+        }
+    return o;
+}
+}
+
+Rgb CvLike::inpaintTelea(const Rgb &src, const Gray &inMask, double radius) {
+    Rgb out = src;
+    const int H = src.h, W = src.w;
+    int range = int(std::lround(radius));
+    range = std::max(range, 1);
+    range = std::min(range, 100);
+    const int R = H + 2, C = W + 2;
+    Mat2<uint8_t> mask(R, C, 0), f(R, C, kKnown);
+    Mat2<float> t(R, C, 1.0e6f);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (inMask.at(x, y))
+                mask(y + 1, x + 1) = kInside;
+    Mat2<uint8_t> band = dilateM(mask, 1, true);
+    for (size_t k = 0; k < band.v.size(); ++k)
+        band.v[k] = uint8_t(std::max(0, int(band.v[k]) - int(mask.v[k])));
+    for (int i = 0; i < R; ++i)
+        band(i, 0) = band(i, C - 1) = 0;
+    for (int j = 0; j < C; ++j)
+        band(0, j) = band(R - 1, j) = 0;
+    TQueue heap;
+    heap.add(band);
+    for (size_t k = 0; k < f.v.size(); ++k) {
+        if (band.v[k])
+            f.v[k] = kBand, t.v[k] = 0;
+        if (mask.v[k])
+            f.v[k] = kInside;
+    }
+    // снаружи маски, в пределах range, — расстояние со знаком минус (по нему «уровень» соседей)
+    Mat2<uint8_t> outer = dilateM(mask, range, false);
+    for (size_t k = 0; k < outer.v.size(); ++k)
+        outer.v[k] = uint8_t(std::max(0, int(outer.v[k]) - int(mask.v[k])));
+    TQueue outQ;
+    outQ.add(band);
+    for (size_t k = 0; k < outer.v.size(); ++k)
+        outer.v[k] = uint8_t(std::max(0, int(outer.v[k]) - int(band.v[k])));
+    for (int i = 0; i < R; ++i)
+        outer(i, 0) = outer(i, C - 1) = 0;
+    for (int j = 0; j < C; ++j)
+        outer(0, j) = outer(R - 1, j) = 0;
+    calcFmm(outer, t, outQ, true);
+
+    auto px = [&](int y, int x, int c) -> float { return float(out.px[(size_t(y) * W + x) * 3 + c]); };
+    int ii = 0, jj = 0;
+    while (heap.pop(ii, jj)) {
+        f(ii, jj) = kKnown;
+        for (int q = 0; q < 4; ++q) {
+            const int i = ii + kDi[q], j = jj + kDj[q];
+            if (i <= 0 || j <= 0 || i > R - 1 || j > C - 1)
+                continue;
+            if (f(i, j) != kInside)
+                continue;
+            const float dist = fmDist(i, j, f, t);
+            t(i, j) = dist;
+            for (int color = 0; color <= 2; ++color) {
+                float gTx, gTy;
+                float Ia = 0, Jx = 0, Jy = 0, s = 1.0e-20f;
+                if (f(i, j + 1) != kInside)
+                    gTx = f(i, j - 1) != kInside ? float(t(i, j + 1) - t(i, j - 1)) * 0.5f : float(t(i, j + 1) - t(i, j));
+                else
+                    gTx = f(i, j - 1) != kInside ? float(t(i, j) - t(i, j - 1)) : 0.0f;
+                if (f(i + 1, j) != kInside)
+                    gTy = f(i - 1, j) != kInside ? float(t(i + 1, j) - t(i - 1, j)) * 0.5f : float(t(i + 1, j) - t(i, j));
+                else
+                    gTy = f(i - 1, j) != kInside ? float(t(i, j) - t(i - 1, j)) : 0.0f;
+                for (int k = i - range; k <= i + range; ++k) {
+                    const int km = k - 1 + (k == 1), kp = k - 1 - (k == R - 2);
+                    for (int l = j - range; l <= j + range; ++l) {
+                        const int lm = l - 1 + (l == 1), lp = l - 1 - (l == C - 2);
+                        if (!(k > 0 && l > 0 && k < R - 1 && l < C - 1))
+                            continue;
+                        if (f(k, l) == kInside || (l - j) * (l - j) + (k - i) * (k - i) > range * range)
+                            continue;
+                        const float ry = float(i - k), rx = float(j - l);
+                        const float len = rx * rx + ry * ry;
+                        const float dst = float(1. / (len * std::sqrt(double(len))));
+                        const float lev = float(1. / (1 + std::fabs(t(k, l) - t(i, j))));
+                        float dir = rx * gTx + ry * gTy;
+                        if (std::fabs(dir) <= 0.01)
+                            dir = 0.000001f;
+                        const float w = std::fabs(dst * lev * dir);
+                        float gIx, gIy;
+                        if (f(k, l + 1) != kInside)
+                            gIx = f(k, l - 1) != kInside ? float(px(km, lp + 1, color) - px(km, lm - 1, color)) * 2.0f
+                                                         : float(px(km, lp + 1, color) - px(km, lm, color));
+                        else
+                            gIx = f(k, l - 1) != kInside ? float(px(km, lp, color) - px(km, lm - 1, color)) : 0.0f;
+                        if (f(k + 1, l) != kInside)
+                            gIy = f(k - 1, l) != kInside ? float(px(kp + 1, lm, color) - px(km - 1, lm, color)) * 2.0f
+                                                         : float(px(kp + 1, lm, color) - px(km, lm, color));
+                        else
+                            gIy = f(k - 1, l) != kInside ? float(px(kp, lm, color) - px(km - 1, lm, color)) : 0.0f;
+                        Ia += w * px(k - 1, l - 1, color);
+                        Jx -= w * (gIx * rx);
+                        Jy -= w * (gIy * ry);
+                        s += w;
+                    }
+                }
+                const float sat = float(Ia / s + (Jx + Jy) / (std::sqrt(Jx * Jx + Jy * Jy) + 1.0e-20f));
+                // round_cast<uchar>: saturate_cast<uchar>(sat + 0.5) — в double, к ближнему чётному, потом в 0…255
+                const int v = int(std::nearbyint(double(sat) + 0.5));
+                out.px[(size_t(i - 1) * W + (j - 1)) * 3 + color] = uint8_t(std::clamp(v, 0, 255));
+            }
+            f(i, j) = kBand;
+            heap.push(i, j, dist);
+        }
+    }
+    return out;
 }

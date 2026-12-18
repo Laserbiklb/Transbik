@@ -9,7 +9,9 @@ Item {
     readonly property var list: Chapter.pagePhrases
     readonly property bool running: Chapter.running
     readonly property var cur: { Chapter.selected; Chapter.phraseCount; Chapter.pageResult; return root.list.get(root.list.indexOf(Chapter.selected)) }
+    property string brush: ""            // выбрана кисть — под фразами её описание вместо карточки фразы
     signal openMessages()
+    signal pickBrush(string kind)
 
     Item {
         id: head
@@ -31,7 +33,7 @@ Item {
     ListView {
         id: plist
         y: 40; width: parent.width
-        height: Math.min(contentHeight, root.height - 40 - Math.max(120, below.implicitHeight + 13))
+        height: Math.min(contentHeight, root.height - 40 - Math.max(120, (brushes.visible ? brushes.implicitHeight : below.implicitHeight) + 13))
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         model: root.list
@@ -80,11 +82,48 @@ Item {
         }
     }
 
-    Rectangle { y: plist.y + plist.height + 6; width: parent.width; height: 1; color: Theme.line; visible: below.visible }
+    Rectangle { y: plist.y + plist.height + 6; width: parent.width; height: 1; color: Theme.line; visible: below.visible || brushes.visible }
+
+    // ---- выбрана кисть: что делает каждая (макет ResultBrushes) ----
+    Column {
+        id: brushes
+        visible: !root.running && root.brush !== ""
+        x: 14; y: plist.y + plist.height + 13; width: parent.width - 28
+        spacing: 8
+        TText { text: "Кисти шага «Результат»"; size: 14; w: 700 }
+        Repeater {
+            model: [{ k: "orig", i: Icons.revert, t: "Вернуть оригинал", d: "Где провёл — снова исходная картинка (стёртое сердечко). Перевод остаётся поверх." },
+                    { k: "erase", i: Icons.eraser, t: "Стереть", d: "Закрасить остаток текста: с LaMa рисунок дорисуется, без неё — затрётся по соседним точкам." },
+                    { k: "object", i: Icons.object, t: "По объекту", d: "Обведи рамкой надпись или предмет — SAM найдёт точный контур, и кисть сработает ровно по нему. Модель ~" + Models.samMb + " МБ качается при первом использовании." }]
+            Rectangle {
+                id: bc
+                required property var modelData
+                readonly property bool on: root.brush === modelData.k
+                readonly property bool can: modelData.k !== "object"     // «По объекту» — вместе с SAM
+                width: brushes.width; height: bcRow.implicitHeight + 20; radius: 8
+                color: on ? Theme.raised : "transparent"
+                border.width: on ? 0 : 1; border.color: Theme.line
+                opacity: can ? 1 : 0.55
+                Row {
+                    id: bcRow
+                    x: 12; y: 10; width: parent.width - 24; spacing: 10
+                    Icon { path: bc.modelData.i; size: 16; color: bc.on ? Theme.acc : Theme.dim }
+                    Column {
+                        width: parent.width - 26
+                        TText { text: bc.modelData.t; size: 13; w: 600 }
+                        TText { width: parent.width; text: bc.modelData.d; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight }
+                    }
+                }
+                MouseArea { anchors.fill: parent; cursorShape: bc.can ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: if (bc.can && !bc.on) root.pickBrush(bc.modelData.k) }
+            }
+        }
+        TText { width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight
+            text: "Кисти правят чистую страницу и переживают «Стереть заново». Только в виде «Готовая». Ctrl+Z — отменить мазок. Рамка меньше 4×4 — подсказка «Обведи объект рамкой…»." }
+    }
 
     Column {
         id: below
-        visible: root.running || root.cur.n !== undefined
+        visible: root.running || (root.cur.n !== undefined && root.brush === "")
         x: 14; y: plist.y + plist.height + 13; width: parent.width - 28
         spacing: 8
 

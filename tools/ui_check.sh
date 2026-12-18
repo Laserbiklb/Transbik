@@ -44,6 +44,16 @@ for a in result:40000 result-running:6800 result-messages:40000; do
   out=$("$D/shot.sh" "$T/shot_${a%%:*}.png" ${a%%:*} "$T/home" ${a##*:})
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: ${a%%:*}"; fail=1; }
 done
+# Кисти шага «Результат» (без LaMa — по соседним точкам): «Стереть», «Вернуть оригинал», Ctrl+Z / Ctrl+Y, «Стереть заново»
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_brushcheck.png" brush-check "$T/home" 90000)
+echo "$out" | grep -q "brush-ok" || { echo "СБОЙ: кисти шага «Результат»"; echo "$out" | grep "brush-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+for a in brush:40000 brush-erase:40000; do
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  out=$("$D/shot.sh" "$T/shot_${a%%:*}.png" ${a%%:*} "$T/home" ${a##*:})
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: ${a%%:*}"; fail=1; }
+done
 # Умная заливка LaMa в «Старт»: модели нет — «Старт» спрашивает, скачать ли (снимок окна)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_lamaask.png" lama-ask "$T/home" 3000)

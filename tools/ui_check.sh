@@ -6,7 +6,7 @@ T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
 export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
 # Перевод моделью — пробная модель на своём компьютере (как LM Studio), см. tools/fake_model.py
 python3 "$D/fake_model.py" 18734 >/dev/null 2>&1 & FAKE=$!; trap 'kill $FAKE 2>/dev/null' EXIT; sleep 0.5
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate; do
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate settings-clean; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
@@ -33,6 +33,8 @@ out=$("$D/shot.sh" "$T/shot_spellcheck.png" translate-spell-check "$T/home" 6000
 echo "$out" | grep -q "spell-ok" || { echo "СБОЙ: проверка ошибок в переводе"; echo "$out" | grep "spell-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Шаг «Результат»: «Старт», Ctrl+Z / Ctrl+Y одним шагом, устаревшая страница, «Перерисовать», «Стереть заново»; снимки как в макетах
+# (без умной заливки LaMa в папке моделей проверки: фразы поверх рисунка ждут чистки)
+rm -rf "$T/home/models/lama"
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 50000)
 echo "$out" | grep -q "result-ok" || { echo "СБОЙ: шаг «Результат»"; echo "$out" | grep "result-check" | tail -5; fail=1; }
@@ -42,6 +44,31 @@ for a in result:40000 result-running:6800 result-messages:40000; do
   out=$("$D/shot.sh" "$T/shot_${a%%:*}.png" ${a%%:*} "$T/home" ${a##*:})
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: ${a%%:*}"; fail=1; }
 done
+# Умная заливка LaMa в «Старт»: модели нет — «Старт» спрашивает, скачать ли (снимок окна)
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_lamaask.png" lama-ask "$T/home" 3000)
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: lama-ask"; fail=1; }
+LAMA="${TRANSBIK_MODELS:-/opt/models}/lama/lama_fp32.onnx"
+if [ -s "$LAMA" ]; then
+  # модель на месте: фразы поверх рисунка стёрты, страницы готовы
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  mkdir -p "$T/home/models/lama" && ln -sf "$(readlink -f "$LAMA")" "$T/home/models/lama/lama_fp32.onnx"
+  out=$("$D/shot.sh" "$T/shot_lamacheck.png" lama-check "$T/home" 150000)
+  echo "$out" | grep -q "lama-ok" || { echo "СБОЙ: «Старт» с умной заливкой LaMa"; echo "$out" | grep "lama-check" | tail -5; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  # «Скачать» посреди «Старт» (свой сервер вместо Hugging Face, 3 МБ/с): страницы доделываются, когда LaMa скачается
+  rm -rf "$T/home/models/lama" "$T/srv"
+  R="$T/srv/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444"; mkdir -p "$R" && ln -sf "$(readlink -f "$LAMA")" "$R/lama_fp32.onnx"
+  python3 "$D/model_server.py" 18735 "$T/srv" 3 & SRV=$!; sleep 0.5
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  out=$(TRANSBIK_DEV_MODEL_HOSTS=http://127.0.0.1:18735 "$D/shot.sh" "$T/shot_lamadl.png" lama-download "$T/home" 240000)
+  kill $SRV 2>/dev/null
+  echo "$out" | grep -q "lama-ok" || { echo "СБОЙ: скачивание LaMa посреди «Старт»"; echo "$out" | grep "lama-check" | tail -5; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  rm -rf "$T/home/models/lama" "$T/srv"
+else
+  echo "пропущено: «Старт» с LaMa — нет модели $LAMA"
+fi
 # Движок страницы: показанное на экране совпадает с эталоном — одной картинкой и полосами (как у очень длинных страниц)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_layers.png" layers-check "$T/home" 4500)

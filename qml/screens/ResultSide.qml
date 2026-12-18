@@ -50,6 +50,8 @@ Item {
             readonly property bool missing: row.needs && row.ru.length === 0
             // во время «Старт»: чем стёрта фраза и готова ли
             readonly property string how: row.result.how === "fast" ? "стёрто сразу — простой пузырь"
+                : row.result.how === "lama" ? "стёрто умной заливкой LaMa"
+                : row.result.how === "wait" && row.result.run === "working" ? (row.cls === "text_free" ? "поверх рисунка — стирает LaMa" : "пузырь — стирает LaMa")
                 : row.result.how === "wait" ? (row.cls === "text_free" ? "поверх рисунка — ждёт чистки нейросетью" : "пузырь — ждёт чистки нейросетью")
                 : row.kind === "skip" ? "не трогать" : row.missing ? "нет перевода — не стирается" : ""
             width: plist.width

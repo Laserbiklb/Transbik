@@ -231,7 +231,7 @@ Item {
                     visible: !Chapter.running
                     kind: "primary"; icon: Icons.play; text: "Старт"
                     on: !Chapter.busy && Chapter.toStart > 0
-                    onClicked: { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }
+                    onClicked: root.startAll()
                 }
                 // идёт «Старт»: на месте кнопки — «Идёт «Старт»…»
                 Rectangle {
@@ -253,8 +253,9 @@ Item {
                         onClicked: { const err = Chapter.redraw(false); if (err.length > 0) root.findMessage(err) } }
                     PillButton { icon: Icons.eraser; text: "Стереть заново"; on: actPill.can; tip: "Стереть английский и вставить перевод на этой странице заново"
                         onClicked: { const err = Chapter.redraw(true); if (err.length > 0) root.findMessage(err) } }
-                    // выбор чистки (Qwen, умная заливка LaMa, скорость) — вместе с Qwen и LaMa
-                    PillButton { icon: Icons.down; iconSize: 12; text: "Чистка: Qwen · Обычно"; on: false }
+                    // чем стирается текст поверх рисунка — в настройках «Чистка и вставка» (пока Qwen нет — LaMa)
+                    PillButton { icon: Icons.down; iconSize: 12; text: "Чистка: LaMa"; tip: "Чем стирать текст поверх рисунка — настройки «Чистка и вставка»"
+                        onClicked: root.openSettings("clean") }
                 }
             }
             // виды страницы; «Сравнить» — зажми и держи: виден оригинал
@@ -579,6 +580,33 @@ Item {
             TText { anchors.right: parent.right; anchors.rightMargin: 10; height: 28; verticalAlignment: Text.AlignVCenter; text: "Delete"; size: 12; color: Theme.faint }
             MouseArea { id: delArea; anchors.fill: parent; hoverEnabled: true; onClicked: { phraseMenu.close(); Chapter.removePhrase(root.menuN) } }
         }
+    }
+
+    // «Старт»; понадобится умная заливка LaMa, а её нет — спросить («Больше не спрашивать» — качать сразу).
+    // «Старт» идёт сразу: страницы с текстом поверх рисунка доделаются, когда LaMa скачается; «Отмена» — эти фразы подождут
+    function startAll() {
+        if (Chapter.needsLama() && !Models.lamaDownloading) {
+            if (!Models.autoDownload) { lamaDialog.open(); return }
+            Models.downloadLama()
+        }
+        root.runStart()
+    }
+    function runStart() { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }
+    function lamaAsking() { return lamaDialog.visible }      // для проверки (--dev-action lama-download)
+    function lamaAccept() { lamaDialog.accept() }
+    ModelsAskDialog {
+        id: lamaDialog
+        heading: "Для чистки нужна умная заливка LaMa"
+        sub: "Скачается один раз в папку программы. Работать можно дальше — проценты внизу окна."
+        itemTitle: "Умная заливка LaMa"
+        itemSub: "стирает текст поверх рисунка и в непростых пузырях, без ComfyUI"
+        mb: Models.lamaMb
+        onDownload: { Models.downloadLama(); root.runStart() }
+        onCanceled: root.runStart()
+    }
+    Connections {
+        target: Models
+        function onLamaFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(message) }
     }
 
     function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)

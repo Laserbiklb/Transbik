@@ -42,14 +42,14 @@ py() { # aqtinstall для Qt; сверка PSD сторонней читалк�
   pip install --break-system-packages -q aqtinstall pillow psd-tools numpy "opencv-python-headless>=4.14,<5"
 }
 
-models() { # модели поиска текста (Hugging Face) — для автотестов поиска
-  [ -f /opt/models/detector.onnx ] && return 0
+models() { # модели поиска текста и умная заливка LaMa (Hugging Face) — для автотестов поиска и чистки
+  [ -f /opt/models/detector.onnx ] && [ -f /opt/models/lama/lama_fp32.onnx ] && return 0
   local g; g="$(dirname "$0")/get_models.py"
   if [ ! -f "$g" ]; then
     g=$(mktemp -d)/get_models.py &&
     curl -fsSL --retry 3 -o "$g" https://raw.githubusercontent.com/Laserbiklb/Transbik/HEAD/tools/get_models.py || return 1
   fi
-  python3 "$g" /opt/models
+  python3 "$g" /opt/models --lama
 }
 
 # pip — сначала (нужен Qt), остальное одновременно, чтобы уложиться в 5 минут
@@ -57,7 +57,7 @@ step "Python: aqtinstall, pillow, psd-tools, OpenCV" py
 step "системные библиотеки (apt)" apt_libs &
 step "Qt $QT_VER" qt &
 step "ONNX Runtime $ORT_VER" ort &
-step "модели поиска текста" models &
+step "модели поиска текста и LaMa" models &
 wait
 
 # переменные для сборки — в каждую новую оболочку

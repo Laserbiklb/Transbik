@@ -140,6 +140,9 @@ public:
     Q_INVOKABLE void clearMessages();
     // «Старт»: стереть английский и вставить перевод на страницах, которые ещё не готовы или устарели. Пусто — началось
     Q_INVOKABLE QString start();
+    // «Старт» понадобится умная заливка LaMa, а её нет: спросить, скачать ли (до start)
+    Q_INVOKABLE bool needsLama() const;
+    Q_INVOKABLE QVariantMap phraseResultOf(int n) const;   // итог «Старт» для фразы n (для проверок)
     // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
     Q_INVOKABLE QString redraw(bool erase);
     // Показать страницу в выбранном виде: слои документа страницы поверх оригинала (элемент — PageView)
@@ -380,6 +383,10 @@ private:
     void loadInfo();                            // сведения всех страниц из проекта (при открытии)
     struct StartJob;
     QString runStart(const QList<int> &pages, bool forceClean, bool forceAll, const QString &label);
+    bool pageStale(int page) const;             // есть что стирать, и страница не сделана с теми же фразами и настройками
+    bool pageWaits(int page) const;             // сделана, но фразы ждут чистки нейросетью
+    bool lamaCan() const;                       // LaMa на месте или качается
+    std::shared_ptr<std::atomic_int> m_lamaState;   // для идущего «Старт»: 2 — LaMa есть, 1 — качается, 0 — нет, 3 — не скачалась
     QByteArray cleanSig(int page) const;        // отпечаток того, от чего зависит чистка страницы
     QByteArray renderSig(int page) const;       // … и вставка перевода
     QString doneOf(int page) const;             // значок миниатюры

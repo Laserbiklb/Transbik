@@ -16,7 +16,7 @@ Window {
     readonly property var groups: [
         { name: "ГЛАВА", items: [
             { id: "save", text: "Сохранение", icon: Icons.check, words: "автосохранение сохранять минут ctrl+s шагов отмены история снимки вылет закрытие" },
-            { id: "", text: "Чистка и вставка", icon: Icons.eraser },
+            { id: "clean", text: "Чистка и вставка", icon: Icons.eraser, words: "простые пузыри чистить сразу заливка текст поверх рисунка qwen lama лама умная заливка звуки вставка перевода" },
             { id: "translate", text: "Перевод", icon: Icons.bubble, words: "chatgpt часть страниц задание инструкция проверка ошибок словарь languagetool орфография" },
             { id: "", text: "Улучшение картинок", icon: Icons.wand },
             { id: "", text: "Готовые файлы", icon: Icons.folder },
@@ -147,7 +147,7 @@ Window {
             Loader {
                 id: pageLoader
                 width: parent.width
-                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : "SetSave.qml"
+                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : "SetSave.qml"
             }
         }
     }

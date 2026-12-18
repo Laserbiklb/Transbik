@@ -40,6 +40,12 @@ Chapter *Chapter::create(QQmlEngine *, QJSEngine *) {
 }
 
 Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
+    // идущий «Старт» ждёт умную заливку: скачалась — доделает страницы, нет — фразы подождут
+    connect(Models::instance(), &Models::lamaFinished, this, [this](bool ok) {
+        if (m_lamaState && m_lamaState->load() == 1)
+            m_lamaState->store(ok ? 2 : 3);
+        emit resultChanged();
+    });
     connect(&m_autosave, &QTimer::timeout, this, [this] { if (m_dirty) save(); });
     // Где остановился (страница и шаг) — это не работа, а место: пишется само через полсекунды,
     // «Есть несохранённое» из-за этого не загорается.
@@ -77,6 +83,8 @@ void Chapter::init(Settings *settings) {
     connect(settings, &Settings::changed, this, [this](const QString &key) {
         if (key == QLatin1String("save/every"))
             applyAutosave();
+        if (key == QLatin1String("clean/fast"))   // меняет отпечаток чистки: страницы снова ждут «Старт»
+            resultRefresh();
         if (key == QLatin1String("spell/words"))
             SpellChecker::instance()->setWords(m_settings->value(key).toStringList());
         if (key == QLatin1String("spell/on"))
@@ -1481,6 +1489,21 @@ QString Chapter::devTranslateDemo(bool part2) {
         if (onPage >= 4)   // пятая и шестая фразы — ниже четвёртой (как на тестовых страницах, tools/make_test_data.py)
             p.y += (onPage - 3) * int(0.16 * size.height());
         p.cls = r.kind == 's' || r.kind == 'k' ? QStringLiteral("text_free") : QStringLiteral("text_bubble");   // звуки — поверх рисунка
+        if (r.kind == 's' || r.kind == 'k') {
+            // надпись поверх рисунка — рамка вплотную к буквам, как ставит детектор (в макете место шире букв)
+            const QImage img = QImage(m_pages[r.page - 1]).convertToFormat(QImage::Format_RGB888);
+            int x0 = p.x + p.w, y0 = p.y + p.h, x1 = p.x, y1 = p.y;
+            for (int y = std::max(0, p.y); y < std::min(img.height(), p.y + p.h); ++y) {
+                const uchar *row = img.constScanLine(y);
+                for (int x = std::max(0, p.x); x < std::min(img.width(), p.x + p.w); ++x) {
+                    const uchar *c = row + x * 3;
+                    if (std::abs(c[0] - 250) + std::abs(c[1] - 248) + std::abs(c[2] - 242) > 60)   // не фон страницы
+                        x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x + 1), y1 = std::max(y1, y + 1);
+                }
+            }
+            if (x0 < x1 && y0 < y1)
+                p.x = x0 - 6, p.y = y0 - 6, p.w = x1 - x0 + 12, p.h = y1 - y0 + 12;
+        }
         p.kind = r.kind == 's' ? QStringLiteral("sfx") : r.kind == 'k' ? QStringLiteral("skip") : QStringLiteral("dialog");
         p.en = QString::fromUtf8(r.en);
         p.orient = QStringLiteral("h");

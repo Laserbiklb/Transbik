@@ -4,8 +4,14 @@ import Transbik
 
 // «Для поиска текста нужны модели» — по макету ModelsAsk. Enter — «Скачать», Esc — отмена.
 // «Больше не спрашивать» — дальше качать без этого окна (выключается в настройках).
+// То же окно для других моделей (умная заливка LaMa): свои заголовок, строка и вес.
 FocusScope {
     id: root
+    property string heading: "Для поиска текста нужны модели"
+    property string sub: "Скачаются один раз в папку программы. Работать можно дальше — проценты внизу окна."
+    property string itemTitle: "Поиск и распознавание текста"
+    property string itemSub: "детектор текста и облачков + распознавание английского (PP-OCRv6)"
+    property int mb: Models.findMb
     signal download()
     signal canceled()
     anchors.fill: parent
@@ -47,8 +53,8 @@ FocusScope {
                     Column {
                         width: parent.width - 48 - 42
                         spacing: 4
-                        TText { width: parent.width; text: "Для поиска текста нужны модели"; size: 17; w: 800; wrapMode: Text.WordWrap }
-                        TText { width: parent.width; text: "Скачаются один раз в папку программы. Работать можно дальше — проценты внизу окна."
+                        TText { width: parent.width; text: root.heading; size: 17; w: 800; wrapMode: Text.WordWrap }
+                        TText { width: parent.width; text: root.sub
                             color: Theme.dim; wrapMode: Text.WordWrap; lineHeight: 1.5 * 13; lineHeightMode: Text.FixedHeight }
                     }
                 }
@@ -65,12 +71,12 @@ FocusScope {
                     Column {
                         id: what
                         x: 12; y: 12; width: parent.width - 24 - mbText.width - 12
-                        TText { text: "Поиск и распознавание текста"; w: 600 }
-                        TText { width: parent.width; text: "детектор текста и облачков + распознавание английского (PP-OCRv6)"; size: 12; color: Theme.faint
+                        TText { text: root.itemTitle; w: 600 }
+                        TText { width: parent.width; text: root.itemSub; size: 12; color: Theme.faint
                             wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight }
                     }
                     TText { id: mbText; anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
-                        text: "~ " + Models.findMb + " МБ"; w: 700 }
+                        text: "~ " + root.mb + " МБ"; w: 700 }
                 }
                 // «Больше не спрашивать»
                 Item {

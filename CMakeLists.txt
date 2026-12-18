@@ -159,6 +159,7 @@ qt_add_qml_module(Transbik2
         qml/screens/CloseBusyDialog.qml
         qml/screens/RelinkDialog.qml
         qml/screens/SettingsWindow.qml
+        qml/screens/SetClean.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml

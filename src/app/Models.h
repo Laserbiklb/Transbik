@@ -10,8 +10,8 @@
 
 class Settings;
 
-// Модели программы: есть ли они и скачивание (одно на всю программу, работать можно дальше).
-// Ход — в полосе внизу окна; «Стоп» прерывает, скачанное не пропадает.
+// Модели программы: есть ли они и скачивание (по одному, остальные ждут в очереди; работать можно дальше).
+// Ход — в полосе внизу окна; «Стоп» прерывает скачивание и очередь, скачанное не пропадает.
 class Models : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -26,13 +26,19 @@ class Models : public QObject {
     Q_PROPERTY(QString cudaGb READ cudaGb CONSTANT)                        // вес дополнения CUDA: «1,3»
     Q_PROPERTY(QString gpuName READ gpuName NOTIFY gpuChanged)             // видеокарта NVIDIA (пусто — нет)
     Q_PROPERTY(bool cudaDownloading READ cudaDownloading NOTIFY stateChanged) // качается (или распаковывается) дополнение CUDA
+    Q_PROPERTY(bool lamaReady READ lamaReady NOTIFY readyChanged)          // умная заливка LaMa на месте
+    Q_PROPERTY(bool lamaDownloading READ lamaDownloading NOTIFY stateChanged) // LaMa качается или ждёт в очереди
+    Q_PROPERTY(int lamaMb READ lamaMb CONSTANT)                            // вес LaMa, МБ (~208)
+    Q_PROPERTY(bool samReady READ samReady NOTIFY readyChanged)            // «По объекту» SAM на месте
+    Q_PROPERTY(bool samDownloading READ samDownloading NOTIFY stateChanged)
+    Q_PROPERTY(int samMb READ samMb CONSTANT)                              // вес SAM, МБ (~156)
 public:
     static Models *instance();
     static Models *create(QQmlEngine *, QJSEngine *);
     void init(Settings *settings);
 
     bool findReady() const;
-    bool downloading() const { return m_job != nullptr || m_unpacking; }
+    bool downloading() const { return m_job != nullptr || m_unpacking || !m_queue.isEmpty(); }
     QString title() const;
     double part() const { return m_total > 0 ? double(m_done) / double(m_total) : 0; }
     QString eta() const { return m_eta; }
@@ -41,12 +47,22 @@ public:
     int findMb() const;
 
     Q_INVOKABLE void downloadFind();   // скачать недостающие модели поиска (если уже качаются — ничего)
-    Q_INVOKABLE void stop();
+    Q_INVOKABLE void stop();           // прервать скачивание и очередь
+
+    // ---- Умная заливка LaMa и «По объекту» SAM ----
+    bool lamaReady() const;
+    bool lamaDownloading() const { return m_kind == Kind::Lama || m_queue.contains(Kind::Lama); }
+    int lamaMb() const;
+    Q_INVOKABLE void downloadLama();   // скачать (занято другим скачиванием — встанет в очередь)
+    bool samReady() const;
+    bool samDownloading() const { return m_kind == Kind::Sam || m_queue.contains(Kind::Sam); }
+    int samMb() const;
+    Q_INVOKABLE void downloadSam();
 
     // ---- Дополнение CUDA ----
     QString cudaGb() const;
     QString gpuName() const { return m_gpu.name; }
-    bool cudaDownloading() const { return m_cuda; }
+    bool cudaDownloading() const { return m_kind == Kind::Cuda || m_queue.contains(Kind::Cuda); }
     // Предложить дополнение перед поиском: NVIDIA с подходящим драйвером, дополнения нет, окно ещё не показывали
     // и ONNX Runtime ещё не загружен (после загрузки сменить сборку нельзя до перезапуска)
     bool offerCuda() const;
@@ -65,11 +81,20 @@ signals:
     void autoDownloadChanged();
     // ok — всё на месте; stopped — «Стоп»; message — что сказать внизу окна
     void finished(bool ok, bool stopped, const QString &message);
+    void lamaFinished(bool ok, bool stopped, const QString &message);   // то же для LaMa
+    void samFinished(bool ok, bool stopped, const QString &message);    // то же для SAM
     void cudaFinished(bool ok, bool stopped, const QString &message);   // то же для дополнения CUDA
     void gpuChanged();
 
 private:
     explicit Models(QObject *parent = nullptr);
+    enum class Kind { None, Find, Lama, Sam, Cuda };
+    Kind m_kind = Kind::None;       // что качается сейчас
+    QList<Kind> m_queue;            // что ждёт очереди
+    void enqueue(Kind kind);
+    void startKind(Kind kind);
+    void next();                    // следующее из очереди
+    void finishDropped(Kind kind, const QString &msg);   // снятое с очереди: «остановлено»
     Settings *m_settings = nullptr;
     Download::Job *m_job = nullptr;
     qint64 m_done = 0, m_total = 0;
@@ -80,7 +105,6 @@ private:
     QString m_eta;
     void startJob(const QString &dir, const QList<Download::File> &files, const QStringList &hosts);
     void cudaDownloaded(bool ok, bool stopped, const QString &error);
-    bool m_cuda = false;            // качается дополнение CUDA (иначе — модели)
     bool m_unpacking = false;       // идёт распаковка
     std::shared_ptr<std::atomic_bool> m_unpackStop;
     Cuda::Gpu m_gpu;

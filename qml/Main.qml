@@ -763,6 +763,7 @@ Window {
         interval: 300; repeat: true
         property int n: 0
         property bool bad: false
+        property int waitPages: 0
         property bool check: App.devAction === "result-check"
         function ok(c, what) { if (!c) { bad = true; App.devLog("result-check: не прошло — " + what) } }
         onTriggered: {
@@ -780,20 +781,23 @@ Window {
             } else if (n === 1) {
                 const r = Chapter.pageResult
                 ok(r.started && r.placed === 2 && r.waiting === 1 && !r.stale, "стр. 3 после «Старт»: " + JSON.stringify(r))
-                ok(Chapter.toStart === 0, "после «Старт» осталось страниц: " + Chapter.toStart)
+                // без умной заливки LaMa (в папке моделей проверки её нет) страницы с текстом поверх рисунка не сделаны:
+                // фразы ждут чистки нейросетью, «Старт» их считает
+                waitPages = Chapter.toStart
+                ok(waitPages === 9 && Chapter.needsLama(), "после «Старт» без LaMa должны ждать 9 стр., ждут: " + Chapter.toStart)
                 ok(Chapter.releaseCount === 0, "в конце «Старт» готовые файлы не записались: осталось " + Chapter.releaseCount)
                 if (!check) { Chapter.selected = 9; if (App.devAction === "result-messages") messagesPanel.show(false); stop(); return }
                 ok(Chapter.start() !== "", "второй «Старт» без изменений должен отказаться")
                 Chapter.undo()
                 ok(!Chapter.pageResult.started && Chapter.toStart === 10, "Ctrl+Z не вернул главу как до «Старт»")
                 Chapter.redo()
-                ok(Chapter.pageResult.started && Chapter.toStart === 0, "Ctrl+Y не вернул «Старт»")
+                ok(Chapter.pageResult.started && Chapter.toStart === waitPages, "Ctrl+Y не вернул «Старт»")
                 Chapter.setTranslation(12, "ЗНАЮ. Я МИГОМ.")
-                ok(Chapter.pageResult.stale && Chapter.toStart === 1, "перевод поменялся — страница должна устареть")
+                ok(Chapter.pageResult.stale && Chapter.toStart === waitPages, "перевод поменялся — страница должна устареть")
                 ok(Chapter.redraw(false) === "", "«Перерисовать» не началось")
             } else if (n === 2) {
                 const r = Chapter.pageResult
-                ok(r.placed === 3 && !r.stale && Chapter.toStart === 0, "после «Перерисовать»: " + JSON.stringify(r))
+                ok(r.placed === 3 && r.waiting === 1 && !r.stale && Chapter.toStart === waitPages, "после «Перерисовать»: " + JSON.stringify(r))
                 ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
             } else if (n === 3) {
                 ok(Chapter.pageResult.placed === 3, "после «Стереть заново»")
@@ -801,9 +805,56 @@ Window {
                 ok(Chapter.pageResult.placed === 2 && Chapter.pageResult.stale, "Ctrl+Z «Стереть заново» и «Перерисовать» — документ как после «Старт»: "
                    + JSON.stringify(Chapter.pageResult))
                 Chapter.undo()   // перевод фразы 12
-                ok(!Chapter.pageResult.stale && Chapter.toStart === 0, "без перевода 12 страница снова как после «Старт»")
+                ok(!Chapter.pageResult.stale && Chapter.toStart === waitPages, "без перевода 12 страница снова как после «Старт»")
                 ok(Chapter.save(), "проект не записался")
                 App.devLog("Проверка шага «Результат»" + (bad ? " [result-bad]" : " [result-ok]"))
+                stop()
+            }
+            ++n
+        }
+    }
+
+    // Умная заливка LaMa в «Старт»: lama-check — модель на месте: фразы поверх рисунка стёрты, страницы готовы;
+    // lama-ask — модели нет: «Старт» спрашивает, скачать ли (снимок окна); lama-download — «Скачать» (с адреса проверки
+    // TRANSBIK_DEV_MODEL_HOSTS): «Старт» идёт сразу, страницы с текстом поверх рисунка доделываются, когда LaMa скачается
+    Timer {
+        id: devLama
+        interval: 300; repeat: true
+        property int n: 0
+        property bool bad: false
+        property bool sawWait: false
+        function ok(c, what) { if (!c) { bad = true; App.devLog("lama-check: не прошло — " + what) } }
+        onTriggered: {
+            if (n === 1 && Chapter.busy && Chapter.busyTitle.indexOf("Жду умную заливку") === 0) sawWait = true
+            if (Chapter.busy || (n === 1 && Models.downloading)) return
+            if (n === 0) {
+                Chapter.part = 0
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
+                Chapter.step = 3
+                Chapter.page = 2
+                const need = App.devAction !== "lama-check"
+                ok(Chapter.needsLama() === need, "нужна ли LaMa: " + Chapter.needsLama())
+                ok(Models.lamaReady === !need, "LaMa на месте: " + Models.lamaReady)
+                chapterScreen.startAll()
+                if (App.devAction === "lama-ask") { stop(); return }
+                if (App.devAction === "lama-download") {
+                    ok(chapterScreen.lamaAsking(), "окно «Для чистки нужна умная заливка LaMa» не открылось")
+                    chapterScreen.lamaAccept()
+                    ok(Models.lamaDownloading && Chapter.busy, "после «Скачать»: качается — " + Models.lamaDownloading + ", «Старт» идёт — " + Chapter.busy)
+                }
+            } else if (n === 1) {
+                const r = Chapter.pageResult
+                ok(Models.lamaReady, "LaMa не скачалась")
+                ok(r.started && r.placed === 3 && r.waiting === 0 && !r.error, "стр. 3 после «Старт» с LaMa: " + JSON.stringify(r))
+                ok(Chapter.phraseResultOf(11).how === "lama", "фраза 11 (звук поверх рисунка) стёрта не LaMa: " + JSON.stringify(Chapter.phraseResultOf(11)))
+                ok(Chapter.toStart === 0, "после «Старт» с LaMa осталось страниц: " + Chapter.toStart)
+                ok(!Chapter.needsLama(), "после «Старт» с LaMa она всё ещё нужна")
+                if (App.devAction === "lama-download")
+                    ok(sawWait, "«Старт» не ждал, пока LaMa скачается")
+                Chapter.view = "ready"
+                Chapter.selected = 11
+                App.devLog("Проверка умной заливки LaMa" + (bad ? " [lama-bad]" : " [lama-ok]"))
                 stop()
             }
             ++n
@@ -817,13 +868,15 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "result", "result-check", "result-running", "result-messages"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
-            settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")
+            settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
+                                       : App.devAction === "settings-clean" ? "clean" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction.startsWith("result")) devResult.start()
+        if (App.devAction.startsWith("lama-")) devLama.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()
         if (App.devAction === "winstates") devStates.start()

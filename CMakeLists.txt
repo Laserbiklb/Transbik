@@ -16,6 +16,7 @@ qt_add_library(tbcore STATIC
     src/core/Settings.h src/core/Settings.cpp
     src/core/Download.h src/core/Download.cpp
     src/core/Comfy.h src/core/Comfy.cpp
+    src/core/ComfyServer.h src/core/ComfyServer.cpp
     src/core/Cuda.h src/core/Cuda.cpp
     src/core/NaturalSort.h src/core/NaturalSort.cpp
     src/core/ChapterFolder.h src/core/ChapterFolder.cpp
@@ -305,6 +306,8 @@ qt_add_executable(test_find tests/test_find.cpp)
 target_link_libraries(test_find PRIVATE tbengine Qt6::Test)
 add_test(NAME find COMMAND test_find)
 
+# Свои узлы ComfyUI — рядом с программой (ComfyUI берёт их из папки программы)
+add_custom_command(TARGET Transbik2 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/comfy_nodes" "$<TARGET_FILE_DIR:Transbik2>/comfy_nodes")
 foreach(t Transbik2 test_engine test_gpu test_find)
     foreach(f ${TB_ORT_RUNTIME})
         add_custom_command(TARGET ${t} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${f}" "$<TARGET_FILE_DIR:${t}>")

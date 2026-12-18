@@ -3,6 +3,7 @@
 // поэтому новая фраза на странице стоит одного нового куска. При «Старт» на нескольких страницах мелкие куски
 // складываются в общие листы и стираются за один запуск. Дальше — та же вклейка, что у LaMa (Clean::pasteRegions).
 #include "Chapter.h"
+#include "core/ComfyServer.h"
 #include "core/Paths.h"
 #include "core/Settings.h"
 #include "engine/QwenPlan.h"
@@ -20,8 +21,9 @@ Chapter::QwenSetup Chapter::qwenSetup() const {
     q.server = m_settings ? m_settings->value(QStringLiteral("comfy/url")).toString().trimmed() : QString();
     while (q.server.endsWith(QLatin1Char('/')))
         q.server.chop(1);
-    // своего ComfyUI ещё нет (следующий шаг) — Qwen только по адресу из настроек; иначе стирает LaMa
-    q.on = method == QLatin1String("qwen") && !q.server.isEmpty();
+    q.comfyDir = m_settings ? m_settings->value(QStringLiteral("comfy/dir")).toString().trimmed() : QString();
+    // Qwen — если есть чем его запустить: адрес ComfyUI в настройках или установленный ComfyUI (свой или указанный)
+    q.on = method == QLatin1String("qwen") && (!q.server.isEmpty() || ComfyServer::find(q.comfyDir).has_value());
     // скорость: «Быстро» — 14 шагов, 1280; «Обычно» — 25, 1536; «Качество» — 40, 1536
     q.speed = m_settings ? m_settings->value(QStringLiteral("comfy/speed"), QStringLiteral("normal")).toString() : QStringLiteral("normal");
     if (q.speed == QLatin1String("fast")) {
@@ -37,7 +39,7 @@ Chapter::QwenSetup Chapter::qwenSetup() const {
     QFile ex(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json")));
     if (ex.open(QIODevice::ReadOnly))
         q.exported = QJsonDocument::fromJson(ex.readAll()).object();
-    q.log = qEnvironmentVariable("TRANSBIK_DEV_COMFY_LOG");    // журнал ComfyUI (свой ComfyUI — следующий шаг)
+    q.log = qEnvironmentVariable("TRANSBIK_DEV_COMFY_LOG");    // журнал чужого ComfyUI (для проверок); у своего — свой
     q.cache = QDir(Paths::cacheDir()).filePath(QStringLiteral("qwen"));
     q.work = QDir(q.cache).filePath(QStringLiteral("work"));
     return q;
@@ -57,6 +59,36 @@ QString Chapter::hardCleanerSig() const {
         return QStringLiteral("lama");
     return QStringLiteral("qwen|%1|%2|%3|%4").arg(q.settings.steps).arg(q.settings.resolution).arg(q.settings.unet)
         .arg(QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(q.exported).toJson(QJsonDocument::Compact), QCryptographicHash::Md5).toHex()));
+}
+
+bool Chapter::qwenServer(const QwenSetup &q, const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel) {
+    QwenSetup::Server &sv = *q.live;
+    if (sv.tried)
+        return !sv.url.isEmpty();
+    sv.tried = true;
+    // адрес из настроек — если отвечает; иначе свой, уже запущенный программой; иначе программа запускает свой
+    if (!q.server.isEmpty() && Comfy::alive(q.server)) {
+        sv.url = q.server;
+        sv.log = q.log;
+        return true;
+    }
+    if (const QString u = ComfyServer::runningUrl(); !u.isEmpty() && Comfy::alive(u)) {
+        sv.url = u;
+        sv.log = ComfyServer::logPath();
+        return true;
+    }
+    if (!ComfyServer::find(q.comfyDir)) {
+        sv.error = q.server.isEmpty() ? QStringLiteral("ComfyUI ещё не установлен: текст поверх рисунка стирает Qwen в ComfyUI. "
+                                                       "Установить: Настройки → «ComfyUI и Qwen» → «Скачать».")
+                                      : QStringLiteral("ComfyUI не отвечает по адресу %1").arg(q.server);
+        return false;
+    }
+    QString err;
+    sv.url = ComfyServer::start(q.comfyDir, [&tick](double sec) { if (tick) tick(QStringLiteral("запускаю ComfyUI"), QRect(), Comfy::Step(), sec); },
+                                cancel, &err);
+    sv.log = ComfyServer::logPath();
+    sv.error = err;
+    return !sv.url.isEmpty();
 }
 
 QString Chapter::qwenCropFile(const QwenSetup &q, const QString &pagePath, const QRect &rect, int r) {
@@ -93,23 +125,42 @@ CvLike::Rgb Chapter::qwenNet(const QwenSetup &q, const QString &pagePath, const 
     const int W = orig.w, H = orig.h, full = q.settings.resolution;
     const std::optional<QList<QRect>> crops = QwenPlan::crops(boxes, W, H, full);
     Comfy::Job base;
-    base.server = q.server;
     base.work = q.work;
     base.settings = q.settings;
     base.exported = q.exported;
-    base.log = q.log;
     base.cancel = cancel;
+    // ComfyUI — только когда правда нужен (все куски уже стёрты — не запускаем)
+    auto server = [&](Comfy::Job &job) {
+        if (!q.live->fatal.isEmpty()) {
+            if (error)
+                *error = q.live->fatal;
+            return false;
+        }
+        if (!qwenServer(q, tick, cancel)) {
+            if (error)
+                *error = q.live->error;
+            return false;
+        }
+        job.server = q.live->url;
+        job.log = q.live->log;
+        return true;
+    };
     if (!crops) {
         // текста поверх рисунка много — Qwen стирает страницу целиком
         const QString file = qwenCropFile(q, pagePath, QRect(0, 0, W, H), full);
         CvLike::Rgb done = loadRgb(file);
         if (done.px.empty()) {
             Comfy::Job job = base;
+            if (!server(job))
+                return {};
             job.image = pagePath;
             job.tick = [&tick, W, H](double sec, Comfy::Step st) { if (tick) tick(QStringLiteral("вся страница"), QRect(0, 0, W, H), st, sec); };
             const QString out = Comfy::run(job, error);
-            if (out.isEmpty())
+            if (out.isEmpty()) {
+                if (error && error->startsWith(QStringLiteral("ComfyUI не принял")))
+                    q.live->fatal = *error;
                 return {};
+            }
             done = loadRgb(out);
             QDir(QFileInfo(out).absolutePath()).removeRecursively();
             QDir(QFileInfo(QFileInfo(out).absolutePath()).absolutePath()).removeRecursively();
@@ -136,14 +187,21 @@ CvLike::Rgb Chapter::qwenNet(const QwenSetup &q, const QString &pagePath, const 
                 return {};
             }
             Comfy::Job job = base;
+            if (!server(job)) {
+                QFile::remove(src);
+                return {};
+            }
             job.image = src;
             job.settings.resolution = r;
             const QString part = QStringLiteral("кусок %1 из %2").arg(k + 1).arg(crops->size());
             job.tick = [&tick, part, c](double sec, Comfy::Step st) { if (tick) tick(part, c, st, sec); };
             const QString out = Comfy::run(job, error);
             QFile::remove(src);
-            if (out.isEmpty())
+            if (out.isEmpty()) {
+                if (error && error->startsWith(QStringLiteral("ComfyUI не принял")))
+                    q.live->fatal = *error;
                 return {};
+            }
             piece = loadRgb(out);
             QDir(QFileInfo(QFileInfo(out).absolutePath()).absolutePath()).removeRecursively();
             if (piece.px.empty()) {
@@ -211,13 +269,17 @@ QString Chapter::qwenSheets(const QwenSetup &q, int count, const std::function<Q
         const QString label = QStringLiteral("лист %1 из %2: %3 кусков со стр. %4").arg(n + 1).arg(sheets.size()).arg(sh.items.size()).arg(pg.join(QStringLiteral(", ")));
         const QString src = QDir(q.work).filePath(QStringLiteral("_crops/_sheet_%1_%2.png").arg(n + 1).arg(QDateTime::currentSecsSinceEpoch()));
         saveRgb(canvas, src);
+        if (!qwenServer(q, tick, cancel)) {
+            QFile::remove(src);
+            return q.live->error;
+        }
         Comfy::Job job;
-        job.server = q.server;
+        job.server = q.live->url;
         job.work = q.work;
         job.settings = q.settings;
         job.settings.resolution = sh.r;
         job.exported = q.exported;
-        job.log = q.log;
+        job.log = q.live->log;
         job.cancel = cancel;
         job.image = src;
         job.tick = [&tick, label](double sec, Comfy::Step st) { if (tick) tick(label, QRect(), st, sec); };
@@ -225,7 +287,9 @@ QString Chapter::qwenSheets(const QwenSetup &q, int count, const std::function<Q
         const QString out = Comfy::run(job, &err);
         QFile::remove(src);
         if (out.isEmpty()) {
-            if (err == QLatin1String("Остановлено") || err.startsWith(QLatin1String("ComfyUI не принял")))
+            if (err.startsWith(QStringLiteral("ComfyUI не принял")))
+                q.live->fatal = err;           // граф не принят (нет моделей, нет узла) — остальным заданиям то же
+            if (err == QStringLiteral("Остановлено") || !q.live->fatal.isEmpty())
                 return err;
             log(QStringLiteral("Qwen: %1 — не получилось (%2), куски сотрутся по одному").arg(label, err));
             continue;

@@ -428,11 +428,18 @@ private:
         QJsonObject exported;          // свой workflow (data\qwen_api.json)
         QString log;                   // журнал ComfyUI (шаги Qwen)
         QString cache, work;           // запомненные куски и рабочая папка
+        QString comfyDir;              // папка другой установки ComfyUI (настройки); пусто — свой
+        // где работает ComfyUI: узнаётся при первом задании (адрес из настроек отвечает, свой уже запущен — или
+        // программа запускает свой); общее для всех копий настройки одного «Старт»
+        struct Server { QString url, log, error, fatal; bool tried = false; };   // fatal — граф не принят: остальным то же
+        std::shared_ptr<Server> live = std::make_shared<Server>();
     };
     QwenSetup qwenSetup() const;
     QString hardCleanerSig() const;     // чем стирается текст поверх рисунка — в отпечатке чистки
     // ход Qwen: что стирает («кусок 1 из 2», «вся страница», «лист 1 из 2: …»), где на странице, шаг, секунд
     using QwenTick = std::function<void(const QString &, const QRect &, Comfy::Step, double)>;
+    // Найти или запустить ComfyUI для задания (в фоне). false — error в q.live->error
+    static bool qwenServer(const QwenSetup &q, const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel);
     struct QwenPage { int page; QString path; CvLike::Rgb orig; QList<QRect> boxes; };
     static QString qwenCropFile(const QwenSetup &q, const QString &pagePath, const QRect &rect, int r);
     // страница после Qwen (куски или целиком); пусто — error

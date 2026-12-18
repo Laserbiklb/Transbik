@@ -739,7 +739,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
             }, [=](const QString &part, const QRect &rect, Comfy::Step st, double sec) { qwenTick(-1, part, rect, st, sec); },
                cancel, [=](const QString &line) { post([=] { logRun(line); }); });
             post([=] { m_qwenPiece.clear(); m_busyEta.clear(); emit busyChanged(); });
-            if (!why.isEmpty() && why != QLatin1String("Остановлено"))
+            if (!why.isEmpty() && why != QStringLiteral("Остановлено"))
                 post([=] { logRun(QStringLiteral("Qwen: общие листы не стёрлись — %1").arg(why), QStringLiteral("error")); });
         }
         for (int idx = 0; idx < jobs.size(); ++idx) {

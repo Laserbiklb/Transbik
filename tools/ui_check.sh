@@ -33,8 +33,8 @@ out=$("$D/shot.sh" "$T/shot_spellcheck.png" translate-spell-check "$T/home" 6000
 echo "$out" | grep -q "spell-ok" || { echo "СБОЙ: проверка ошибок в переводе"; echo "$out" | grep "spell-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Шаг «Результат»: «Старт», Ctrl+Z / Ctrl+Y одним шагом, устаревшая страница, «Перерисовать», «Стереть заново»; снимки как в макетах
-# (без умной заливки LaMa в папке моделей проверки: фразы поверх рисунка ждут чистки)
-rm -rf "$T/home/models/lama"
+# (без умной заливки LaMa и без ComfyUI в папке проверки: фразы поверх рисунка ждут чистки)
+rm -rf "$T/home/models/lama" "$T/home/comfy"
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 50000)
 echo "$out" | grep -q "result-ok" || { echo "СБОЙ: шаг «Результат»"; echo "$out" | grep "result-check" | tail -5; fail=1; }
@@ -82,6 +82,22 @@ for c in "qwen-check:200000:2:ok" "qwen-running:32000:14:ok" "qwen-reject:90000:
   fi
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
 done
+# Свой ComfyUI (настоящий, на процессоре — tools/get_comfy_cpu.sh): программа сама запускает его в фоне, граф Qwen
+# принимается (без моделей — ошибка только про файлы моделей), при выходе ComfyUI закрывается
+CPU_COMFY=${TRANSBIK_COMFY_CPU:-/tmp/xcomfy}
+if [ -x "$CPU_COMFY/venv/bin/python" ] && [ -f "$CPU_COMFY/ComfyUI/main.py" ]; then
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  rm -rf "$T/home/data/cache/qwen"
+  mkdir -p "$T/home/comfy" && ln -sfn "$CPU_COMFY/ComfyUI" "$T/home/comfy/ComfyUI" && ln -sfn "$CPU_COMFY/venv" "$T/home/comfy/venv"
+  out=$(TRANSBIK_DEV_COMFY_CPU=1 "$D/shot.sh" "$T/shot_qwenown.png" qwen-own "$T/home" 120000)
+  rm -rf "$T/home/comfy"
+  echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: свой ComfyUI"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  sleep 2
+  pgrep -f "main.py --listen 127.0.0.1" >/dev/null && { echo "СБОЙ: ComfyUI не закрылся вместе с программой"; pkill -f "main.py --listen 127.0.0.1"; fail=1; }
+else
+  echo "пропущено: свой ComfyUI — нет ComfyUI на процессоре ($CPU_COMFY, tools/get_comfy_cpu.sh)"
+fi
 # Умная заливка LaMa в «Старт»: модели нет — «Старт» спрашивает, скачать ли (снимок окна)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_lamaask.png" lama-ask "$T/home" 3000)

@@ -2,6 +2,7 @@
 #include <QImageReader>
 #include "app/Chapter.h"
 #include "app/Models.h"
+#include "core/ComfyServer.h"
 #include "app/RecentModel.h"
 #include "app/ThumbProvider.h"
 #include "core/CrashDumps.h"
@@ -95,6 +96,7 @@ int main(int argc, char *argv[]) {
 #endif
     const int code = app.exec();
     Chapter::instance()->close();
+    ComfyServer::stop();     // свой ComfyUI закрывается вместе с программой
     settings.saveNow();
     qInfo() << "Transbik 2 закрыт";
     return code;

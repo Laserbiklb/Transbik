@@ -50,6 +50,12 @@ std::optional<CvLike::Gray> freeMap(const CvLike::Rgb &crop, double cx, double c
 // Общий пузырь на несколько фраз: своя часть (mine) и возможные центры текста (в куске)
 struct Shared { CvLike::Gray mine; QList<QPointF> centers; };
 std::optional<Shared> splitShared(const CvLike::Gray &free, int x0, int y0, const QRect &own, const QList<QRect> &others);
+// Тело пузыря: то, что программа узнаёт как пузырь по форме. Свободное место — связная область цвета фона, и к пузырю
+// может прилипнуть всё того же цвета: поле страницы, белое небо, хвостик, соседняя плашка. Тело — часть места, где
+// стоит текст и куда вписывается круг не меньше половины самого большого круга у текста; всё заметно тоньше тела
+// (полосы, перешейки, хвостик) отрезается, края тела остаются на месте. cx, cy, tw, th — блок текста оригинала в куске.
+// Пусто — тело не найдено или выходит слишком маленьким (тогда место остаётся как было).
+std::optional<CvLike::Gray> bubbleBody(const CvLike::Gray &free, double cx, double cy, double tw, double th);
 // Самый большой прямоугольник свободного места с точкой (px, py) и без точек avoid: x0, y0, x1, y1 (clean._best_rect)
 std::optional<QRect> bestRect(const CvLike::Gray &fr, int px, int py, const QList<QPoint> &avoid);
 

@@ -1,4 +1,5 @@
 #include "Clean.h"
+#include "Typeset.h"
 #include <algorithm>
 #include <cfloat>
 #include <climits>
@@ -587,4 +588,144 @@ std::optional<Clean::Shared> Clean::splitShared(const Gray &free, int x0, int y0
     for (size_t i = 0; i < res.mine.px.size(); ++i)
         res.mine.px[i] = res.mine.px[i] && full.px[i];
     return res;
+}
+
+// ---------------------------------------------------------------- тело пузыря
+
+namespace {
+// Расстояние до ближайшей точки s (по прямой, в точках); вне картинки точек s нет
+std::vector<float> distanceTo(const Gray &s, int pad) {
+    Typeset::Mask m;
+    m.w = s.w + 2 * pad;
+    m.h = s.h + 2 * pad;
+    m.bits.assign(size_t(m.w) * m.h, 1);
+    for (int y = 0; y < s.h; ++y)
+        for (int x = 0; x < s.w; ++x)
+            if (s.at(x, y))
+                m.bits[size_t(y + pad) * m.w + x + pad] = 0;
+    const std::vector<float> d = Typeset::edgeDistance(m);   // у точки s — 0, у соседней — 1
+    std::vector<float> out(size_t(s.w) * s.h);
+    for (int y = 0; y < s.h; ++y)
+        for (int x = 0; x < s.w; ++x)
+            out[size_t(y) * s.w + x] = s.at(x, y) ? 0.0f : d[size_t(y + pad) * m.w + x + pad];
+    return out;
+}
+}
+
+std::optional<Gray> Clean::bubbleBody(const Gray &free, double cx, double cy, double tw, double th) {
+    const int W = free.w, H = free.h;
+    if (W < 4 || H < 4)
+        return std::nullopt;
+    Typeset::Mask fm;
+    fm.w = W;
+    fm.h = H;
+    fm.bits.resize(size_t(W) * H);
+    for (size_t i = 0; i < fm.bits.size(); ++i)
+        fm.bits[i] = free.px[i] ? 1 : 0;
+    const std::vector<float> dt = Typeset::edgeDistance(fm);   // до края свободного места
+    // самый большой круг, вписанный в место у текста
+    const int bx0 = std::clamp(int(cx - tw / 2), 0, W - 1), bx1 = std::clamp(int(cx + tw / 2), 0, W - 1);
+    const int by0 = std::clamp(int(cy - th / 2), 0, H - 1), by1 = std::clamp(int(cy + th / 2), 0, H - 1);
+    float R = 0;
+    for (int y = by0; y <= by1; ++y)
+        for (int x = bx0; x <= bx1; ++x)
+            R = std::max(R, dt[size_t(y) * W + x]);
+    if (R < 6)
+        return std::nullopt;
+    const float r = 0.5f * R;
+    // ядро: куда вписывается круг радиуса r; из ядер — то, где стоит текст (или ближайшее к нему)
+    Gray core(W, H);
+    for (size_t i = 0; i < core.px.size(); ++i)
+        core.px[i] = dt[i] > r;
+    std::vector<int> lab;
+    connectedComponents(core, 4, lab);
+    int pick = 0;
+    double best = 1e18;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            if (const int l = lab[size_t(y) * W + x]) {
+                const bool inText = x >= bx0 && x <= bx1 && y >= by0 && y <= by1;
+                const double d = (x - cx) * (x - cx) + (y - cy) * (y - cy) - (inText ? 1e12 : 0.0);
+                if (d < best) {
+                    best = d;
+                    pick = l;
+                }
+            }
+    if (!pick)
+        return std::nullopt;
+    for (size_t i = 0; i < core.px.size(); ++i)
+        core.px[i] = lab[i] == pick;
+    // расширить ядро обратно на r: всё, что покрывают круги, вписанные в эту часть (тонкое не дотягивается)
+    const std::vector<float> back = distanceTo(core, int(std::ceil(r)) + 2);
+    Gray body(W, H);
+    for (size_t i = 0; i < body.px.size(); ++i)
+        body.px[i] = free.px[i] && back[i] <= r;
+    // края тела — на место: сглаженная кромка пузыря, неровности контура
+    const float k = std::max(2.0f, 0.15f * r);
+    const std::vector<float> near = distanceTo(body, int(std::ceil(k)) + 2);
+    Gray out(W, H);
+    long area = 0;
+    for (size_t i = 0; i < out.px.size(); ++i) {
+        out.px[i] = free.px[i] && near[i] <= k;
+        area += out.px[i];
+    }
+    // Прилипшая лента: отрезанная тонкая часть — длинная прямая полоса (поле страницы, край неба), которая тянется
+    // за край куска. Её продолжение сквозь пузырь — тоже не пузырь: у тела убираются те же столбцы (или строки).
+    {
+        Gray thin(W, H);
+        for (size_t i = 0; i < thin.px.size(); ++i)
+            thin.px[i] = free.px[i] && !out.px[i];
+        std::vector<int> tl;
+        std::vector<Stat> st;
+        const int n = connectedComponents(thin, 8, tl, &st);
+        const std::vector<float> nearBody = distanceTo(out, 4);
+        std::vector<bool> touches(size_t(n), false);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                if (const int l = tl[size_t(y) * W + x]; l && nearBody[size_t(y) * W + x] <= 2)
+                    touches[size_t(l)] = true;
+        Gray cut = out;
+        for (int l = 1; l < n; ++l) {
+            const Stat &c = st[size_t(l)];
+            const bool edge = c.left == 0 || c.top == 0 || c.left + c.width == W || c.top + c.height == H;
+            if (!touches[size_t(l)] || !edge || c.area < 0.6 * c.width * c.height)
+                continue;                    // не касается тела, не уходит за край или не сплошная лента
+            if (c.height >= 3 * c.width) {
+                for (int y = 0; y < H; ++y)
+                    for (int x = c.left; x < c.left + c.width; ++x)
+                        cut.at(x, y) = 0;
+            } else if (c.width >= 3 * c.height) {
+                for (int y = c.top; y < c.top + c.height; ++y)
+                    for (int x = 0; x < W; ++x)
+                        cut.at(x, y) = 0;
+            }
+        }
+        long left = 0;
+        for (uint8_t v : cut.px)
+            left += v;
+        if (left != area && left >= 0.6 * area) {
+            // остаётся часть с текстом
+            std::vector<int> cl;
+            connectedComponents(cut, 4, cl);
+            int pk = 0;
+            double bd = 1e18;
+            for (int y = by0; y <= by1; ++y)
+                for (int x = bx0; x <= bx1; ++x)
+                    if (const int l = cl[size_t(y) * W + x]) {
+                        const double d = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                        if (d < bd) {
+                            bd = d;
+                            pk = l;
+                        }
+                    }
+            if (pk) {
+                area = 0;
+                for (size_t i = 0; i < out.px.size(); ++i)
+                    area += (out.px[i] = cl[i] == pk);
+            }
+        }
+    }
+    if (area < 1.15 * tw * th)
+        return std::nullopt;             // тело меньше самого текста — форму не узнали, место остаётся как было
+    return out;
 }

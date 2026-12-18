@@ -1098,6 +1098,60 @@ private slots:
             qInfo().noquote() << QString("  на границе частей общего пузыря отличаются %1 точек (%2): равные расстояния, IPP округляет иначе")
                                      .arg(ippPts).arg(ippNotes.join(", "));
     }
+    // Тело пузыря: что программа узнаёт как пузырь по форме (Clean::bubbleBody)
+    void bubbleBodyShape() {
+        const int W = 400, H = 300;
+        auto ellipse = [&](CvLike::Gray &m, double cx, double cy, double rx, double ry) {
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x)
+                    if ((x - cx) * (x - cx) / (rx * rx) + (y - cy) * (y - cy) / (ry * ry) <= 1)
+                        m.at(x, y) = 1;
+        };
+        auto count = [](const CvLike::Gray &m, int x0, int y0, int x1, int y1) {
+            long n = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x)
+                    n += m.at(x, y) != 0;
+            return n;
+        };
+        // 1) обычный круглый пузырь — тело почти целиком весь пузырь
+        CvLike::Gray one(W, H);
+        ellipse(one, 200, 150, 120, 80);
+        const auto b1 = Clean::bubbleBody(one, 200, 150, 140, 60);
+        QVERIFY(b1.has_value());
+        QVERIFY(count(*b1, 0, 0, W, H) >= 0.97 * count(one, 0, 0, W, H));
+        // 2) пузырь, открытый в поле страницы: слева полоса во всю высоту — не пузырь
+        CvLike::Gray edge(W, H);
+        ellipse(edge, 170, 150, 120, 70);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < 45; ++x)
+                edge.at(x, y) = 1;
+        const auto b2 = Clean::bubbleBody(edge, 170, 150, 140, 60);
+        QVERIFY(b2.has_value());
+        QCOMPARE(count(*b2, 0, 0, 45, H), 0L);                         // полосы нет
+        QVERIFY(count(*b2, 45, 0, W, H) >= 0.95 * count(edge, 45, 0, W, H)); // пузырь на месте
+        // 3) сдвоенный пузырь: остаётся половинка с текстом
+        CvLike::Gray two(W, H);
+        ellipse(two, 120, 150, 90, 70);
+        ellipse(two, 290, 150, 90, 70);
+        const auto b3 = Clean::bubbleBody(two, 120, 150, 100, 50);
+        QVERIFY(b3.has_value());
+        QVERIFY(count(*b3, 0, 0, 180, H) >= 0.95 * count(two, 0, 0, 180, H));
+        QCOMPARE(count(*b3, 240, 0, W, H), 0L);
+        // 4) хвостик (узкий клин) не в счёт
+        CvLike::Gray tail(W, H);
+        ellipse(tail, 200, 120, 120, 70);
+        for (int y = 190; y < 290; ++y)
+            for (int x = 190 - (290 - y) / 10; x < 200 + (290 - y) / 10; ++x)
+                tail.at(x, y) = 1;
+        const auto b4 = Clean::bubbleBody(tail, 200, 120, 140, 50);
+        QVERIFY(b4.has_value());
+        QCOMPARE(count(*b4, 0, 220, W, H), 0L);
+        // 5) место меньше текста — тело не находится, место остаётся как было
+        CvLike::Gray small(W, H);
+        ellipse(small, 200, 150, 30, 20);
+        QVERIFY(!Clean::bubbleBody(small, 200, 150, 80, 50).has_value());
+    }
     // «Старт» на странице (Insert): простые пузыри стираются заливкой, остальное ждёт нейросети, перевод встаёт
     // туда, где оригинал стёрт; страница записывается документом со слоями «Фраза» и читается обратно.
     // Страницы Pepper&Carrot (TRANSBIK_PC); готовые страницы — в TRANSBIK_PC/insert для проверки на глаз

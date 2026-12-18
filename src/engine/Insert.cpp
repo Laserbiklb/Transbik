@@ -150,7 +150,9 @@ QList<Placed> place(const Rgb &orig, const Rgb &cleaned, const QList<Phrase> &it
         bool fits = true;
         if (r.free && it.cls == QLatin1String("text_bubble")) {
             o.anchor = QPointF(g.cx, g.cy);          // где стоял оригинал (в куске): в сдвоенном пузыре — его половинка
-            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(prep.text, font, toMask(*r.free), o);
+            // место — только тело пузыря: прилипшие к нему поле страницы, белое небо, хвостик не в счёт
+            const std::optional<Gray> body = Clean::bubbleBody(*r.free, g.cx, g.cy, g.w, g.h);
+            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(prep.text, font, toMask(body ? *body : *r.free), o);
             for (const Typeset::BubblePart &part : parts) {
                 drawn << Typeset::renderBubble(part.layout, font, ts, QPoint(r.x0, r.y0));
                 fits = fits && part.layout.fits;

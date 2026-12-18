@@ -1057,6 +1057,14 @@ QString Chapter::release() {
             logRun(text, out.ok() ? QStringLiteral("ok") : QStringLiteral("warn"));
             setMessage(text, out.ok());
             emit resultChanged();
+            // «Релиз и zip»: готовые файлы записаны — собрать zip
+            if (!m_zipAfter.isEmpty()) {
+                const QString ext = m_zipAfter;
+                m_zipAfter.clear();
+                const QString err = buildZip(ext);
+                if (!err.isEmpty())
+                    emit zipFinished(false, err);
+            }
         });
     });
     return {};

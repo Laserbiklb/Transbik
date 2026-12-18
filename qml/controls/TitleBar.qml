@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Effects
 import Transbik
 
 // Своя полоса заголовка в цветах программы: значок, название, настройки, свернуть / развернуть / закрыть.
@@ -14,6 +16,10 @@ Rectangle {
     property string plainTitle          // не пусто — простая полоса другого окна: значок, название, кнопки окна
     signal settingsClicked()
     signal releaseClicked()
+    signal readyFolderClicked()           // меню у «Релиз»: «Папка с готовыми»
+    signal zipClicked(string ext)         // «Собрать zip» в этом формате
+    signal formatsClicked()               // «Форматы этой главы…»
+    function openReleaseMenu(sub) { relMenu.open(); if (sub) zipSub.open() }     // для проверки (--dev-action zip-menu)
     property int releaseCount: 0
     property bool busy: false
     signal homeClicked()
@@ -153,9 +159,78 @@ Rectangle {
                 MouseArea { id: relArea; anchors.fill: parent; hoverEnabled: true; enabled: relBtn.can; onClicked: bar.releaseClicked() }
             }
             Rectangle { width: 1; height: 30; color: Theme.line }
-            // папка с готовыми, zip — позже
-            Rectangle { width: 26; height: 30; color: Theme.raised; topRightRadius: 8; bottomRightRadius: 8; opacity: 0.55
-                Icon { anchors.centerIn: parent; path: Icons.down; size: 13 } }
+            // стрелка — меню: «Папка с готовыми», «Собрать zip» (форматы главы — подменю), «Форматы этой главы…»,
+            // «Водяной знак…» (погашено, пока его нет)
+            Rectangle {
+                id: relMenuBtn
+                width: 26; height: 30
+                color: relMenuArea.containsMouse || relMenu.opened ? Theme.hover : Theme.raised
+                topRightRadius: 8; bottomRightRadius: 8
+                Icon { anchors.centerIn: parent; path: Icons.down; size: 13 }
+                MouseArea { id: relMenuArea; anchors.fill: parent; hoverEnabled: true; onClicked: relMenu.opened ? relMenu.close() : relMenu.open() }
+                TToolTip { visible: relMenuArea.containsMouse && !relMenu.opened; text: "Папка с готовыми, zip, форматы главы" }
+                Popup {
+                    id: relMenu
+                    x: relMenuBtn.width - width; y: relMenuBtn.height + 10
+                    width: 270
+                    padding: 5
+                    property var zip: []
+                    onAboutToShow: { zip = Chapter.zipFormats(); zipSub.close() }
+                    background: Rectangle { radius: 12; color: Theme.raised
+                        RectangularShadow { anchors.fill: parent; z: -1; offset.y: 18; blur: 44; radius: parent.radius; color: "#99000000" } }
+                    component MenuRow: Rectangle {
+                        id: mr
+                        property string icon
+                        property string label
+                        property bool can: true
+                        property bool sub: false
+                        property bool hot: false
+                        signal picked()
+                        width: 260; height: 30; radius: 6
+                        color: (ma.containsMouse || hot) && can ? "#294d94ff" : "transparent"
+                        opacity: can ? 1 : 0.45
+                        Icon { x: 10; anchors.verticalCenter: parent.verticalCenter; path: mr.icon; size: 15; color: Theme.dim }
+                        TText { x: 35; anchors.verticalCenter: parent.verticalCenter; text: mr.label }
+                        Icon { visible: mr.sub; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; path: "M9 6 L15 12 L9 18"; size: 13; color: Theme.faint }
+                        MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; enabled: mr.can; onClicked: mr.picked() }
+                    }
+                    contentItem: Column {
+                        MenuRow { icon: Icons.folder; label: "Папка с готовыми"; onPicked: { relMenu.close(); bar.readyFolderClicked() } }
+                        MenuRow {
+                            id: zipRow
+                            icon: "M6 3 L18 3 L18 21 L6 21 Z M12 5 L12 6 M12 8 L12 9 M12 11 L12 12 M11 14 L13 14 L13 17 L11 17 Z"
+                            label: "Собрать zip"
+                            sub: relMenu.zip.length > 1
+                            hot: zipSub.opened
+                            onPicked: { if (relMenu.zip.length > 1) zipSub.open(); else { relMenu.close(); bar.zipClicked(relMenu.zip[0] || "png") } }
+                            // форматы главы: какой собрать
+                            Popup {
+                                id: zipSub
+                                x: -width - 10; y: -5
+                                width: 160
+                                padding: 5
+                                background: Rectangle { radius: 12; color: Theme.raised
+                                    RectangularShadow { anchors.fill: parent; z: -1; offset.y: 18; blur: 44; radius: parent.radius; color: "#99000000" } }
+                                contentItem: Column {
+                                    Repeater {
+                                        model: relMenu.zip
+                                        Rectangle {
+                                            required property string modelData
+                                            width: 150; height: 30; radius: 6
+                                            color: za.containsMouse ? "#294d94ff" : "transparent"
+                                            TText { x: 12; anchors.verticalCenter: parent.verticalCenter; text: modelData === "psd" ? "PSD" : modelData === "webp" ? "WebP" : modelData.toUpperCase() }
+                                            MouseArea { id: za; anchors.fill: parent; hoverEnabled: true; onClicked: { zipSub.close(); relMenu.close(); bar.zipClicked(modelData) } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item { width: 260; height: 9; Rectangle { x: 6; y: 4; width: parent.width - 12; height: 1; color: Theme.line } }
+                        MenuRow { icon: Icons.dots; label: "Форматы этой главы…"; onPicked: { relMenu.close(); bar.formatsClicked() } }
+                        MenuRow { icon: Icons.dots; label: "Водяной знак…"; can: false }
+                    }
+                }
+            }
         }
         IconButton { id: settingsBtn; visible: bar.plainTitle.length === 0; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }
         Row {

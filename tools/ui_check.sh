@@ -17,6 +17,19 @@ python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_newchapter-check.png" new-chapter-check "$T/home" 15000)
 echo "$out" | grep -q "new-chapter-ok" || { echo "СБОЙ: окно «Новая глава»"; echo "$out" | grep "new-chapter" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# «Собрать zip»: снимок меню у «Релиз» с подменю форматов; zip JPG, «Релиз и zip»; zip читается сторонней читалкой
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_zip-menu.png" zip-menu "$T/home" 40000)
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: zip-menu"; fail=1; }
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_zip-check.png" zip-check "$T/home" 120000)
+echo "$out" | grep -q "zip-ok" || { echo "СБОЙ: «Собрать zip»"; echo "$out" | grep "zip-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+python3 -c '
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None
+assert z.namelist() == [f"{i}.jpg" for i in range(1, 13)], z.namelist()
+' "$T/Комиксы/Глава 12 · Дождь/Transbik/Готово/Глава 12 · Дождь (JPG).zip" || { echo "СБОЙ: zip главы не читается"; fail=1; }
 # Шаг «Перевод»: части, вставка, правка, отмена, «съехал», запись и открытие заново
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_trcheck.png" translate-check "$T/home" 4000)

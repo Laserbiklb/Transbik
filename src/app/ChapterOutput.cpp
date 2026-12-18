@@ -3,9 +3,13 @@
 // выбор — умолчания в настройках «Готовые файлы»).
 #include "Chapter.h"
 #include "App.h"
+#include "core/Translation.h"
+#include "core/Zip.h"
 #include "core/Settings.h"
 #include <QDesktopServices>
 #include <QDir>
+#include <QRegularExpression>
+#include "core/FolderScan.h"
 #include <QUrl>
 #include <QFileInfo>
 #include <QImageReader>
@@ -164,4 +168,84 @@ void Chapter::openReadyDir() const {
     QDir().mkpath(readyDir());
     if (App::instance()->devAction().isEmpty())     // проверки окно Проводника не открывают
         QDesktopServices::openUrl(QUrl::fromLocalFile(readyDir()));
+}
+
+// ---------------------------------------------------------------- «Собрать zip»
+
+QStringList Chapter::zipFormats() const {
+    const Output o = output();
+    QStringList out;
+    if (o.png)
+        out << QStringLiteral("png");
+    if (o.jpg)
+        out << QStringLiteral("jpg");
+    if (o.webp)
+        out << QStringLiteral("webp");
+    if (o.psd)
+        out << QStringLiteral("psd");
+    return out;
+}
+
+QString Chapter::releaseAndZip(const QString &ext) {
+    const QString err = release();
+    if (err == QStringLiteral("Готовые файлы уже записаны"))
+        return buildZip(ext);
+    if (err.isEmpty())
+        m_zipAfter = ext;
+    return err;
+}
+
+QString Chapter::buildZip(const QString &ext) {
+    if (!isOpen())
+        return QStringLiteral("Глава не открыта");
+    if (m_busy || m_modelRunning)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    // страницы по порядку главы — из записанного программой в «Готово» (имена 1, 2, 3…)
+    QHash<QString, QString> byPid;
+    for (const Project::Exported &e : m_project.exported())
+        if (e.ext == ext)
+            byPid.insert(e.pid, e.file);
+    QList<Zip::Entry> entries;
+    const QDir dir(readyDir());
+    for (const QString &pid : m_pids) {
+        const QString f = byPid.value(pid);
+        if (!f.isEmpty() && QFileInfo::exists(dir.filePath(f)))
+            entries << Zip::Entry{dir.filePath(f), f};
+    }
+    const QString up = ext.toUpper();
+    if (entries.isEmpty())
+        return QStringLiteral("В «Готово» нет страниц %1 — сначала «Релиз»").arg(up);
+    // имя — как у главы; включено несколько форматов — с форматом, чтобы zip разных форматов не затирали друг друга
+    QString base = m_name;
+    static const QRegularExpression bad(QStringLiteral(R"([\\/:*?"<>|])"));
+    base.replace(bad, QStringLiteral("_"));
+    const QString name = base + (zipFormats().size() > 1 ? QStringLiteral(" (%1)").arg(up) : QString()) + QStringLiteral(".zip");
+    const QString path = dir.filePath(name);
+    m_cancel = std::make_shared<std::atomic_bool>(false);
+    const quint64 job = ++m_job;
+    m_busyKind = QStringLiteral("zip");
+    setBusy(true, QStringLiteral("Собираю zip…"));
+    auto cancel = m_cancel;
+    const int pages = int(entries.size());
+    auto post = [this, job](auto fn) { QMetaObject::invokeMethod(this, [this, job, fn] { if (job == m_job) fn(); }, Qt::QueuedConnection); };
+    (void)QtConcurrent::run([=] {
+        const QString err = Zip::write(path, entries, [=](qint64 done, qint64 total) {
+            post([=] {
+                m_busyDone = int(done >> 20);
+                m_busyTotal = int(total >> 20);
+                emit busyChanged();
+            });
+        }, cancel);
+        const qint64 bytes = QFileInfo(path).size();
+        post([=] {
+            setBusy(false);
+            const bool ok = err.isEmpty();
+            const QString text = ok ? QStringLiteral("Собран «%1» — %2 стр., %3").arg(name).arg(pages).arg(FolderScan::sizeText(bytes))
+                                    : err == QStringLiteral("Остановлено") ? QStringLiteral("Сборка zip остановлена")
+                                                                          : QStringLiteral("Zip не собрался: %1").arg(err);
+            logRun(text, ok ? QStringLiteral("ok") : QStringLiteral("error"));
+            emit zipFinished(ok, text);
+        });
+    });
+    return {};
 }

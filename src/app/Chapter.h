@@ -210,7 +210,13 @@ public:
     Q_INVOKABLE void setOutput(const QVariantMap &m, bool remember = false);
     Q_INVOKABLE QVariantMap outputDefaultsMap() const { return outputDefaults(m_settings).toMap(); }
     Q_INVOKABLE QStringList readyFiles() const;
-    Q_INVOKABLE void openReadyDir() const;        // «Папка с готовыми»: «Готово» в Проводнике (нет — создать)
+    Q_INVOKABLE void openReadyDir() const;
+    // «Собрать zip» (меню у «Релиз»): форматы, включённые у главы (png, jpg, webp, psd), — подменю
+    Q_INVOKABLE QStringList zipFormats() const;
+    // Собрать zip из того, что лежит в «Готово», в формате ext; ответ — zipFinished. Пусто — пошло, иначе что не так
+    Q_INVOKABLE QString buildZip(const QString &ext);
+    // «Релиз и zip»: сначала записать готовые файлы, потом собрать
+    Q_INVOKABLE QString releaseAndZip(const QString &ext);        // «Папка с готовыми»: «Готово» в Проводнике (нет — создать)
     // Предел веса: сжать страницы главы (оригиналы) в выбранных форматах с пределом и сравнить с файлом без предела —
     // в фоне; ответ — limitEstimated({total, slight, strong}: сколько страниц станут немного / заметно хуже)
     Q_INVOKABLE void estimateLimit(const QVariantMap &output);   // что лежит в «Готово» (имена файлов)
@@ -325,6 +331,7 @@ signals:
     void viewChanged();
     void outputChanged();
     void limitEstimated(const QVariantMap &result);
+    void zipFinished(bool ok, const QString &text);
     void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
     void brushWorkingChanged();
     void brushDone();       // все мазки посчитаны и на странице
@@ -502,6 +509,7 @@ private:
     QString warmKey(const QwenSetup &q) const;
     QTimer m_warmTimer;
     bool m_askFormats = false;
+    QString m_zipAfter;                 // «Релиз и zip»: после «Релиз» собрать zip в этом формате
     quint64 m_limitJob = 0;
     struct LimitCache;
     std::shared_ptr<LimitCache> m_limitCache;

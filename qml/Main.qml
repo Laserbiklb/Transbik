@@ -73,6 +73,9 @@ Window {
         releaseCount: Chapter.releaseCount
         busy: Chapter.busy
         onReleaseClicked: { const err = Chapter.release(); if (err.length > 0) Chapter.showMessage(err) }
+        onReadyFolderClicked: Chapter.openReadyDir()
+        onZipClicked: (ext) => win.zip(ext)
+        onFormatsClicked: settingsWindow.openSection("chapter")
         // во время работы уйти на стартовый экран нельзя
         onHomeClicked: { if (Chapter.busy) homeToast.show("Сначала дождись конца работы или нажми «Стоп»"); else win.screen = "start" }
         onSettingsClicked: settingsWindow.openSection(settingsWindow.section)
@@ -113,6 +116,26 @@ Window {
             onDropped: (d) => { if (d.hasUrls && d.urls.length > 0) win.openFolder(d.urls[0].toString()) }
         }
 
+        // «Собран «Глава 12 · Дождь.zip» — 12 стр., 48 МБ» · «Открыть папку» (макет Zip)
+        Toast {
+            id: zipToast
+            icon: Icons.check
+            action: "Открыть папку"
+            countdown: false
+            seconds: 8
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 24
+            onActionClicked: Chapter.openReadyDir()
+        }
+        ZipAskDialog {
+            id: zipAsk
+            onWithoutThem: (ext) => win.zipNow(ext, false)
+            onReleaseFirst: (ext) => win.zipNow(ext, true)
+        }
+        Connections {
+            target: Chapter
+            function onZipFinished(ok, text) { if (ok) zipToast.show(text); else Chapter.showMessage(text) }
+        }
         Toast {
             id: undoToast
             action: "Вернуть"
@@ -1127,6 +1150,53 @@ Window {
         }
     }
 
+    // «Собрать zip» (меню у «Релиз»): zip-menu — снимок меню с подменю форматов; zip-check — форматы PNG, JPG, PSD,
+    // «Старт» записал готовые файлы — zip JPG («(JPG).zip»); правка перевода — «Сначала сделать «Релиз»?» → «Релиз и zip»
+    Timer {
+        id: devZip
+        interval: 300; repeat: true
+        property int n: 0
+        property bool bad: false
+        property var got: []
+        function ok(c, what) { if (!c) { bad = true; App.devLog("zip-check: не прошло — " + what) } }
+        onTriggered: {
+            if (Chapter.busy) return
+            if (n === 0) {
+                Chapter.setOutput({ png: true, jpg: true, psd: true })
+                Chapter.part = 0
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
+                Chapter.step = 3
+                Chapter.page = 2
+                ok(Chapter.start() === "", "«Старт» не начался")
+            } else if (n === 1) {
+                ok(JSON.stringify(Chapter.zipFormats()) === '["png","jpg","psd"]', "форматы для zip: " + JSON.stringify(Chapter.zipFormats()))
+                if (App.devAction === "zip-menu") { titleBar.openReleaseMenu(true); stop(); return }
+                ok(Chapter.releaseCount === 0, "после «Старт» не всё записано")
+                win.zip("jpg")
+                ok(!zipAsk.visible, "всё записано — спрашивать не нужно")
+            } else if (n === 2) {
+                ok(got.length === 1 && got[0].indexOf("Собран «Глава 12 · Дождь (JPG).zip» — 12 стр., ") === 0, "zip JPG: " + JSON.stringify(got))
+                ok(zipToast.visible && zipToast.text === got[0], "нет всплывающего «Собран …»")
+                Chapter.setTranslation(12, "ЗНАЮ. Я МИГОМ.")
+                ok(Chapter.redraw(false) === "", "«Перерисовать» не началось")
+            } else if (n === 3) {
+                ok(Chapter.releaseCount === 1, "после правки незаписанных страниц: " + Chapter.releaseCount)
+                win.zip("png")
+                ok(zipAsk.visible && zipAsk.count === 1, "не спросили «Сначала сделать «Релиз»?»")
+                zipAsk.releaseFirst(zipAsk.ext); zipAsk.close()
+            } else if (n === 4) {
+                ok(got.length === 2 && got[1].indexOf("Собран «Глава 12 · Дождь (PNG).zip» — 12 стр., ") === 0, "«Релиз и zip»: " + JSON.stringify(got))
+                ok(Chapter.releaseCount === 0, "«Релиз и zip» не записал страницу")
+                App.devLog("Проверка zip" + (bad ? " [zip-bad]" : " [zip-ok]"))
+                stop()
+            }
+            ++n
+        }
+    }
+
+    Connections { target: Chapter; enabled: devZip.running; function onZipFinished(ok, text) { devZip.got = devZip.got.concat([text]) } }
+
     // Окно «Новая глава» (форматы готовых файлов): new-chapter — снимок (предел веса включён, оценка показана);
     // new-chapter-check — выбор JPG и предела, «Дальше» — форматы у главы и запомнены; следующая новая глава
     // предлагает прошлый выбор; «Отмена» — глава с прошлым выбором
@@ -1229,6 +1299,13 @@ Window {
         }
     }
 
+    // «Собрать zip»: есть незаписанные страницы — сначала спросить
+    function zip(ext) { if (Chapter.releaseCount > 0) zipAsk.open(ext, Chapter.releaseCount); else zipNow(ext, false) }
+    function zipNow(ext, releaseFirst) {
+        const err = releaseFirst ? Chapter.releaseAndZip(ext) : Chapter.buildZip(ext)
+        if (err.length > 0) Chapter.showMessage(err)
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
@@ -1236,7 +1313,7 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "qwen-warm", "qwen-warm-stop", "qwen-close", "settings-comfy", "settings-output", "settings-chapter", "new-chapter", "new-chapter-check"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "qwen-warm", "qwen-warm-stop", "qwen-close", "settings-comfy", "settings-output", "settings-chapter", "new-chapter", "new-chapter-check", "zip-menu", "zip-check"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         // снимки «Готовые файлы» и «Открытая глава»: предел веса включён — видна оценка по страницам главы
         if (App.devAction === "settings-output") { App.setSetting("output/limitOn", true); App.setSetting("output/limitMb", 0.1); App.setSetting("output/jpg", true) }
@@ -1252,6 +1329,7 @@ Window {
         if (App.devAction.startsWith("qwen-")) devQwen.start()
         if (App.devAction === "settings-comfy-own" || App.devAction === "settings-comfy-pick") devComfySet.start()
         if (App.devAction.startsWith("new-chapter")) devNewChapter.start()
+        if (App.devAction === "zip-menu" || App.devAction === "zip-check") devZip.start()
         if (App.devAction.startsWith("brush")) devBrush.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()

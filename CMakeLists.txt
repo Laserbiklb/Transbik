@@ -30,6 +30,7 @@ qt_add_library(tbcore STATIC
     src/core/Translation.h src/core/Translation.cpp
     src/core/Spell.h src/core/Spell.cpp
     src/core/ModelApi.h src/core/ModelApi.cpp
+    src/core/Zip.h src/core/Zip.cpp
 )
 target_include_directories(tbcore PUBLIC src)
 target_link_libraries(tbcore PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Network Qt6::Concurrent)
@@ -173,6 +174,7 @@ qt_add_qml_module(Transbik2
         qml/screens/QwenPiece.qml
         qml/screens/NoComfyDialog.qml
         qml/screens/NewChapterDialog.qml
+        qml/screens/ZipAskDialog.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml

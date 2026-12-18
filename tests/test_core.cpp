@@ -20,6 +20,7 @@
 #include "core/Spell.h"
 #include "core/ModelApi.h"
 #include "core/Comfy.h"
+#include "core/Zip.h"
 #include "core/ComfySetup.h"
 #include "core/ComfyServer.h"
 #include <QtConcurrent>
@@ -493,6 +494,51 @@ private slots:
         QVERIFY(ComfySetup::installed());                                     // прежняя установка цела
         QVERIFY(ComfySetup::removeComfy() && !ComfySetup::installed());
     }
+    // Zip главы: файлы как есть, русские имена, проверка сторонней читалкой (Python zipfile — CRC каждого файла),
+    // «Стоп» не оставляет файл; больше 65 535 файлов — ZIP64
+    void zipWrite() {
+        QTemporaryDir dir;
+        QList<Zip::Entry> entries;
+        QByteArray big(3 << 20, 0);
+        for (int i = 0; i < big.size(); ++i)
+            big[i] = char((i * 7919) >> 3);
+        const QList<QPair<QString, QByteArray>> files{{"1.png", big}, {"2.jpg", "jpg"}, {"Обложка · 3.webp", QByteArray(10, 'x')}, {"пусто.psd", {}}};
+        for (const auto &f : files) {
+            QFile o(dir.filePath(f.first));
+            QVERIFY(o.open(QIODevice::WriteOnly));
+            o.write(f.second);
+            o.close();
+            entries << Zip::Entry{o.fileName(), f.first};
+        }
+        const QString zip = dir.filePath("Глава 12 · Дождь.zip");
+        qint64 last = -1, all = 0;
+        QCOMPARE(Zip::write(zip, entries, [&](qint64 d, qint64 t) { last = d; all = t; }), QString());
+        QCOMPARE(last, all);
+        QCOMPARE(all, qint64(big.size() + 3 + 10));
+        const QString py = QStandardPaths::findExecutable(QStringLiteral("python3"));
+        if (py.isEmpty())
+            QSKIP("нет python3 — архив не проверен сторонней читалкой");
+        auto check = [&](const QString &path, const QString &expect) {
+            QProcess p;
+            p.start(py, {QStringLiteral("-c"), QStringLiteral("import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
+                                                             "n=z.namelist()\nprint(len(n), n[0], n[-1], sum(i.file_size for i in z.infolist()))"), path});
+            QVERIFY(p.waitForFinished(120000));
+            QCOMPARE(QString::fromUtf8(p.readAllStandardOutput()).trimmed(), expect);
+        };
+        check(zip, QStringLiteral("4 1.png пусто.psd %1").arg(big.size() + 13));
+        // «Стоп» — zip не появляется, прежний не портится
+        auto stop = std::make_shared<std::atomic_bool>(true);
+        QCOMPARE(Zip::write(zip, entries, {}, stop), QStringLiteral("Остановлено"));
+        check(zip, QStringLiteral("4 1.png пусто.psd %1").arg(big.size() + 13));
+        // 70 000 файлов (по одному маленькому, один и тот же на диске) — ZIP64
+        QList<Zip::Entry> many;
+        for (int i = 0; i < 70000; ++i)
+            many << Zip::Entry{dir.filePath("2.jpg"), QStringLiteral("%1.jpg").arg(i + 1)};
+        const QString zip64 = dir.filePath("many.zip");
+        QCOMPARE(Zip::write(zip64, many), QString());
+        check(zip64, QStringLiteral("70000 1.jpg 70000.jpg %1").arg(70000 * 3));
+    }
+
     // Задание для ComfyUI (поддельного): итог, шаги из журнала, не принял, ошибка при счёте, не сохранил, «Стоп»
     void comfyRun() {
         FakeComfy fake;

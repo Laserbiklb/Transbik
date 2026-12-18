@@ -31,6 +31,7 @@
 #include "engine/Lama.h"
 #include "engine/Brush.h"
 #include "engine/Sam.h"
+#include "engine/QwenPlan.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1218,6 +1219,73 @@ private slots:
     }
     // Умная заливка LaMa — как в старом Transbik (tests/golden/lama.json и lama/*.png, tools/old_lama_gen.py): на той же
     // маске та же модель дорисовывает то же. Сеть в другой сборке ONNX Runtime считает чуть иначе — сверка с допуском.
+    // Куски для Qwen, общие листы и Lanczos из Pillow — как у старого Transbik (эталон tools/old_qwen_gen.py)
+    void qwenPlanLikeOld() {
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/qwenplan.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject g = QJsonDocument::fromJson(f.readAll()).object();
+        for (const QJsonValue &v : g["res"].toArray()) {
+            const QJsonArray a = v.toArray();
+            QCOMPARE(QwenPlan::res(a[0].toInt(), a[1].toInt(), a[2].toInt()), a[3].toInt());
+        }
+        int k = 0, whole = 0;
+        for (const QJsonValue &v : g["crops"].toArray()) {
+            const QJsonObject c = v.toObject();
+            QList<QRect> boxes;
+            for (const QJsonValue &b : c["boxes"].toArray())
+                boxes << QRect(b[0].toInt(), b[1].toInt(), b[2].toInt(), b[3].toInt());
+            const auto got = QwenPlan::crops(boxes, c["W"].toInt(), c["H"].toInt(), c["full"].toInt());
+            QVERIFY2(got.has_value() == !c["out"].isNull(), qPrintable(QString("куски, случай %1: целиком — не так, как у старого").arg(k)));
+            if (got) {
+                const QJsonArray want = c["out"].toArray();
+                QCOMPARE(got->size(), int(want.size()));
+                for (int i = 0; i < got->size(); ++i) {
+                    const QJsonArray r = want[i].toArray();
+                    QCOMPARE((*got)[i], QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()));
+                }
+            } else {
+                ++whole;
+            }
+            ++k;
+        }
+        int sheets = 0;
+        k = 0;
+        for (const QJsonValue &v : g["sheets"].toArray()) {
+            const QJsonObject c = v.toObject();
+            QList<QwenPlan::Size> sizes;
+            for (const QJsonValue &sv : c["sizes"].toArray())
+                sizes << QwenPlan::Size{sv[0].toInt(), sv[1].toInt(), sv[2].toInt()};
+            const QList<QwenPlan::Sheet> got = QwenPlan::packSheets(sizes, c["full"].toInt());
+            const QJsonArray want = c["out"].toArray();
+            QVERIFY2(got.size() == want.size(), qPrintable(QString("листы, случай %1: %2 вместо %3").arg(k).arg(got.size()).arg(want.size())));
+            for (int i = 0; i < got.size(); ++i) {
+                const QJsonObject w = want[i].toObject();
+                QVERIFY2(got[i].W == w["W"].toInt() && got[i].H == w["H"].toInt() && got[i].r == w["r"].toInt(),
+                         qPrintable(QString("лист, случай %1/%2: %3×%4 r%5 вместо %6×%7 r%8").arg(k).arg(i).arg(got[i].W).arg(got[i].H).arg(got[i].r)
+                                        .arg(w["W"].toInt()).arg(w["H"].toInt()).arg(w["r"].toInt())));
+                const QJsonArray items = w["items"].toArray();
+                QCOMPARE(got[i].items.size(), int(items.size()));
+                for (int j = 0; j < items.size(); ++j) {
+                    const QJsonArray it = items[j].toArray();
+                    const QwenPlan::Item &gi = got[i].items[j];
+                    QVERIFY2(gi.k == it[0].toInt() && gi.x == it[1].toInt() && gi.y == it[2].toInt() && gi.w == it[3].toInt() && gi.h == it[4].toInt(),
+                             qPrintable(QString("кусок в листе, случай %1").arg(k)));
+                }
+                ++sheets;
+            }
+            ++k;
+        }
+        const CvLike::Rgb src = CvLike::Rgb::from(QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/qwenplan_src.png")));
+        for (const QJsonValue &v : g["lanczos"].toArray()) {
+            const QJsonArray a = v.toArray();
+            const CvLike::Rgb r = QwenPlan::resizeLanczos(src, a[0].toInt(), a[1].toInt());
+            const QByteArray sha = QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char *>(r.px.data()), qsizetype(r.px.size())),
+                                                            QCryptographicHash::Sha256).toHex();
+            QVERIFY2(sha == a[2].toString().toLatin1(), qPrintable(QString("Lanczos %1×%2 не как у Pillow").arg(a[0].toInt()).arg(a[1].toInt())));
+        }
+        qInfo().noquote() << QString("куски для Qwen: %1 страниц (целиком — %2), общих листов %3, Lanczos — %4 размеров: всё как у старого Transbik")
+                                 .arg(g["crops"].toArray().size()).arg(whole).arg(sheets).arg(g["lanczos"].toArray().size());
+    }
     // «По объекту»: маска SAM по рамке — как у старого Transbik (core/sam.py), эталон tools/old_sam_gen.py.
     // Картинку для сети уменьшаем своим кодом (как cv2.resize INTER_LINEAR), сеть считает в другой сборке ONNX Runtime —
     // поэтому сверка по совпадению масок (IoU), а не точка в точку

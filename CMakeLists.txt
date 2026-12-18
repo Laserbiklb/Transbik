@@ -222,6 +222,7 @@ qt_add_library(tbengine STATIC
     src/engine/Lama.h src/engine/Lama.cpp
     src/engine/Brush.h src/engine/Brush.cpp
     src/engine/Sam.h src/engine/Sam.cpp
+    src/engine/QwenPlan.h src/engine/QwenPlan.cpp
     src/engine/Numbered.h src/engine/Numbered.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах

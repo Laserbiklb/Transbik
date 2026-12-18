@@ -37,8 +37,9 @@ ort() { # ONNX Runtime для Linux (нейросети поиска текст�
     tar xz -C /opt/ort --strip-components=1
 }
 
-py() { # aqtinstall для Qt; сверка PSD сторонней читалкой и картинки для проверок
-  pip install --break-system-packages -q aqtinstall pillow psd-tools numpy
+py() { # aqtinstall для Qt; сверка PSD сторонней читалкой и картинки для проверок;
+  # OpenCV 4.x — только для сверки чистки и разбора со старым Transbik (old/app/core), в программу не идёт
+  pip install --break-system-packages -q aqtinstall pillow psd-tools numpy "opencv-python-headless>=4.14,<5"
 }
 
 models() { # модели поиска текста (Hugging Face) — для автотестов поиска
@@ -52,7 +53,7 @@ models() { # модели поиска текста (Hugging Face) — для а
 }
 
 # pip — сначала (нужен Qt), остальное одновременно, чтобы уложиться в 5 минут
-step "Python: aqtinstall, pillow, psd-tools" py
+step "Python: aqtinstall, pillow, psd-tools, OpenCV" py
 step "системные библиотеки (apt)" apt_libs &
 step "Qt $QT_VER" qt &
 step "ONNX Runtime $ORT_VER" ort &

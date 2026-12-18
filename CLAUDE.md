@@ -46,10 +46,10 @@ Transbik 2 — программа Дмитрия для перевода ком�
 ## Облако: сборка и проверки
 
 Настройки облачного окружения (claude.ai/code → окружение), один раз:
-- **Setup script**: `curl -fsSL https://raw.githubusercontent.com/Laserbiklb/Transbik/HEAD/tools/cloud_setup.sh | bash`
-  Ставит Qt 6.11.3 (`/opt/Qt`), ONNX Runtime (`/opt/ort`), модели поиска текста (`/opt/models`), библиотеки, Xvfb, psd-tools. Если `tools/cloud_setup.sh` изменился — поменять что-нибудь в тексте Setup script (например, `# v2`), иначе облако возьмёт старую установку из запаса.
+- **Setup script** (сейчас с меткой `# v2` первой строкой): `curl -fsSL https://raw.githubusercontent.com/Laserbiklb/Transbik/HEAD/tools/cloud_setup.sh | bash`
+  Ставит Qt 6.11.3 (`/opt/Qt`), ONNX Runtime (`/opt/ort`), модели поиска текста (`/opt/models`), библиотеки, Xvfb, psd-tools, OpenCV 4.x (только для сверки со старым Transbik, решение Дмитрия 18 декабря). Если `tools/cloud_setup.sh` изменился — поменять метку в тексте Setup script (`# v3` и т. д.), иначе облако возьмёт старую установку из запаса.
 - **Environment variables**: `TB_ORT_DIR=/opt/ort`, `TRANSBIK_MODELS=/opt/models`, `CMAKE_PREFIX_PATH=/opt/Qt/6.11.3/gcc_64`
-- **Network access**: Limited, «Allow package managers» включено, **Allowed domains**: `download.qt.io`, `qt.mirror.constant.com`, `huggingface.co`, `*.huggingface.co`, `*.hf.co`.
+- **Network access**: Limited, «Allow package managers» включено, **Allowed domains**: `download.qt.io`, `qt.mirror.constant.com`, `huggingface.co`, `*.huggingface.co`, `*.hf.co`, `api.languagetool.org` (проверка ошибок), `www.peppercarrot.com` (страницы Pepper&Carrot для проверок чистки: с английским текстом и без текста).
 
 В начале сессии: `cat /opt/transbik_setup.log` — у каждой части `ok`. Если `FAIL` — `bash tools/cloud_setup.sh` и смотреть журнал. Если переменных окружения нет (`echo $TB_ORT_DIR` пусто) — начинать каждую команду с `source /etc/profile.d/transbik.sh &&`, иначе тесты поиска текста молча пропустятся.
 

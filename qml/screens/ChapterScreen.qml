@@ -13,6 +13,9 @@ Item {
     property bool adding: false         // «Добавить фразу»: обвести текст мышью
     property bool table: false          // шаг «Перевод»: открыта таблица всех фраз главы
     readonly property bool translate: Chapter.step === 2
+    readonly property bool result: Chapter.step === 3
+    signal openMessages()
+    Connections { target: Chapter; function onStepChanged() { Chapter.showLayers(page) } }
     readonly property bool showTable: translate && table
     // идёт ввод текста (поле перевода, ответ ChatGPT, распознанный текст) — клавиши окна ему не мешают
     readonly property bool typing: { const f = Window.activeFocusItem; return f !== null && f.cursorRectangle !== undefined }
@@ -44,7 +47,8 @@ Item {
                 required property int index
                 required property int number
                 required property string thumb
-                required property string state   // "" | waiting | working — пока идёт поиск
+                required property string state   // "" | waiting | working — пока идёт поиск или «Старт»
+                required property string done    // после «Старт»: "" | ok | warn | error | stale
                 readonly property bool cur: index === Chapter.page
                 width: thumbs.width; height: 108 + 6 + 13
                 Rectangle {
@@ -61,6 +65,17 @@ Item {
                     // ещё не искали (ждёт очереди) — притушена; ищем сейчас — притушена и крутится кружок
                     Rectangle { anchors.fill: parent; visible: th.state.length > 0; color: "#66151515" }
                     Spinner { anchors.centerIn: parent; visible: th.state === "working"; size: 26; thickness: 2; ring: "#59ececec"; arc: "#ececec" }
+                    // готова · проверь · ошибка · перерисовать
+                    Rectangle {
+                        visible: th.done.length > 0 && th.state.length === 0
+                        anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 5
+                        width: 18; height: 18; radius: 9; color: Theme.deep
+                        Icon { anchors.centerIn: parent; size: 11; stroke: 2.4
+                            path: th.done === "ok" ? Icons.check : th.done === "stale" ? Icons.redo : Icons.tri
+                            color: th.done === "ok" ? Theme.ok : th.done === "warn" ? Theme.warn : th.done === "error" ? Theme.err : Theme.acc }
+                        TToolTip { visible: tipArea.containsMouse; text: ({ ok: "готова", warn: "проверь", error: "ошибка", stale: "перерисовать" })[th.done] || "" }
+                        MouseArea { id: tipArea; anchors.fill: parent; hoverEnabled: true; onClicked: Chapter.page = th.index }
+                    }
                 }
                 TText { y: 114; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: th.number; size: 11; w: th.cur ? 700 : 500; color: th.cur ? Theme.text : Theme.faint }
                 MouseArea { anchors.fill: frame; onClicked: Chapter.page = th.index }
@@ -108,8 +123,8 @@ Item {
                 width: snap.childWidth; height: snap.childHeight   // в точках экрана
                 transform: Scale { xScale: snap.xScale; yScale: snap.yScale }
                 source: Chapter.pagePath
-                // Новая страница мягко проявляется
-                onPageLoaded: appear.restart()
+                // Новая страница мягко проявляется; на шаге «Результат» — со слоями готовой страницы
+                onPageLoaded: { appear.restart(); Chapter.showLayers(page) }
                 NumberAnimation { id: appear; target: page; property: "opacity"; from: 0.4; to: 1; duration: Theme.motion; easing.type: Easing.OutCubic }
                 // рамки найденных фраз (на шаге «Найти текст»)
                 PhraseFrames {
@@ -121,6 +136,11 @@ Item {
                     onAddDone: root.adding = false
                     onNeedModels: root.needModels()
                     onMenuRequested: (n, p) => root.openPhraseMenu(n, frames.mapToItem(root, p.x, p.y))
+                }
+                // шаг «Результат»: рамки по месту перевода (на «Чистой» не видны)
+                ResultFrames {
+                    page: page; k: 1 / snap.xScale
+                    visible: root.result && page.pageSize.width > 0 && (Chapter.running || Chapter.view !== "clean") && Chapter.pageResult.started
                 }
             }
         }
@@ -201,8 +221,83 @@ Item {
             }
         }
 
+        // ---- Шаг «Результат»: «Старт», «Перерисовать», «Стереть заново», чистка; виды страницы; кисти ----
+        Item {
+            visible: !root.panelsHidden && root.result
+            x: 16; y: 14; width: parent.width - 32; height: 34
+            Row {
+                spacing: 8
+                TButton {
+                    visible: !Chapter.running
+                    kind: "primary"; icon: Icons.play; text: "Старт"
+                    on: !Chapter.busy && Chapter.toStart > 0
+                    onClicked: { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }
+                }
+                // идёт «Старт»: на месте кнопки — «Идёт «Старт»…»
+                Rectangle {
+                    visible: Chapter.running
+                    height: 34; width: runRow.implicitWidth + 28; radius: 8
+                    color: Theme.raised
+                    Row {
+                        id: runRow
+                        x: 12; anchors.verticalCenter: parent.verticalCenter
+                        spacing: 8
+                        Spinner { anchors.verticalCenter: parent.verticalCenter; size: 13 }
+                        TText { anchors.verticalCenter: parent.verticalCenter; text: "Идёт «Старт»…"; w: 700; color: Theme.dim }
+                    }
+                }
+                Pill {
+                    id: actPill
+                    readonly property bool can: !Chapter.busy && Chapter.pageResult.started
+                    PillButton { icon: Icons.redo; text: "Перерисовать"; on: actPill.can; tip: "Вставить перевод на этой странице заново"
+                        onClicked: { const err = Chapter.redraw(false); if (err.length > 0) root.findMessage(err) } }
+                    PillButton { icon: Icons.eraser; text: "Стереть заново"; on: actPill.can; tip: "Стереть английский и вставить перевод на этой странице заново"
+                        onClicked: { const err = Chapter.redraw(true); if (err.length > 0) root.findMessage(err) } }
+                    // выбор чистки (Qwen, умная заливка LaMa, скорость) — вместе с Qwen и LaMa
+                    PillButton { icon: Icons.down; iconSize: 12; text: "Чистка: Qwen · Обычно"; on: false }
+                }
+            }
+            // виды страницы; «Сравнить» — зажми и держи: виден оригинал
+            Pill {
+                id: viewPill
+                anchors.right: parent.right
+                readonly property bool can: Chapter.pageResult.started && !Chapter.running
+                readonly property string shown: Chapter.running || !can ? "original" : Chapter.view
+                PillButton { text: "Оригинал"; active: viewPill.shown === "original"; onClicked: Chapter.view = "original" }
+                PillButton { text: "Чистая"; active: viewPill.shown === "clean"; on: viewPill.can; tip: viewPill.can ? "" : "Сначала нажми «Старт»"; onClicked: Chapter.view = "clean" }
+                PillButton { text: "Готовая"; active: viewPill.shown === "ready"; on: viewPill.can; tip: viewPill.can ? "" : "Сначала нажми «Старт»"; onClicked: Chapter.view = "ready" }
+                PillButton {
+                    id: compareBtn
+                    text: "Сравнить"; active: viewPill.shown === "compare"; on: viewPill.can
+                    tip: viewPill.can ? "Зажми и держи — видно оригинал; отпустил — снова готовая" : "Сначала нажми «Старт»"
+                    property string before: "ready"
+                    MouseArea {
+                        anchors.fill: parent; enabled: compareBtn.on
+                        onPressed: { compareBtn.before = Chapter.view === "compare" ? "ready" : Chapter.view; Chapter.view = "compare" }
+                        onReleased: Chapter.view = compareBtn.before
+                        onCanceled: Chapter.view = compareBtn.before
+                    }
+                }
+            }
+        }
+        // Кисти шага «Результат» — вместе с LaMa и SAM (следующие части)
+        Rectangle {
+            visible: !root.panelsHidden && root.result
+            x: 16; anchors.verticalCenter: parent.verticalCenter
+            width: 42; height: brushCol.implicitHeight + 8; radius: 12; color: Theme.panel
+            Column {
+                id: brushCol
+                x: 4; y: 4; spacing: 2
+                TText { width: 34; horizontalAlignment: Text.AlignHCenter; topPadding: 2; bottomPadding: 4; text: "КИСТИ"; size: 9; w: 600; color: Theme.faint; font.letterSpacing: 0.54 }
+                Repeater {
+                    model: [{ i: Icons.revert, t: "Вернуть оригинал" }, { i: Icons.eraser, t: "Стереть" }, { i: Icons.object, t: "По объекту" }]
+                    IconButton { required property var modelData; size: 34; icon: modelData.i; tip: modelData.t; enabled: false; opacity: 0.5 }
+                }
+            }
+        }
+
         TText {
-            visible: Chapter.step === 1
+            visible: Chapter.step === 1 || root.result
             x: 16; anchors.bottom: parent.bottom; anchors.bottomMargin: 14
             size: 12; w: 500; color: Theme.faint
             text: "Стр. " + (Chapter.page + 1) + " из " + Chapter.pageCount + (page.pageSize.width > 0 ? " · " + page.pageSize.width + " × " + page.pageSize.height : "")
@@ -266,6 +361,8 @@ Item {
         TranslateSide { anchors.fill: parent; visible: root.translate; active: root.translate && root.visible
             onOpenErrors: root.openSpellErrors()
             onSpellMenu: (n, err, sx, sy) => root.openSpellMenu(n, err, sx, sy) }
+
+        ResultSide { anchors.fill: parent; visible: root.result; onOpenMessages: root.openMessages() }
 
         Item {
             visible: Chapter.step === 1

@@ -175,7 +175,10 @@ QString Chapter::open(const QString &id, const QString &folder) {
     m_searched = m_project.searched();
     loadInfo();
     m_runLog.clear();
+    m_messages.clear();
     m_view = m_project.meta(QStringLiteral("view"), QStringLiteral("ready")).toString();
+    if (m_view == QLatin1String("compare"))
+        m_view = QStringLiteral("ready");
     m_numSig.clear();
     m_numOwn.clear();
     {
@@ -223,6 +226,7 @@ QString Chapter::open(const QString &id, const QString &folder) {
     emit viewChanged();
     emit resultChanged();
     emit logChanged();
+    addMessage(QStringLiteral("Глава открыта: %1 стр.").arg(pages.size()), QStringLiteral("info"));
     startPrints(rec);
     m_numTimer.start(); // проверить картинки «С номерами» (папку могли почистить, страницы — поменять)
     return {};
@@ -269,6 +273,8 @@ void Chapter::close() {
     m_searched.clear();
     m_info.clear();
     m_runLog.clear();
+    m_messages.clear();
+    emit messagesChanged();
     m_numTimer.stop();
     ++m_readEpoch;
     m_readingCount.clear();
@@ -459,7 +465,10 @@ void Chapter::setSfx(const QString &v) {
 void Chapter::setMessage(const QString &text, bool ok) {
     m_message = text;
     m_messageOk = ok;
+    m_messageError = false;
     emit messageChanged();
+    if (!text.isEmpty())
+        addMessage(text, ok ? QStringLiteral("ok") : QStringLiteral("info"));
 }
 
 void Chapter::setBusy(bool on, const QString &title) {

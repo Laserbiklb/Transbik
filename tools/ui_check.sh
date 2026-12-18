@@ -32,6 +32,16 @@ python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_spellcheck.png" translate-spell-check "$T/home" 6000)
 echo "$out" | grep -q "spell-ok" || { echo "СБОЙ: проверка ошибок в переводе"; echo "$out" | grep "spell-check" | tail -5; fail=1; }
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+# Шаг «Результат»: «Старт», Ctrl+Z / Ctrl+Y одним шагом, устаревшая страница, «Перерисовать», «Стереть заново»; снимки как в макетах
+python3 "$D/make_test_data.py" "$T" >/dev/null
+out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 50000)
+echo "$out" | grep -q "result-ok" || { echo "СБОЙ: шаг «Результат»"; echo "$out" | grep "result-check" | tail -5; fail=1; }
+echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+for a in result:40000 result-running:6800 result-messages:40000; do
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  out=$("$D/shot.sh" "$T/shot_${a%%:*}.png" ${a%%:*} "$T/home" ${a##*:})
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: ${a%%:*}"; fail=1; }
+done
 # Движок страницы: показанное на экране совпадает с эталоном — одной картинкой и полосами (как у очень длинных страниц)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_layers.png" layers-check "$T/home" 4500)

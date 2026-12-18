@@ -13,6 +13,9 @@ Rectangle {
     property var minimize: null         // своя замена сворачиванию (окно настроек сворачивается в плашку главного окна)
     property string plainTitle          // не пусто — простая полоса другого окна: значок, название, кнопки окна
     signal settingsClicked()
+    signal releaseClicked()
+    property int releaseCount: 0
+    property bool busy: false
     signal homeClicked()
     signal folderClicked()
     signal stepPicked(int step)
@@ -129,20 +132,29 @@ Rectangle {
             }
             TText { text: bar.saveState === "saved" ? "Сохранено" : bar.saveState === "dirty" ? "Есть несохранённое" : "Сохраняю…"; size: 12; color: Theme.faint }
         }
-        // «Релиз» — записать готовые файлы; оживёт, когда появятся готовые страницы
+        // «Релиз» — записать готовые файлы в «Готово»: новые и изменённые страницы (число — сколько страниц запишется)
         Row {
             visible: bar.chapter
             anchors.verticalCenter: parent.verticalCenter
-            opacity: 0.55
             Rectangle {
-                width: relRow.implicitWidth + 24; height: 30; color: Theme.raised
+                id: relBtn
+                readonly property bool can: bar.releaseCount > 0 && !bar.busy
+                width: relRow.implicitWidth + 24; height: 30
+                color: relArea.containsMouse && can ? Theme.hover : Theme.raised
+                opacity: can ? 1 : 0.55
                 topLeftRadius: 8; bottomLeftRadius: 8
                 Row { id: relRow; anchors.centerIn: parent; spacing: 8
                     Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.folder; size: 15 }
-                    TText { text: "Релиз"; w: 600 } }
+                    TText { anchors.verticalCenter: parent.verticalCenter; text: "Релиз"; w: 600 }
+                    Rectangle { visible: bar.releaseCount > 0; anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(18, relNum.implicitWidth + 10); height: 18; radius: 9; color: Theme.btn
+                        TText { id: relNum; anchors.centerIn: parent; text: bar.releaseCount; size: 11; w: 700; color: "white" } } }
+                TToolTip { visible: relArea.containsMouse; text: "Релиз — записать готовые файлы в «Готово»: новые и изменённые страницы" }
+                MouseArea { id: relArea; anchors.fill: parent; hoverEnabled: true; enabled: relBtn.can; onClicked: bar.releaseClicked() }
             }
             Rectangle { width: 1; height: 30; color: Theme.line }
-            Rectangle { width: 26; height: 30; color: Theme.raised; topRightRadius: 8; bottomRightRadius: 8
+            // папка с готовыми, zip — позже
+            Rectangle { width: 26; height: 30; color: Theme.raised; topRightRadius: 8; bottomRightRadius: 8; opacity: 0.55
                 Icon { anchors.centerIn: parent; path: Icons.down; size: 13 } }
         }
         IconButton { id: settingsBtn; visible: bar.plainTitle.length === 0; anchors.verticalCenter: parent.verticalCenter; icon: Icons.settings; iconSize: 17; tip: "Настройки"; onClicked: bar.settingsClicked() }

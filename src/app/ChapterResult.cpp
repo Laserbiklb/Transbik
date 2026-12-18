@@ -109,7 +109,7 @@ QString Chapter::doneOf(int page) const {
     if (!info["error"].toString().isEmpty())
         return QStringLiteral("error");
     if (info["render"].toString().toLatin1() != renderSig(page))
-        return {};                         // устарела — «Старт» сделает заново
+        return QStringLiteral("stale");    // устарела — «Старт» сделает заново (значок «перерисовать»)
     if (!info["waiting"].toArray().isEmpty())
         return {};                         // часть фраз ждёт чистки нейросетью — страница не готова
     return info["warns"].toInt() > 0 ? QStringLiteral("warn") : QStringLiteral("ok");
@@ -144,6 +144,14 @@ QVariantMap Chapter::phraseResult(const Project::Phrase &p) const {
     const QJsonObject ph = m_info.value(p.pid)["phrases"].toObject()[QString::number(p.n)].toObject();
     m[QStringLiteral("how")] = ph["how"].toString();      // fast — стёрто сразу, wait — ждёт нейросети, "" — не стиралась
     m[QStringLiteral("placed")] = ph.contains("box");
+    if (ph.contains("box")) {
+        const QRect b = rectOf(ph["box"]);
+        m[QStringLiteral("box")] = QVariantList{b.x(), b.y(), b.width(), b.height()};
+    }
+    m[QStringLiteral("lines")] = ph["lines"].toVariant();
+    m[QStringLiteral("fill")] = ph["fill"].toString();
+    m[QStringLiteral("stroke")] = ph["stroke"].toString();
+    m[QStringLiteral("strokeW")] = ph["strokeW"].toDouble();
     m[QStringLiteral("warn")] = ph["warn"].toString();
     m[QStringLiteral("run")] = m_phraseRun.value(p.n);     // во время «Старт»: working | done
     return m;
@@ -158,6 +166,19 @@ void Chapter::resultRefresh() {
         showLayers(m_shownView);
 }
 
+void Chapter::addMessage(const QString &text, const QString &kind, const QString &hint) {
+    m_messages.prepend(QVariantMap{{QStringLiteral("time"), QTime::currentTime().toString(QStringLiteral("HH:mm"))},
+                                   {QStringLiteral("text"), text}, {QStringLiteral("kind"), kind}, {QStringLiteral("hint"), hint}});
+    if (m_messages.size() > 300)
+        m_messages.removeLast();
+    emit messagesChanged();
+}
+
+void Chapter::clearMessages() {
+    m_messages.clear();
+    emit messagesChanged();
+}
+
 void Chapter::logRun(const QString &text, const QString &kind) {
     m_runLog << QVariantMap{{QStringLiteral("time"), QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))},
                             {QStringLiteral("text"), text}, {QStringLiteral("kind"), kind}};
@@ -165,13 +186,20 @@ void Chapter::logRun(const QString &text, const QString &kind) {
         m_runLog.removeFirst();
     qInfo().noquote() << text;
     emit logChanged();
+    if (kind == QLatin1String("error")) {     // ошибка — в «Сообщения» и красным внизу окна
+        m_message = text;
+        m_messageOk = false;
+        m_messageError = true;
+        emit messageChanged();
+        addMessage(text, kind);
+    }
 }
 
 void Chapter::setView(const QString &v) {
     if (v == m_view || (v != QLatin1String("original") && v != QLatin1String("clean") && v != QLatin1String("ready") && v != QLatin1String("compare")))
         return;
     m_view = v;
-    if (isOpen())
+    if (isOpen() && v != QLatin1String("compare"))   // «Сравнить» — пока держишь кнопку
         m_project.setMeta(QStringLiteral("view"), v);
     emit viewChanged();
     if (m_shownView)
@@ -192,7 +220,8 @@ void Chapter::showLayers(QQuickItem *item) {
         }
         return;
     }
-    const bool want = m_step == 3 && m_view != QLatin1String("original") && m_info.contains(pid);
+    // «Оригинал», «Сравнить» (пока держишь) и всё время «Старт» — страница как в папке главы
+    const bool want = m_step == 3 && !running() && m_view != QLatin1String("original") && m_view != QLatin1String("compare") && m_info.contains(pid);
     const QString key = want ? pid + QLatin1Char('|') + m_view + QLatin1Char('|') + m_info.value(pid)["render"].toString()
                                    + m_info.value(pid)["stamp"].toString()
                              : QString();
@@ -313,9 +342,10 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
         m_pageState[j.page] = QStringLiteral("waiting");
     emit dataChanged(index(0), index(int(m_pages.size()) - 1), {StateRole});
     m_busyKind = QStringLiteral("start");
+    m_runLog.clear();     // «Ход последней работы» — этапы этого запуска
     setBusy(true, QStringLiteral("Идёт %1…").arg(label));
     setMessage({});
-    logRun(QStringLiteral("%1: нужно сделать %2 стр.").arg(label).arg(jobs.size()));
+    logRun(QStringLiteral("%1: %2 стр. из %3 нужно сделать").arg(label).arg(jobs.size()).arg(m_pages.size()));
     const Insert::Fonts fonts{fontFor(QStringLiteral("dialog")), fontFor(QStringLiteral("sfx"))};
     auto cancel = m_cancel;
     auto done = std::make_shared<QSet<QString>>();   // сделанные страницы (pid)
@@ -414,6 +444,11 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
                     o["size"] = p.size;
                     o["fits"] = p.fits;
                     o["lines"] = QJsonArray::fromStringList(p.lines);
+                    o["fill"] = p.fill;
+                    if (!p.stroke.isEmpty()) {
+                        o["stroke"] = p.stroke;
+                        o["strokeW"] = p.strokeW;
+                    }
                     if (!p.box.isEmpty())
                         o["box"] = rectJson(p.box);
                     phs[QString::number(p.n)] = o;
@@ -463,6 +498,12 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
                     ++(*stats)[3];
                     logRun(QStringLiteral("Стр. %1: %2").arg(j.page + 1).arg(doc.info["error"].toString()), QStringLiteral("error"));
                 } else {
+                    const QJsonObject phs = doc.info["phrases"].toObject();
+                    for (auto it = phs.begin(); it != phs.end(); ++it) {
+                        const QString w = it.value().toObject()["warn"].toString();
+                        if (!w.isEmpty())
+                            addMessage(QStringLiteral("Стр. %1, фраза %2: %3").arg(j.page + 1).arg(it.key(), w), QStringLiteral("warn"));
+                    }
                     logRun(QStringLiteral("Стр. %1: вставлен перевод · %2").arg(j.page + 1).arg(placedN)
                            + (waitingN ? QStringLiteral(" · ждут чистки нейросетью: %1").arg(waitingN) : QString()));
                 }
@@ -504,6 +545,175 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
             setMessage(text, !stopped && st[3] == 0);
             resultRefresh();
             emit historyChanged();
+            if (!stopped && label == QStringLiteral("«Старт»") && releaseCount() > 0) {
+                const QString err = release();   // в конце «Старт» готовые файлы пишутся сами, как в старом Transbik
+                if (!err.isEmpty())
+                    logRun(QStringLiteral("Готовые файлы не записаны: ") + err, QStringLiteral("error"));
+            }
+        });
+    });
+    return {};
+}
+
+// ======================================================================== Готовые файлы («Релиз»)
+// Формат — как в старом Transbik: PNG и PSD со слоями (у страниц, где «Старт» что-то сделал); страницы без текста
+// или без перевода — копия оригинала в PNG. Водяной знак — когда появятся его настройки.
+
+#include "engine/Compositor.h"
+#include "engine/Psd.h"
+#include "engine/Release.h"
+#include <QDesktopServices>
+#include <QDir>
+#include <QUrl>
+
+struct Chapter::ReleasePlan {
+    Release::Plan plan;
+    QList<Release::Record> records;
+};
+
+QString Chapter::readyDir() const { return m_folder.isEmpty() ? QString() : QDir(m_folder).filePath(QStringLiteral("Transbik/Готово")); }
+
+Chapter::ReleasePlan Chapter::releasePlan() const {
+    ReleasePlan rp;
+    if (!isOpen())
+        return rp;
+    QList<Release::Page> pages;
+    for (int i = 0; i < m_pages.size(); ++i) {
+        const QString pid = m_pids.value(i);
+        const QJsonObject info = m_info.value(pid);
+        Release::Page p;
+        p.pid = pid;
+        if (!info.isEmpty() && info["error"].toString().isEmpty()) {
+            p.stamp = QStringLiteral("doc:") + info["render"].toString() + QLatin1Char(':') + info["stamp"].toString();
+            p.layered = true;
+        } else {
+            const QFileInfo fi(m_pages[i]);
+            p.stamp = QStringLiteral("file:%1:%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch());
+            p.layered = false;
+        }
+        pages << p;
+    }
+    for (const Project::Exported &e : m_project.exported())
+        rp.records << Release::Record{e.pid, e.ext, e.file, e.stamp};
+    const QStringList onDisk = QDir(readyDir()).entryList(QDir::Files);
+    rp.plan = Release::plan(pages, {Export::Options{}}, rp.records, onDisk, true);
+    return rp;
+}
+
+// «Релиз» оживает, когда «Старт» сделал хотя бы одну страницу (до этого в «Готово» легли бы одни копии оригиналов)
+int Chapter::releaseCount() const { return m_info.isEmpty() ? 0 : releasePlan().plan.pagesToWrite; }
+
+QString Chapter::release() {
+    if (!isOpen())
+        return QStringLiteral("Глава не открыта");
+    if (m_busy || m_modelRunning)
+        return QStringLiteral("Подожди, пока закончится текущая работа");
+    if (m_info.isEmpty())
+        return QStringLiteral("Сначала нажми «Старт»");
+    const ReleasePlan rp = releasePlan();
+    if (rp.plan.empty())
+        return QStringLiteral("Готовые файлы уже записаны");
+    // документы страниц и картинки их слоёв — заранее, в главном потоке (база проекта — только отсюда)
+    auto docs = std::make_shared<QHash<QString, QByteArray>>();
+    auto blobs = std::make_shared<QHash<QByteArray, QByteArray>>();
+    auto paths = std::make_shared<QHash<QString, QString>>();
+    for (int i = 0; i < m_pids.size(); ++i)
+        paths->insert(m_pids[i], m_pages[i]);
+    QSet<QString> need;
+    for (const Release::Write &w : rp.plan.writes)
+        need << w.pid;
+    for (const QString &pid : std::as_const(need)) {
+        if (!m_info.contains(pid))
+            continue;
+        docs->insert(pid, m_project.doc(pid));
+        for (const QByteArray &k : PageDoc::usedBlobs(m_project, pid))
+            if (!blobs->contains(k))
+                blobs->insert(k, m_project.blob(k));
+    }
+    const QString dir = readyDir();
+    if (!QDir().mkpath(dir))
+        return QStringLiteral("Не создаётся папка «%1»").arg(QDir::toNativeSeparators(dir));
+    m_cancel = std::make_shared<std::atomic_bool>(false);
+    const quint64 job = ++m_job;
+    m_busyKind = QStringLiteral("release");
+    m_busyDone = 0;
+    m_busyTotal = int(rp.plan.writes.size());
+    setBusy(true, QStringLiteral("Записываю готовые файлы…"));
+    logRun(QStringLiteral("Готовые файлы: %1 стр. записать заново").arg(rp.plan.pagesToWrite));
+    // слои страницы для готовой картинки и PSD (без оригинала: чистая страница закрывает его целиком)
+    auto layersOf = [docs, blobs](const QString &pid, QSize *size) {
+        std::vector<Layer> out;
+        PageDoc::Doc doc;
+        if (!PageDoc::parse(docs->value(pid), [blobs](const QByteArray &k) { return blobs->value(k); }, doc))
+            return out;
+        *size = doc.size;
+        for (Layer &l : doc.layers)
+            if (l.role != QLatin1String("original")) {
+                if (l.role == QLatin1String("clean"))
+                    l.name = QStringLiteral("Чистая страница");
+                out.push_back(std::move(l));
+            }
+        return out;
+    };
+    auto original = [paths](const QString &pid, Export::Meta *meta) {
+        QImageReader r(paths->value(pid));
+        r.setAutoTransform(false);
+        QImage img = r.read();
+        if (meta && !img.isNull()) {
+            meta->colorSpace = img.colorSpace();
+            meta->dotsPerMeterX = img.dotsPerMeterX();
+            meta->dotsPerMeterY = img.dotsPerMeterY();
+        }
+        return img;
+    };
+    Release::Render render = [docs, original, layersOf](const QString &pid, Export::Meta *meta) {
+        QImage orig = original(pid, meta);
+        if (!docs->contains(pid))
+            return orig;                         // страница без текста — копия оригинала
+        QSize size;
+        const std::vector<Layer> layers = layersOf(pid, &size);
+        if (layers.empty())
+            return orig;
+        return Compositor::flatten(layers, size, Qt::transparent, 1);
+    };
+    Release::RenderPsd renderPsd = [docs, original, layersOf](const QString &pid, QString *error) {
+        QSize size;
+        const std::vector<Layer> layers = layersOf(pid, &size);
+        if (layers.empty()) {
+            if (error)
+                *error = QStringLiteral("нет слоёв страницы");
+            return QByteArray();
+        }
+        Export::Meta meta;
+        original(pid, &meta);
+        return Psd::write(layers, size, Compositor::flatten(layers, size, Qt::transparent, 1), meta, error);
+    };
+    QElapsedTimer timer;
+    timer.start();
+    auto post = [this, job](auto fn) { QMetaObject::invokeMethod(this, [this, job, fn] { if (job == m_job) fn(); }, Qt::QueuedConnection); };
+    const Release::Plan plan = rp.plan;
+    const QList<Release::Record> records = rp.records;
+    QtConcurrent::run([=] {
+        const Release::Outcome out = Release::apply(dir, plan, records, render, 0, [=](int done, int total) {
+            post([=] { m_busyDone = done; m_busyTotal = total; emit busyChanged(); });
+        }, renderPsd);
+        post([=] {
+            QList<Project::Exported> ex;
+            for (const Release::Record &r : out.records)
+                ex << Project::Exported{r.pid, r.ext, r.file, r.stamp};
+            if (!m_project.setExported(ex))
+                qWarning().noquote() << "Список готовых файлов не записался в проект";
+            setBusy(false);
+            for (const QString &e : out.errors)
+                logRun(QStringLiteral("Готовые файлы: ") + e, QStringLiteral("error"));
+            QString text = QStringLiteral("Готовые файлы: записано %1 %2 за %3").arg(out.written)
+                               .arg(Translation::plural(out.written, QStringLiteral("файл"), QStringLiteral("файла"), QStringLiteral("файлов")))
+                               .arg(secondsText(timer.elapsed() / 1000.0));
+            if (!out.ok())
+                text += QStringLiteral(" · %1 с ошибкой — подробности в «Сообщениях»").arg(out.errors.size());
+            logRun(text, out.ok() ? QStringLiteral("ok") : QStringLiteral("warn"));
+            setMessage(text, out.ok());
+            emit resultChanged();
         });
     });
     return {};

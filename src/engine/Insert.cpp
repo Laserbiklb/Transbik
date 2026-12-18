@@ -117,6 +117,9 @@ QList<Placed> place(const Rgb &orig, const Rgb &cleaned, const QList<Phrase> &it
         Placed pl;
         pl.n = it.n;
         pl.warn = r.warn;
+        pl.fill = r.st.fill;
+        pl.stroke = r.st.stroke;
+        pl.strokeW = r.st.stroke.isEmpty() ? 0.0 : r.st.strokeW;
         const Typeset::Marked marked = Typeset::markStyles(it.ru);
         const Typeset::Prepared prep = Typeset::prepareText(marked.text, font, upper);
         if (!prep.missing.isEmpty())

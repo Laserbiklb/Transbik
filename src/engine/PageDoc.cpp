@@ -108,7 +108,7 @@ QJsonObject styleToJson(Project &project, const Effects::Style &style, QSet<QByt
     return QJsonObject{{"fill", style.fillOpacity}, {"list", list}};
 }
 
-bool styleFromJson(const Project &project, const QJsonObject &o, Effects::Style &style, const QString &layerName, QString *error) {
+bool styleFromJson(const Blobs &blob, const QJsonObject &o, Effects::Style &style, const QString &layerName, QString *error) {
     style.fillOpacity = qBound(0.0, o["fill"].toDouble(1.0), 1.0);
     const QJsonArray list = o["list"].toArray();
     for (const QJsonValue &v : list) {
@@ -139,7 +139,7 @@ bool styleFromJson(const Project &project, const QJsonObject &o, Effects::Style 
             e.gradient.stops.append({sv.toObject()["pos"].toDouble(), colorOf(sv.toObject()["color"], Qt::black)});
         e.useGradient = j["useGradient"].toBool(def.useGradient);
         if (j.contains("pattern")) {
-            e.pattern = unpackImage(project.blob(QByteArray::fromHex(j["pattern"].toString().toLatin1())));
+            e.pattern = unpackImage(blob(QByteArray::fromHex(j["pattern"].toString().toLatin1())));
             if (e.pattern.isNull()) {
                 if (error)
                     *error = QStringLiteral("не читается узор эффекта у слоя «%1»").arg(layerName);
@@ -303,7 +303,7 @@ QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, boo
     return o;
 }
 
-bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *error) {
+bool fromJson(const Blobs &blob, const QJsonObject &o, Layer &l, QString *error) {
     l.id = o["id"].toString();
     l.name = o["name"].toString();
     l.role = o["role"].toString();
@@ -322,7 +322,7 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
     l.blend = Blend::fromKey(o["blend"].toString());
     l.clip = o["clip"].toBool(false);
     auto readImage = [&](const QString &hex, QImage &img) {
-        img = unpackImage(project.blob(QByteArray::fromHex(hex.toLatin1())));
+        img = unpackImage(blob(QByteArray::fromHex(hex.toLatin1())));
         if (img.isNull()) {
             if (error)
                 *error = QStringLiteral("не читается картинка слоя «%1»").arg(l.name);
@@ -335,7 +335,7 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
         const QJsonArray kids = o["children"].toArray();
         for (const QJsonValue &v : kids) {
             Layer c;
-            if (!fromJson(project, v.toObject(), c, error))
+            if (!fromJson(blob, v.toObject(), c, error))
                 return false;
             l.children.push_back(std::move(c));
         }
@@ -349,7 +349,7 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
             *error = QStringLiteral("не читается трансформация слоя «%1»").arg(l.name);
         return false;
     }
-    if (o.contains("effects") && !styleFromJson(project, o["effects"].toObject(), l.effects, l.name, error))
+    if (o.contains("effects") && !styleFromJson(blob, o["effects"].toObject(), l.effects, l.name, error))
         return false;
     if (o.contains("mask")) {
         const QJsonObject m = o["mask"].toObject();
@@ -434,7 +434,10 @@ bool save(Project &project, const QString &pid, const Doc &doc, QSet<QByteArray>
 }
 
 bool load(const Project &project, const QString &pid, Doc &doc, QString *error) {
-    const QByteArray json = project.doc(pid);
+    return parse(project.doc(pid), [&project](const QByteArray &key) { return project.blob(key); }, doc, error);
+}
+
+bool parse(const QByteArray &json, const Blobs &blob, Doc &doc, QString *error) {
     if (json.isEmpty()) {
         if (error)
             *error = QStringLiteral("документа страницы нет");
@@ -453,7 +456,7 @@ bool load(const Project &project, const QString &pid, Doc &doc, QString *error) 
     const QJsonArray layers = root["layers"].toArray();
     for (const QJsonValue &v : layers) {
         Layer l;
-        if (!fromJson(project, v.toObject(), l, error))
+        if (!fromJson(blob, v.toObject(), l, error))
             return false;
         out.layers.push_back(std::move(l));
     }

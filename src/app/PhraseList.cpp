@@ -131,7 +131,8 @@ QVariantMap PhraseList::get(int row) const {
     return {{"n", p.n}, {"kind", p.kind}, {"text", p.en}, {"score", p.score}, {"bx", p.x}, {"by", p.y}, {"bw", p.w}, {"bh", p.h},
             {"cls", p.cls}, {"manual", p.manual},
             {"reading", m_reading.contains(p.n)}, {"fresh", m_fresh.contains(p.n)},
-            {"ru", p.ru}, {"needs", needs(p)}, {"page", m_pages.value(p.pid)}, {"errors", m_errors ? m_errors(p) : QVariantList()}, {"working", m_working.contains(p.n)}};
+            {"ru", p.ru}, {"needs", needs(p)}, {"page", m_pages.value(p.pid)}, {"errors", m_errors ? m_errors(p) : QVariantList()}, {"working", m_working.contains(p.n)},
+            {"result", m_result ? m_result(p) : QVariantMap()}};
 }
 
 void PhraseList::refreshErrors() {

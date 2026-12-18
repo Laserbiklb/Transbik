@@ -13,15 +13,19 @@ Rectangle {
     property real busyPart: 0          // 0…1
     property string busyEta
     property string device
+    property bool error: false         // сообщение об ошибке — красным, со значком
+    property bool messagesButton: false
     signal stopClicked()
+    signal messagesClicked()
     height: Theme.statusBar
     color: Theme.deep
     Row {
         visible: !bar.busy
         x: 12; anchors.verticalCenter: parent.verticalCenter
         spacing: 6
-        Icon { visible: bar.ok; anchors.verticalCenter: parent.verticalCenter; path: Icons.check; size: 14; stroke: 2.2; color: Theme.ok }
-        TText { anchors.verticalCenter: parent.verticalCenter; text: bar.text; size: 12; color: bar.bright || bar.ok ? Theme.text : Theme.dim }
+        Icon { visible: bar.ok || bar.error; anchors.verticalCenter: parent.verticalCenter; path: bar.error ? Icons.tri : Icons.check; size: 14; stroke: 2.2
+            color: bar.error ? Theme.err : Theme.ok }
+        TText { anchors.verticalCenter: parent.verticalCenter; text: bar.text; size: 12; color: bar.error ? Theme.err : bar.bright || bar.ok ? Theme.text : Theme.dim }
     }
     Row {
         visible: bar.busy
@@ -46,11 +50,25 @@ Rectangle {
         }
     }
     Row {
-        visible: bar.device.length > 0
         anchors.right: parent.right; anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 6
-        Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.gpu; size: 14 }
-        TText { anchors.verticalCenter: parent.verticalCenter; text: bar.device; size: 12; color: Theme.dim }
+        spacing: 12
+        Row {
+            visible: bar.device.length > 0
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 6
+            Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.gpu; size: 14 }
+            TText { anchors.verticalCenter: parent.verticalCenter; text: bar.device; size: 12; color: Theme.dim }
+        }
+        Rectangle {
+            visible: bar.messagesButton
+            anchors.verticalCenter: parent.verticalCenter
+            width: msgRow.implicitWidth + 16; height: 22; radius: 6
+            color: msgArea.containsMouse ? Theme.hover : "transparent"
+            Row { id: msgRow; anchors.centerIn: parent; spacing: 6
+                Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.msg; size: 14 }
+                TText { anchors.verticalCenter: parent.verticalCenter; text: "Сообщения"; size: 12; w: 500; color: Theme.dim } }
+            MouseArea { id: msgArea; anchors.fill: parent; hoverEnabled: true; onClicked: bar.messagesClicked() }
+        }
     }
 }

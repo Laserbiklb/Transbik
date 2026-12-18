@@ -39,6 +39,8 @@ struct Placed {
     QStringList lines;         // как фраза разбита на строки
     bool fits = true;          // поместилась по правилам раскладки
     QString warn;              // предупреждение («проверь эту фразу», нет символов в шрифте)
+    QString fill, stroke;      // цвет букв (у перехода цвета — середина) и обводки (пусто — нет)
+    double strokeW = 0;
 };
 // Вставить перевод: фразы с insert, у которых оригинал стёрт, по порядку страницы. clean — после чистки.
 QList<Placed> place(const Rgb &orig, const Rgb &clean, const QList<Phrase> &items, const Fonts &fonts);

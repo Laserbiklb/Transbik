@@ -70,6 +70,9 @@ Window {
         canRedo: Chapter.canRedo
         onUndoClicked: Chapter.undo()
         onRedoClicked: Chapter.redo()
+        releaseCount: Chapter.releaseCount
+        busy: Chapter.busy
+        onReleaseClicked: { const err = Chapter.release(); if (err.length > 0) Chapter.showMessage(err) }
         // во время работы уйти на стартовый экран нельзя
         onHomeClicked: { if (Chapter.busy) homeToast.show("Сначала дождись конца работы или нажми «Стоп»"); else win.screen = "start" }
         onSettingsClicked: settingsWindow.openSection(settingsWindow.section)
@@ -95,7 +98,7 @@ Window {
         }
 
         ChapterScreen { id: chapterScreen; anchors.fill: parent; visible: win.screen === "chapter"; onFindMessage: (t) => homeToast.show(t)
-            onOpenSettings: (s) => settingsWindow.openSection(s) }
+            onOpenSettings: (s) => settingsWindow.openSection(s); onOpenMessages: messagesPanel.show(true) }
         Toast {
             id: homeToast
             anchors.horizontalCenter: parent.horizontalCenter
@@ -120,6 +123,11 @@ Window {
         }
     }
 
+    // «Сообщения» — справа внизу над строкой состояния
+    MessagesPanel {
+        id: messagesPanel
+        x: win.width - width - 12; y: statusBar.y - height - 6
+    }
     StatusBar {
         id: statusBar
         anchors.bottom: parent.bottom
@@ -134,6 +142,9 @@ Window {
         busyEta: Models.downloading ? Models.eta : Chapter.busyEta
         device: Chapter.device
         onStopClicked: Models.downloading ? Models.stop() : Chapter.stop()
+        error: inChapter && Chapter.messageError && !Chapter.busy
+        messagesButton: inChapter
+        onMessagesClicked: messagesPanel.opened ? messagesPanel.close() : messagesPanel.show(false)
         text: !inChapter ? (Recent.count === 0 ? "Нет глав" : Recent.count + " " + win.plural(Recent.count, "глава", "главы", "глав"))
             : chapterScreen.adding ? "Добавить фразу: обведи текст мышью"
             : Chapter.message.length > 0 ? Chapter.message
@@ -765,11 +776,13 @@ Window {
                 Chapter.page = 2
                 ok(Chapter.toStart === 10, "страниц для «Старт»: " + Chapter.toStart)
                 ok(Chapter.start() === "", "«Старт» не начался")
+                if (App.devAction === "result-running") { stop(); return }   // снимок посреди «Старт»
             } else if (n === 1) {
                 const r = Chapter.pageResult
                 ok(r.started && r.placed === 2 && r.waiting === 1 && !r.stale, "стр. 3 после «Старт»: " + JSON.stringify(r))
                 ok(Chapter.toStart === 0, "после «Старт» осталось страниц: " + Chapter.toStart)
-                if (!check) { Chapter.selected = 9; stop(); return }
+                ok(Chapter.releaseCount === 0, "в конце «Старт» готовые файлы не записались: осталось " + Chapter.releaseCount)
+                if (!check) { Chapter.selected = 9; if (App.devAction === "result-messages") messagesPanel.show(false); stop(); return }
                 ok(Chapter.start() !== "", "второй «Старт» без изменений должен отказаться")
                 Chapter.undo()
                 ok(!Chapter.pageResult.started && Chapter.toStart === 10, "Ctrl+Z не вернул главу как до «Старт»")
@@ -802,8 +815,9 @@ Window {
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
-        if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "result", "result-check"].indexOf(App.devAction) < 0) win.screen = "start"
+        // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
+        if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "result", "result-check", "result-running", "result-messages"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")

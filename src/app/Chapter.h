@@ -81,9 +81,12 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
     Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
     Q_PROPERTY(QVariantList runLog READ runLog NOTIFY logChanged)                // ход работы: [{time, text, kind}], новые — в конце
+    Q_PROPERTY(int releaseCount READ releaseCount NOTIFY resultChanged)          // страниц, которые «Релиз» запишет заново
+    Q_PROPERTY(QVariantList messages READ messages NOTIFY messagesChanged)       // «Сообщения»: [{time, text, kind, hint}], новые — в начале
+    Q_PROPERTY(bool messageError READ messageError NOTIFY messageChanged)        // сообщение внизу — об ошибке (красное)
 public:
     enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole, DoneRole };   // state: "" | waiting | working;
-                                                                                    // done: "" | ok | warn | error — значок на миниатюре
+                                                                                    // done: "" | ok | warn | error | stale — значок на миниатюре
     static Chapter *instance();
     static Chapter *create(QQmlEngine *, QJSEngine *);
     void init(Settings *settings);
@@ -132,12 +135,19 @@ public:
     int toStart() const;
     QVariantMap pageResult() const;
     QVariantList runLog() const { return m_runLog; }
+    QVariantList messages() const { return m_messages; }
+    bool messageError() const { return m_messageError; }
+    Q_INVOKABLE void clearMessages();
     // «Старт»: стереть английский и вставить перевод на страницах, которые ещё не готовы или устарели. Пусто — началось
     Q_INVOKABLE QString start();
     // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
     Q_INVOKABLE QString redraw(bool erase);
     // Показать страницу в выбранном виде: слои документа страницы поверх оригинала (элемент — PageView)
     Q_INVOKABLE void showLayers(QQuickItem *pageView);
+    // «Релиз»: записать готовые файлы (новые и изменённые страницы) в папку комикса\Transbik\Готово. Пусто — началось
+    Q_INVOKABLE QString release();
+    int releaseCount() const;
+    QString readyDir() const;
     bool canRedo() const { return !m_redo.isEmpty() && !m_busy; }
 
     // Найти текст: everything — на всех страницах заново (номера с нуля); иначе только там, где ещё не искали
@@ -246,6 +256,7 @@ signals:
     void viewChanged();
     void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
     void logChanged();
+    void messagesChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -358,6 +369,10 @@ private:
     QString m_view = QStringLiteral("ready");
     QHash<QString, QJsonObject> m_info;         // pid → сведения «Старт» из документа страницы (info)
     QVariantList m_runLog;
+    QVariantList m_messages;
+    bool m_messageError = false;
+    // kind: ok | warn | error | info; hint — «Что сделать: …»
+    void addMessage(const QString &text, const QString &kind, const QString &hint = {});
     QHash<int, QString> m_phraseRun;            // во время «Старт»: номер фразы → working | done
     QString m_shownKey;                         // что сейчас положено на страницу (pid, вид, документ) — не класть заново
     QPointer<QQuickItem> m_shownView;
@@ -370,5 +385,7 @@ private:
     QString doneOf(int page) const;             // значок миниатюры
     QVariantMap phraseResult(const Project::Phrase &p) const;
     QString fontFor(const QString &kind) const;
+    struct ReleasePlan;
+    ReleasePlan releasePlan() const;
     void resultRefresh();
 };

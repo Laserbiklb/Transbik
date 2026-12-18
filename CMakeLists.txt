@@ -147,7 +147,7 @@ qt_add_qml_module(Transbik2
         qml/screens/ChapterScreen.qml
         qml/screens/PhraseFrames.qml
         qml/screens/TranslatePanel.qml
-        qml/screens/TranslateSide.qml
+        qml/screens/TranslateSide.qml qml/screens/ResultSide.qml qml/screens/ResultFrames.qml qml/screens/MessagesPanel.qml
         qml/screens/TranslateTable.qml
         qml/screens/TranslationField.qml
         qml/screens/SpellMenu.qml

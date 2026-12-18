@@ -58,7 +58,10 @@ cmake -S . -B build -G Ninja -DTRANSBIK_DEV=ON && cmake --build build           
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure                     # автотесты, ~75 с
 bash tools/ui_check.sh /tmp/tbtest                                                       # окно во всех состояниях, PSD, масштабы; снимки в /tmp/tbtest
 python3 tools/compare.py docs/mockup/png/Main.png /tmp/tbtest/shot_chapter.png /tmp/cmp.png   # макет слева, программа справа
+python3 tools/get_peppercarrot.py /tmp/pc && TRANSBIK_PC=/tmp/pc QT_QPA_PLATFORM=offscreen ./build/test_engine cleanLikeOldTransbik   # страницы Pepper&Carrot для чистки и разбора
 ```
+
+Замеры скорости — только в сборке с оптимизацией: `cmake -S . -B build-rel -G Ninja -DTRANSBIK_DEV=ON -DCMAKE_BUILD_TYPE=Release` (обычная `build` собирается без неё, скорость в ней в 5–10 раз ниже). Эталоны старого Transbik (`tools/old_*_gen.py`) делаются с OpenCV: `PYTHONPATH=old/app python3 tools/old_clean_gen.py /tmp/pc`.
 
 Проверено 17.12.2026 на Ubuntu 24.04 (в этом чате, не в самом окружении Code): всё ставится, собирается, `ctest` 4/4, `ui_check.sh` без сбоев, `test_find` с моделями проходит (2 проверки пропущены: нужны эталон старого Transbik и CUDA). `test_gpu` без видеокарты пропускается. Первая облачная сессия должна подтвердить, что сеть окружения пропускает всё нужное (Qt, Hugging Face, а при сборке — FreeType с github.com).
 Замеры скорости в облаке — на слабой машине; цели плана меряются на ПК Дмитрия.

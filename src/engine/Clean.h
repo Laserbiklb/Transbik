@@ -1,0 +1,43 @@
+#pragma once
+#include "CvLike.h"
+#include <QList>
+#include <QRect>
+#include <QString>
+#include <optional>
+
+// Чистка текста: ровные пузыри и плашки — заливкой цветом фона, сразу, без нейросети (перенос clean.py старого
+// Transbik: _plan, fast_fill, fast_missed, cell_mask — те же шаги и числа).
+namespace Clean {
+
+// Рамка фразы и что нужно о ней знать
+struct Box {
+    int x = 0, y = 0, w = 0, h = 0;
+    bool bubble = false;          // cls == text_bubble
+    QList<QRect> others;          // рамки остальных фраз страницы (их место и их половину пузыря не трогаем)
+    bool trust = false;           // рамку ставил или правил человек — в ней точно только текст
+};
+
+// Что знает чистка о ровном фоне вокруг букв
+struct Plan {
+    float bg[3] = {0, 0, 0};      // цвет фона
+    CvLike::Gray core;            // буквы (в куске)
+    int x0 = 0, y0 = 0;           // где кусок на странице
+    CvLike::Floats dist;          // отличие каждой точки куска от фона
+    CvLike::Gray keepArt;         // рисунок и контур, которые не трогаем
+    CvLike::Gray enclosed;        // всё окружённое фоном пузыря
+};
+
+// Текст лежит на ровном одноцветном фоне (пузырь, плашка) — и где буквы; иначе — нет
+std::optional<Plan> plan(const CvLike::Rgb &page, const Box &b);
+inline bool isSimple(const CvLike::Rgb &page, const Box &b) { return plan(page, b).has_value(); }
+// Закрасить буквы цветом фона: page — оригинал, out — куда писать. ebox — рамка всего стёртого текста
+// (бывает больше найденной). false — фраза не для заливки.
+bool fastFill(const CvLike::Rgb &page, CvLike::Rgb &out, const Box &b, QRect *ebox = nullptr);
+// После заливки в рамке остались буквы того же цвета (строка на контуре пузыря или за ним) — фразу стирает нейросеть
+bool fastMissed(const CvLike::Rgb &orig, const CvLike::Rgb &out, const Box &b);
+
+// «Своя территория» фразы в куске (x0, y0, w × h): точки ближе к её рамке, чем к рамке любой другой
+// (в сдвоенном пузыре каждому тексту — своя половина)
+CvLike::Gray cellMask(int w, int h, int x0, int y0, const QRect &own, const QList<QRect> &others);
+
+}

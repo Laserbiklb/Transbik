@@ -1,0 +1,1411 @@
+{
+"source": "Transbik 2, «Найти текст» на страницах tools/get_peppercarrot.py",
+"pages": {
+"E06P01.jpg": [
+{
+"n": 1,
+"ord": 0,
+"bbox": [
+50,
+417,
+230,
+87
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Oh shoot, I fell asleep with the window open, again...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 2,
+"ord": 1,
+"bbox": [
+130,
+612,
+175,
+30
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "...it's so windy...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 3,
+"ord": 2,
+"bbox": [
+152,
+765,
+219,
+84
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "...and why can I see Komona through the window?",
+"orient": "h",
+"simple": true
+},
+{
+"n": 4,
+"ord": 3,
+"bbox": [
+411,
+1008,
+99,
+33
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "KOMONA!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 5,
+"ord": 4,
+"bbox": [
+566,
+994,
+123,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "The Potion Contest!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 6,
+"ord": 5,
+"bbox": [
+761,
+996,
+212,
+85
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I must've... must've accidentally fallen asleep!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 7,
+"ord": 6,
+"bbox": [
+583,
+1334,
+81,
+30
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "…but?",
+"orient": "h",
+"simple": true
+},
+{
+"n": 8,
+"ord": 7,
+"bbox": [
+778,
+1335,
+101,
+58
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Where am I ?!?",
+"orient": "h",
+"simple": true
+},
+{
+"n": 9,
+"ord": 8,
+"bbox": [
+582,
+1430,
+39,
+30
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "S",
+"orient": "h",
+"simple": false
+},
+{
+"n": 10,
+"ord": 9,
+"bbox": [
+724,
+1415,
+56,
+45
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "quack?",
+"orient": "h",
+"simple": false
+}
+],
+"E06P02.jpg": [
+{
+"n": 11,
+"ord": 0,
+"bbox": [
+324,
+828,
+271,
+116
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Carrot! You're so cute to have thought of bringing me to",
+"orient": "h",
+"simple": true
+},
+{
+"n": 12,
+"ord": 1,
+"bbox": [
+771,
+1170,
+157,
+36
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Fan-tas-tic!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 13,
+"ord": 2,
+"bbox": [
+856,
+1273,
+244,
+94
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "You even thought of bringing a potion, my clothes, and my hat...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 14,
+"ord": 3,
+"bbox": [
+877,
+1457,
+229,
+64
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "…let's see which potion you brought...",
+"orient": "h",
+"simple": true
+}
+],
+"E06P03.jpg": [
+{
+"n": 15,
+"ord": 0,
+"bbox": [
+302,
+370,
+220,
+72
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "WHAT?!!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 16,
+"ord": 1,
+"bbox": [
+591,
+543,
+55,
+54
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "立",
+"orient": "h",
+"simple": false
+},
+{
+"n": 17,
+"ord": 2,
+"bbox": [
+54,
+668,
+1092,
+82
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "盗",
+"orient": "h",
+"simple": false
+},
+{
+"n": 18,
+"ord": 3,
+"bbox": [
+198,
+899,
+244,
+121
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "As Mayor of Komona, I declare the potion contest... Open!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 19,
+"ord": 4,
+"bbox": [
+817,
+952,
+174,
+57
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "OWER",
+"orient": "h",
+"simple": false
+},
+{
+"n": 20,
+"ord": 5,
+"bbox": [
+120,
+1092,
+296,
+123
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Our town is delighted to welcome no fewer than four witches for this first edition.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 21,
+"ord": 6,
+"bbox": [
+686,
+1142,
+391,
+64
+],
+"cls": "text_free",
+"kind": "dialog",
+"en": "Komona Potion Contest",
+"orient": "h",
+"simple": false
+},
+{
+"n": 22,
+"ord": 7,
+"bbox": [
+103,
+1280,
+33,
+57
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "国",
+"orient": "h",
+"simple": false
+},
+{
+"n": 23,
+"ord": 8,
+"bbox": [
+206,
+1310,
+28,
+42
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "国",
+"orient": "h",
+"simple": false
+},
+{
+"n": 24,
+"ord": 9,
+"bbox": [
+254,
+1271,
+243,
+101
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Please give a huge round of applause:",
+"orient": "h",
+"simple": true
+},
+{
+"n": 25,
+"ord": 10,
+"bbox": [
+563,
+1341,
+79,
+54
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "0",
+"orient": "h",
+"simple": false
+},
+{
+"n": 26,
+"ord": 11,
+"bbox": [
+662,
+1340,
+54,
+25
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "40",
+"orient": "h",
+"simple": false
+},
+{
+"n": 27,
+"ord": 12,
+"bbox": [
+698,
+1265,
+92,
+71
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "1",
+"orient": "h",
+"simple": false
+},
+{
+"n": 28,
+"ord": 13,
+"bbox": [
+738,
+1322,
+48,
+80
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "A",
+"orient": "h",
+"simple": false
+}
+],
+"E11P01.jpg": [
+{
+"n": 29,
+"ord": 0,
+"bbox": [
+122,
+394,
+139,
+26
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Radmer rarty",
+"orient": "h",
+"simple": false
+},
+{
+"n": 30,
+"ord": 1,
+"bbox": [
+65,
+784,
+202,
+58
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Pepper, you bring shame to Chaosah.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 31,
+"ord": 2,
+"bbox": [
+468,
+775,
+268,
+139
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Cayenne is right, a witch of Chaosah worth the title must command fear, obedience and respect.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 32,
+"ord": 3,
+"bbox": [
+866,
+773,
+281,
+88
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": ". while you, you offer tea and cupcakes, even to our demons*...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 33,
+"ord": 4,
+"bbox": [
+287,
+1082,
+68,
+41
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "aA",
+"orient": "h",
+"simple": false
+},
+{
+"n": 34,
+"ord": 5,
+"bbox": [
+853,
+1297,
+297,
+24
+],
+"cls": "text_free",
+"kind": "dialog",
+"en": "* See episode 8: Pepper's Birthday Party.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 35,
+"ord": 6,
+"bbox": [
+739,
+1365,
+67,
+28
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "But...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 36,
+"ord": 7,
+"bbox": [
+750,
+1410,
+170,
+30
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "...godmothers...",
+"orient": "h",
+"simple": true
+}
+],
+"E11P02.jpg": [
+{
+"n": 37,
+"ord": 0,
+"bbox": [
+70,
+33,
+233,
+110
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Pepper, you are certainly talented, but you are also our only successor.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 38,
+"ord": 1,
+"bbox": [
+165,
+158,
+230,
+86
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "It is our duty to make you a true, mean witch of Chaosah.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 39,
+"ord": 2,
+"bbox": [
+795,
+344,
+271,
+87
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "But... I don't want to be mean! It's ...it's contrary to everyth...",
+"orient": "h",
+"simple": true
+},
+{
+"n": 40,
+"ord": 3,
+"bbox": [
+942,
+500,
+129,
+47
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "SILENCE!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 41,
+"ord": 4,
+"bbox": [
+76,
+706,
+204,
+61
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": ".. or we'll revoke all of your powers!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 42,
+"ord": 5,
+"bbox": [
+91,
+814,
+257,
+88
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "And you'll once more become the little idiot orphan of Squirrel's End.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 43,
+"ord": 6,
+"bbox": [
+64,
+1288,
+268,
+116
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Cumin will shadow you from now on to help train you and update us with your progress.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 44,
+"ord": 7,
+"bbox": [
+678,
+1505,
+93,
+27
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Ta-daaa!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 45,
+"ord": 8,
+"bbox": [
+958,
+1440,
+110,
+89
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Poof!",
+"orient": "h",
+"simple": false
+}
+],
+"E11P03.jpg": [
+{
+"n": 46,
+"ord": 0,
+"bbox": [
+59,
+35,
+256,
+114
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "The new King of Acren is too kind and gentle with his subjects. The people must fear their King.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 47,
+"ord": 1,
+"bbox": [
+184,
+759,
+237,
+113
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Your first mission is to find and intimidate the monarch to better manipulate him.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 48,
+"ord": 2,
+"bbox": [
+233,
+1497,
+247,
+86
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "A true witch of Chaosah has influence over the powerful!",
+"orient": "h",
+"simple": true
+}
+],
+"E21P01.jpg": [
+{
+"n": 49,
+"ord": 0,
+"bbox": [
+653,
+937,
+48,
+25
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "O",
+"orient": "h",
+"simple": false
+},
+{
+"n": 50,
+"ord": 1,
+"bbox": [
+384,
+1108,
+225,
+138
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "t a",
+"orient": "h",
+"simple": false
+},
+{
+"n": 51,
+"ord": 2,
+"bbox": [
+393,
+1258,
+144,
+182
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "人",
+"orient": "h",
+"simple": false
+},
+{
+"n": 52,
+"ord": 3,
+"bbox": [
+943,
+1511,
+184,
+82
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I'm ready! Come on, Carrot. Let's go!",
+"orient": "h",
+"simple": true
+}
+],
+"E21P02.jpg": [
+{
+"n": 53,
+"ord": 0,
+"bbox": [
+121,
+195,
+229,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Still sure you don't want to come with us?",
+"orient": "h",
+"simple": true
+},
+{
+"n": 54,
+"ord": 1,
+"bbox": [
+175,
+357,
+210,
+85
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I'm certain. We do sorcery in Chaosah, not spectacles!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 55,
+"ord": 2,
+"bbox": [
+580,
+314,
+168,
+88
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "The KOMONAN",
+"orient": "h",
+"simple": false
+},
+{
+"n": 56,
+"ord": 3,
+"bbox": [
+1060,
+580,
+79,
+70
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "blam!",
+"orient": "h",
+"simple": false
+},
+{
+"n": 57,
+"ord": 4,
+"bbox": [
+456,
+902,
+185,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Thanks for letting me participate!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 58,
+"ord": 5,
+"bbox": [
+544,
+961,
+114,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I'll win! I promise!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 59,
+"ord": 6,
+"bbox": [
+616,
+1016,
+130,
+50
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "See you this evening!",
+"orient": "h",
+"simple": true
+}
+],
+"E21P03.jpg": [
+{
+"n": 60,
+"ord": 0,
+"bbox": [
+78,
+32,
+218,
+115
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "As the Mayor of Komona, I declare the second Grand Magic Contest open!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 61,
+"ord": 1,
+"bbox": [
+82,
+454,
+154,
+90
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Clp che",
+"orient": "h",
+"simple": false
+},
+{
+"n": 62,
+"ord": 2,
+"bbox": [
+854,
+701,
+295,
+170
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Co",
+"orient": "h",
+"simple": false
+},
+{
+"n": 63,
+"ord": 3,
+"bbox": [
+82,
+936,
+268,
+61
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I know that you've waited impatiently for this event!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 64,
+"ord": 4,
+"bbox": [
+430,
+946,
+183,
+83
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Let's move on to introduce our participants!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 65,
+"ord": 5,
+"bbox": [
+891,
+928,
+179,
+84
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Carrot?! What do you think you're doing?!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 66,
+"ord": 6,
+"bbox": [
+61,
+1023,
+305,
+113
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Thank you for having travelled from the four corners of Hereva to discover our grand, ultra-secured arena!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 67,
+"ord": 7,
+"bbox": [
+987,
+1037,
+152,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Wake up! It's beginning!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 68,
+"ord": 8,
+"bbox": [
+1012,
+1110,
+127,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Everyone is watching us!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 69,
+"ord": 9,
+"bbox": [
+1035,
+1461,
+48,
+42
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Tap!",
+"orient": "h",
+"simple": false
+},
+{
+"n": 70,
+"ord": 10,
+"bbox": [
+749,
+1517,
+98,
+38
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Zzz...",
+"orient": "h",
+"simple": true
+}
+],
+"E30P03.jpg": [
+{
+"n": 71,
+"ord": 0,
+"bbox": [
+702,
+701,
+37,
+26
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "W",
+"orient": "h",
+"simple": false
+},
+{
+"n": 72,
+"ord": 1,
+"bbox": [
+279,
+715,
+35,
+46
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "wMW",
+"orient": "stack",
+"simple": false
+}
+],
+"E36P01.jpg": [
+{
+"n": 73,
+"ord": 0,
+"bbox": [
+183,
+778,
+66,
+53
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "0",
+"orient": "h",
+"simple": false
+},
+{
+"n": 74,
+"ord": 1,
+"bbox": [
+498,
+877,
+162,
+32
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "AN APOLOGY?",
+"orient": "h",
+"simple": true
+},
+{
+"n": 75,
+"ord": 2,
+"bbox": [
+518,
+920,
+138,
+59
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "You can't be serious!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 76,
+"ord": 3,
+"bbox": [
+503,
+1200,
+163,
+59
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "THROW THIS FOOL IN JAIL!",
+"orient": "h",
+"simple": true
+}
+],
+"E36P02.jpg": [
+{
+"n": 77,
+"ord": 0,
+"bbox": [
+374,
+158,
+42,
+322
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "小11正11山",
+"orient": "stack",
+"simple": false
+},
+{
+"n": 78,
+"ord": 1,
+"bbox": [
+263,
+1050,
+117,
+44
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Fschh...",
+"orient": "h",
+"simple": false
+},
+{
+"n": 79,
+"ord": 2,
+"bbox": [
+956,
+1066,
+153,
+54
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Damn magical prison! Grrrr!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 80,
+"ord": 3,
+"bbox": [
+944,
+1365,
+145,
+97
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "CLANG!",
+"orient": "h",
+"simple": false
+},
+{
+"n": 81,
+"ord": 4,
+"bbox": [
+692,
+1489,
+79,
+30
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Darn!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 82,
+"ord": 5,
+"bbox": [
+729,
+1525,
+172,
+57
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I can't do anything in here!",
+"orient": "h",
+"simple": true
+}
+],
+"E36P03.jpg": [
+{
+"n": 83,
+"ord": 0,
+"bbox": [
+306,
+96,
+130,
+58
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "How could I be so naive!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 84,
+"ord": 1,
+"bbox": [
+805,
+89,
+95,
+60
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Shhhhh, Pepper!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 85,
+"ord": 2,
+"bbox": [
+809,
+172,
+83,
+55
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Keep it down.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 86,
+"ord": 3,
+"bbox": [
+516,
+607,
+174,
+35
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Who's there?!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 87,
+"ord": 4,
+"bbox": [
+1025,
+581,
+154,
+239
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "I",
+"orient": "h",
+"simple": false
+},
+{
+"n": 88,
+"ord": 5,
+"bbox": [
+89,
+1059,
+232,
+33
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Shhhhh! Quiet already!",
+"orient": "h",
+"simple": true
+},
+{
+"n": 89,
+"ord": 6,
+"bbox": [
+253,
+1108,
+115,
+29
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Over here.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 90,
+"ord": 7,
+"bbox": [
+933,
+1064,
+143,
+61
+],
+"cls": "text_free",
+"kind": "sfx",
+"en": "Kishil...",
+"orient": "h",
+"simple": false
+},
+{
+"n": 91,
+"ord": 8,
+"bbox": [
+426,
+1119,
+126,
+56
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "I'm here to get you out.",
+"orient": "h",
+"simple": true
+},
+{
+"n": 92,
+"ord": 9,
+"bbox": [
+723,
+1430,
+103,
+31
+],
+"cls": "text_bubble",
+"kind": "dialog",
+"en": "Shichimi?",
+"orient": "h",
+"simple": false
+}
+]
+}
+}

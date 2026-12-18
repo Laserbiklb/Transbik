@@ -24,6 +24,8 @@
 #include <QTemporaryDir>
 #include "core/Project.h"
 #include "engine/Numbered.h"
+#include "engine/CvLike.h"
+#include "engine/Clean.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -663,6 +665,164 @@ constexpr int kBlurMiddleTolerance = 11; // от 2,1 до 2,9 Photoshop счит
 class TestEngine : public QObject {
     Q_OBJECT
 private slots:
+    // ---- Шаг 3: чистка простых пузырей ----
+    // Операции над масками — как в OpenCV 4 (tests/golden/cvlike.json, tools/old_cv_gen.py), точка в точку
+    void cvLikeOpenCv() {
+        QFile f(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/cvlike.json"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject g = QJsonDocument::fromJson(f.readAll()).object();
+        auto bytes = [](const QJsonValue &v) { return QByteArray::fromBase64(v.toString().toLatin1()); };
+        int k = 0, lastBit = 0;
+        for (const QJsonValue &cv : g["cases"].toArray()) {
+            const QJsonObject c = cv.toObject();
+            CvLike::Gray m(c["w"].toInt(), c["h"].toInt());
+            const QByteArray mb = bytes(c["m"]);
+            std::copy(mb.cbegin(), mb.cend(), m.px.begin());
+            auto sameGray = [&](const CvLike::Gray &got, const char *key) {
+                const QByteArray want = bytes(c[key]);
+                QVERIFY2(size_t(want.size()) == got.px.size() && std::equal(got.px.cbegin(), got.px.cend(), reinterpret_cast<const uint8_t *>(want.constData())),
+                         qPrintable(QString("%1, случай %2").arg(key).arg(k)));
+            };
+            for (int conn : {4, 8}) {
+                std::vector<int> lab;
+                std::vector<CvLike::Stat> st;
+                const int n = CvLike::connectedComponents(m, conn, lab, &st);
+                const QByteArray want = bytes(c[QString("cc%1").arg(conn)]);
+                QVERIFY2(std::equal(lab.cbegin(), lab.cend(), reinterpret_cast<const int32_t *>(want.constData())), qPrintable(QString("номера областей %1, случай %2").arg(conn).arg(k)));
+                const QJsonArray ws = c[QString("st%1").arg(conn)].toArray();
+                QCOMPARE(n, ws.size());
+                for (int i = 1; i < n; ++i) {
+                    const QJsonArray s = ws[i].toArray();
+                    QCOMPARE(st[size_t(i)].left, s[0].toInt());
+                    QCOMPARE(st[size_t(i)].top, s[1].toInt());
+                    QCOMPARE(st[size_t(i)].width, s[2].toInt());
+                    QCOMPARE(st[size_t(i)].height, s[3].toInt());
+                    QCOMPARE(st[size_t(i)].area, s[4].toInt());
+                }
+            }
+            // расстояние: OpenCV из PyPI (и у старого Transbik) считает его библиотекой Intel IPP в float — её порядок
+            // сложений закрыт; совпадение до последнего знака не всегда, поэтому допуск 0,001 % и счёт таких точек
+            for (int ms : {3, 5}) {
+                const CvLike::Floats d = CvLike::distanceL2(m, ms);
+                const QByteArray want = bytes(c[QString("dt%1").arg(ms)]);
+                const float *wv = reinterpret_cast<const float *>(want.constData());
+                for (size_t i = 0; i < d.v.size(); ++i) {
+                    QVERIFY2(std::abs(d.v[i] - wv[i]) <= 1e-5f * std::max(1.0f, wv[i]), qPrintable(QString("расстояние %1, случай %2: %3 против %4").arg(ms).arg(k).arg(d.v[i]).arg(wv[i])));
+                    lastBit += d.v[i] != wv[i];
+                }
+            }
+            sameGray(CvLike::dilate(m, CvLike::ellipse(13, 13)), "dilE13");
+            sameGray(CvLike::dilate(m, CvLike::ellipse(5, 5)), "dilE5");
+            sameGray(CvLike::dilate(m, CvLike::rect(3, 3)), "dil3");
+            sameGray(CvLike::erode(m, CvLike::rect(3, 3)), "ero3");
+            sameGray(CvLike::open(m, CvLike::rect(2, 2)), "open2");
+            sameGray(CvLike::close(m, CvLike::rect(3, 3)), "close3");
+            ++k;
+        }
+        qInfo().noquote() << QString("операции над масками: %1 случаев совпали с OpenCV %2 (расстояние: %3 точек отличаются в последнем знаке)")
+                                 .arg(k).arg(g["opencv"].toString()).arg(lastBit);
+    }
+    // Чистка простых пузырей — как в старом Transbik (tests/golden/clean.json, tools/old_clean_gen.py) на страницах
+    // Pepper&Carrot (tools/get_peppercarrot.py, папка — TRANSBIK_PC)
+    void cleanLikeOldTransbik() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC");
+        if (dir.isEmpty())
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC, tools/get_peppercarrot.py)");
+        QFile pf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/pc_phrases.json")), gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/clean.json"));
+        QVERIFY(pf.open(QIODevice::ReadOnly) && gf.open(QIODevice::ReadOnly));
+        const QJsonObject phr = QJsonDocument::fromJson(pf.readAll()).object()["pages"].toObject();
+        const QJsonObject gold = QJsonDocument::fromJson(gf.readAll()).object()["pages"].toObject();
+        auto unpack = [](const QJsonValue &v, int n) {
+            const QByteArray b = QByteArray::fromBase64(v.toString().toLatin1());
+            std::vector<uint8_t> out(static_cast<size_t>(n), 0);
+            for (int i = 0; i < n; ++i)
+                out[size_t(i)] = (uint8_t(b[i / 8]) >> (7 - i % 8)) & 1;
+            return out;
+        };
+        int phrases = 0, plans = 0, fills = 0, missed = 0, simpleN = 0;
+        double ms = 0, planMs = 0, fillMs = 0;
+        for (auto it = phr.begin(); it != phr.end(); ++it) {
+            const QImage img(dir + "/en/" + it.key());
+            QVERIFY2(!img.isNull(), qPrintable(it.key()));
+            const CvLike::Rgb orig = CvLike::Rgb::from(img);
+            CvLike::Rgb out = orig;
+            const QJsonArray items = it.value().toArray(), want = gold[it.key()].toArray();
+            QList<QRect> all;
+            for (const QJsonValue &v : items) {
+                const QJsonArray bb = v.toObject()["bbox"].toArray();
+                all << QRect(bb[0].toInt(), bb[1].toInt(), bb[2].toInt(), bb[3].toInt());
+            }
+            int wi = 0;
+            for (int i = 0; i < items.size(); ++i) {
+                const QJsonObject p = items[i].toObject();
+                if (p["kind"].toString() == QLatin1String("skip"))
+                    continue;
+                const QJsonObject w = want[wi++].toObject();
+                QCOMPARE(w["n"].toInt(), p["n"].toInt());
+                const QString where = QString("%1 № %2").arg(it.key()).arg(p["n"].toInt());
+                Clean::Box b{all[i].x(), all[i].y(), all[i].width(), all[i].height(), p["cls"].toString() == QLatin1String("text_bubble"), {}, false};
+                for (int j = 0; j < all.size(); ++j)
+                    if (j != i)
+                        b.others << all[j];
+                ++phrases;
+                QElapsedTimer t;
+                t.start();
+                const std::optional<Clean::Plan> pl = Clean::plan(orig, b);
+                planMs += t.nsecsElapsed() / 1e6;
+                QVERIFY2(pl.has_value() == w["plan"].toBool(), qPrintable(where + ": простой ли пузырь"));
+                if (pl) {
+                    ++plans;
+                    const QJsonArray bg = w["bg"].toArray(), rect = w["rect"].toArray();
+                    for (int c = 0; c < 3; ++c)
+                        QVERIFY2(pl->bg[c] == float(bg[c].toDouble()), qPrintable(where + QString(": цвет фона %1 против %2").arg(pl->bg[c]).arg(bg[c].toDouble())));
+                    QCOMPARE(QRect(pl->x0, pl->y0, pl->core.w, pl->core.h), QRect(rect[0].toInt(), rect[1].toInt(), rect[2].toInt(), rect[3].toInt()));
+                    const std::vector<uint8_t> core = unpack(w["core"], pl->core.w * pl->core.h);
+                    QVERIFY2(core == pl->core.px, qPrintable(where + ": буквы"));
+                }
+                if (p["simple"].toBool()) {
+                    const CvLike::Rgb keep = out;
+                    QRect ebox;
+                    QElapsedTimer ft;
+                    ft.start();
+                    const bool ok = Clean::fastFill(orig, out, b, &ebox);
+                    const bool miss = ok && Clean::fastMissed(orig, out, b);
+                    fillMs += ft.nsecsElapsed() / 1e6;
+                    ++simpleN;
+                    QVERIFY2(ok == w["fill"].toBool(), qPrintable(where + ": заливка"));
+                    QVERIFY2(miss == w["missed"].toBool(), qPrintable(where + ": остались буквы"));
+                    if (ok) {
+                        ++fills;
+                        const QJsonArray eb = w["ebox"].toArray();
+                        QCOMPARE(ebox, QRect(eb[0].toInt(), eb[1].toInt(), eb[2].toInt(), eb[3].toInt()));
+                        const QJsonArray fr = w["fillRect"].toArray(), fc = w["fillColor"].toArray();
+                        const QRect r(fr[0].toInt(), fr[1].toInt(), fr[2].toInt(), fr[3].toInt());
+                        const std::vector<uint8_t> mask = unpack(w["fillMask"], r.width() * r.height());
+                        // закрашенные точки — ровно те же и тем же цветом
+                        int diffs = 0, outside = 0;
+                        for (int y = 0; y < out.h; ++y)
+                            for (int x = 0; x < out.w; ++x) {
+                                const bool changed = !std::equal(out.at(x, y), out.at(x, y) + 3, keep.at(x, y));
+                                const bool wanted = r.contains(x, y) && mask[size_t(y - r.y()) * r.width() + (x - r.x())];
+                                if (changed != wanted)
+                                    ++(r.contains(x, y) ? diffs : outside);
+                                if (changed && (out.at(x, y)[0] != fc[0].toInt() || out.at(x, y)[1] != fc[1].toInt() || out.at(x, y)[2] != fc[2].toInt()))
+                                    ++diffs;
+                            }
+                        QVERIFY2(diffs == 0 && outside == 0, qPrintable(where + QString(": закрашено не так — %1 точек в куске, %2 вне").arg(diffs).arg(outside)));
+                    }
+                    if (miss) {
+                        ++missed;
+                        out = keep;
+                    }
+                }
+                ms += t.nsecsElapsed() / 1e6;
+            }
+        }
+        qInfo().noquote() << QString("чистка простых пузырей: %1 фраз, простых %2, залито %3, отменено %4 — совпало со старым Transbik; "
+                                     "проверка простоты %5 мс на фразу, заливка %6 мс на простую фразу (старый Transbik, OpenCV с IPP: 2,1 и 4,7)")
+                                 .arg(phrases).arg(plans).arg(fills).arg(missed).arg(planMs / std::max(1, phrases), 0, 'f', 1).arg(fillMs / std::max(1, simpleN), 0, 'f', 1);
+        Q_UNUSED(ms)
+    }
     // Картинка «С номерами»: уменьшение до 1800 по длинной стороне, красные рамки, номера в плашках не за краем
     void numberedImage() {
         QFile ff(QStringLiteral(QT_TESTCASE_SOURCEDIR "/assets/fonts/Inter-Bold.ttf"));

@@ -23,6 +23,7 @@ QVariant PhraseList::data(const QModelIndex &index, int role) const {
     case PageRole: return m_pages.value(p.pid);
     case ErrorsRole: return m_errors ? m_errors(p) : QVariantList();
     case WorkingRole: return m_working.contains(p.n);
+    case ResultRole: return m_result ? m_result(p) : QVariantMap();
     default: return {};
     }
 }
@@ -30,7 +31,7 @@ QVariant PhraseList::data(const QModelIndex &index, int role) const {
 QHash<int, QByteArray> PhraseList::roleNames() const {
     return {{NRole, "n"}, {KindRole, "kind"}, {TextRole, "text"}, {ScoreRole, "score"}, {XRole, "bx"}, {YRole, "by"},
             {WRole, "bw"}, {HRole, "bh"}, {ClsRole, "cls"}, {ManualRole, "manual"},
-            {ReadingRole, "reading"}, {FreshRole, "fresh"}, {RuRole, "ru"}, {NeedsRole, "needs"}, {PageRole, "page"}, {ErrorsRole, "errors"}, {WorkingRole, "working"}};
+            {ReadingRole, "reading"}, {FreshRole, "fresh"}, {RuRole, "ru"}, {NeedsRole, "needs"}, {PageRole, "page"}, {ErrorsRole, "errors"}, {WorkingRole, "working"}, {ResultRole, "result"}};
 }
 
 bool PhraseList::needs(const Project::Phrase &p) const { return Translation::needs(p, m_sfxTranslate); }
@@ -144,4 +145,9 @@ void PhraseList::setWorking(const QSet<int> &numbers) {
     m_working = numbers;
     if (!m_items.isEmpty())
         emit dataChanged(index(0), index(int(m_items.size()) - 1), {WorkingRole});
+}
+
+void PhraseList::refreshResult() {
+    if (!m_items.isEmpty())
+        emit dataChanged(index(0), index(int(m_items.size()) - 1), {ResultRole});
 }

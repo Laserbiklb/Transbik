@@ -223,6 +223,11 @@ QByteArray Project::doc(const QString &pid) const {
 
 bool Project::setDoc(const QString &pid, const QByteArray &json) {
     QSqlQuery q(m_db);
+    if (json.isEmpty()) {   // пусто — документа у страницы больше нет
+        q.prepare(QStringLiteral("DELETE FROM docs WHERE pid = ?"));
+        q.addBindValue(pid);
+        return q.exec();
+    }
     q.prepare(QStringLiteral("INSERT INTO docs(pid, json) VALUES(?, ?) ON CONFLICT(pid) DO UPDATE SET json = excluded.json"));
     q.addBindValue(pid);
     q.addBindValue(json);

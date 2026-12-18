@@ -106,6 +106,7 @@ void Chapter::init(Settings *settings) {
     auto source = [this](const Project::Phrase &p) { return errorsOf(p); };
     m_pagePhrases.setErrorsSource(source);
     m_allPhrases.setErrorsSource(source);
+    m_pagePhrases.setResultSource([this](const Project::Phrase &p) { return phraseResult(p); });
     applyAutosave();
 }
 
@@ -129,10 +130,12 @@ QVariant Chapter::data(const QModelIndex &index, int role) const {
         return ThumbProvider::url(p, QFileInfo(p).lastModified().toMSecsSinceEpoch());
     if (role == StateRole)
         return m_pageState.value(index.row());
+    if (role == DoneRole)
+        return doneOf(index.row());
     return {};
 }
 
-QHash<int, QByteArray> Chapter::roleNames() const { return {{NumberRole, "number"}, {ThumbRole, "thumb"}, {StateRole, "state"}}; }
+QHash<int, QByteArray> Chapter::roleNames() const { return {{NumberRole, "number"}, {ThumbRole, "thumb"}, {StateRole, "state"}, {DoneRole, "done"}}; }
 
 QString Chapter::open(const QString &id, const QString &folder) {
     if (isOpen() && id == m_id)
@@ -170,6 +173,9 @@ QString Chapter::open(const QString &id, const QString &folder) {
         m_pids << pg.pid;
     m_phrases = m_project.phrases();
     m_searched = m_project.searched();
+    loadInfo();
+    m_runLog.clear();
+    m_view = m_project.meta(QStringLiteral("view"), QStringLiteral("ready")).toString();
     m_numSig.clear();
     m_numOwn.clear();
     {
@@ -214,6 +220,9 @@ QString Chapter::open(const QString &id, const QString &folder) {
     emit pageChanged();
     emit stepChanged();
     emit saveStateChanged();
+    emit viewChanged();
+    emit resultChanged();
+    emit logChanged();
     startPrints(rec);
     m_numTimer.start(); // проверить картинки «С номерами» (папку могли почистить, страницы — поменять)
     return {};
@@ -258,6 +267,8 @@ void Chapter::close() {
     m_pids.clear();
     m_phrases.clear();
     m_searched.clear();
+    m_info.clear();
+    m_runLog.clear();
     m_numTimer.stop();
     ++m_readEpoch;
     m_readingCount.clear();
@@ -371,6 +382,7 @@ void Chapter::refreshPage(bool refilter) {
 void Chapter::phrasesEdited() {
     refreshPage();
     emit phrasesChanged();
+    resultRefresh();   // отпечатки поменялись: страницы могли устареть
     touch();
     m_numTimer.start(); // картинки «С номерами» — через секунду тишины
 }
@@ -454,6 +466,7 @@ void Chapter::setBusy(bool on, const QString &title) {
     m_busy = on;
     m_busyTitle = title;
     if (!on) {
+        m_busyKind.clear();
         m_busyDone = m_busyTotal = 0;
         m_busyEta.clear();
     }
@@ -476,6 +489,18 @@ void Chapter::remember(const QString &label) {
 }
 
 void Chapter::restore(const Snapshot &s) {
+    // документы страниц («Старт») — как были до шага
+    for (auto it = s.docs.cbegin(); it != s.docs.cend(); ++it) {
+        if (!m_project.setDoc(it.key(), it.value()))
+            qWarning().noquote() << "Документ страницы не вернулся:" << it.key();
+        const QJsonObject info = QJsonDocument::fromJson(it.value()).object()["info"].toObject();
+        if (info.isEmpty())
+            m_info.remove(it.key());
+        else
+            m_info.insert(it.key(), info);
+    }
+    if (!s.docs.isEmpty())
+        resultRefresh();
     m_phrases = s.phrases;
     m_searched = s.searched;
     m_pasteUndo = s.pasteUndo;
@@ -488,7 +513,10 @@ void Chapter::undo() {
     if (!canUndo())
         return;
     const Snapshot back = m_undo.takeLast();
-    m_redo << Snapshot{m_phrases, m_searched, back.label, m_pasteUndo};
+    QHash<QString, QByteArray> now;   // документы тех же страниц сейчас — для повтора
+    for (auto it = back.docs.cbegin(); it != back.docs.cend(); ++it)
+        now.insert(it.key(), m_project.doc(it.key()));
+    m_redo << Snapshot{m_phrases, m_searched, back.label, m_pasteUndo, now};
     restore(back);
     setMessage(QStringLiteral("Отменено: %1").arg(back.label));
     emit historyChanged();
@@ -498,7 +526,10 @@ void Chapter::redo() {
     if (!canRedo())
         return;
     const Snapshot fwd = m_redo.takeLast();
-    m_undo << Snapshot{m_phrases, m_searched, fwd.label, m_pasteUndo};
+    QHash<QString, QByteArray> now;
+    for (auto it = fwd.docs.cbegin(); it != fwd.docs.cend(); ++it)
+        now.insert(it.key(), m_project.doc(it.key()));
+    m_undo << Snapshot{m_phrases, m_searched, fwd.label, m_pasteUndo, now};
     restore(fwd);
     setMessage(QStringLiteral("Повторено: %1").arg(fwd.label));
     emit historyChanged();
@@ -1438,7 +1469,9 @@ QString Chapter::devTranslateDemo(bool part2) {
         p.pid = m_pids[r.page - 1];
         p.ord = onPage;
         p.x = int(f[0] * size.width()); p.y = int(f[1] * size.height()); p.w = int(f[2] * size.width()); p.h = int(f[3] * size.height());
-        p.cls = QStringLiteral("text_bubble");
+        if (onPage >= 4)   // пятая и шестая фразы — ниже четвёртой (как на тестовых страницах, tools/make_test_data.py)
+            p.y += (onPage - 3) * int(0.16 * size.height());
+        p.cls = r.kind == 's' || r.kind == 'k' ? QStringLiteral("text_free") : QStringLiteral("text_bubble");   // звуки — поверх рисунка
         p.kind = r.kind == 's' ? QStringLiteral("sfx") : r.kind == 'k' ? QStringLiteral("skip") : QStringLiteral("dialog");
         p.en = QString::fromUtf8(r.en);
         p.orient = QStringLiteral("h");

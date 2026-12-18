@@ -745,18 +745,71 @@ Window {
         repeat: true
     }
 
+    // Шаг «Результат»: result — как в макете Main (перевод из демо без № 12, «Старт», стр. 3, выбрана фраза 9);
+    // result-check — «Старт», Ctrl+Z / Ctrl+Y одним шагом, устаревшая страница, «Перерисовать», «Стереть заново»
+    Timer {
+        id: devResult
+        interval: 300; repeat: true
+        property int n: 0
+        property bool bad: false
+        property bool check: App.devAction === "result-check"
+        function ok(c, what) { if (!c) { bad = true; App.devLog("result-check: не прошло — " + what) } }
+        onTriggered: {
+            if (Chapter.busy) return
+            if (n === 0) {
+                const answer = Chapter.devTranslateDemo(false)
+                Chapter.part = 0
+                Chapter.copyText(false)
+                Chapter.pasteAnswer(answer)
+                Chapter.step = 3
+                Chapter.page = 2
+                ok(Chapter.toStart === 10, "страниц для «Старт»: " + Chapter.toStart)
+                ok(Chapter.start() === "", "«Старт» не начался")
+            } else if (n === 1) {
+                const r = Chapter.pageResult
+                ok(r.started && r.placed === 2 && r.waiting === 1 && !r.stale, "стр. 3 после «Старт»: " + JSON.stringify(r))
+                ok(Chapter.toStart === 0, "после «Старт» осталось страниц: " + Chapter.toStart)
+                if (!check) { Chapter.selected = 9; stop(); return }
+                ok(Chapter.start() !== "", "второй «Старт» без изменений должен отказаться")
+                Chapter.undo()
+                ok(!Chapter.pageResult.started && Chapter.toStart === 10, "Ctrl+Z не вернул главу как до «Старт»")
+                Chapter.redo()
+                ok(Chapter.pageResult.started && Chapter.toStart === 0, "Ctrl+Y не вернул «Старт»")
+                Chapter.setTranslation(12, "ЗНАЮ. Я МИГОМ.")
+                ok(Chapter.pageResult.stale && Chapter.toStart === 1, "перевод поменялся — страница должна устареть")
+                ok(Chapter.redraw(false) === "", "«Перерисовать» не началось")
+            } else if (n === 2) {
+                const r = Chapter.pageResult
+                ok(r.placed === 3 && !r.stale && Chapter.toStart === 0, "после «Перерисовать»: " + JSON.stringify(r))
+                ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
+            } else if (n === 3) {
+                ok(Chapter.pageResult.placed === 3, "после «Стереть заново»")
+                Chapter.undo(); Chapter.undo()
+                ok(Chapter.pageResult.placed === 2 && Chapter.pageResult.stale, "Ctrl+Z «Стереть заново» и «Перерисовать» — документ как после «Старт»: "
+                   + JSON.stringify(Chapter.pageResult))
+                Chapter.undo()   // перевод фразы 12
+                ok(!Chapter.pageResult.stale && Chapter.toStart === 0, "без перевода 12 страница снова как после «Старт»")
+                ok(Chapter.save(), "проект не записался")
+                App.devLog("Проверка шага «Результат»" + (bad ? " [result-bad]" : " [result-ok]"))
+                stop()
+            }
+            ++n
+        }
+    }
+
     Component.onCompleted: {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "result", "result-check"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
+        if (App.devAction.startsWith("result")) devResult.start()
         if (App.devAction.startsWith("translate-model")) devModel.start()
         else if (App.devAction.startsWith("translate")) devTranslate.start()
         if (App.devAction === "winstates") devStates.start()

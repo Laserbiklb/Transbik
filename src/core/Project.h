@@ -37,7 +37,7 @@ public:
 
     // Документ страницы (слои без картинок) — текстом JSON
     QByteArray doc(const QString &pid) const;
-    bool setDoc(const QString &pid, const QByteArray &json);
+    bool setDoc(const QString &pid, const QByteArray &json);   // пусто — убрать документ
 
     // Картинки слоёв: ключ — отпечаток содержимого, одинаковые картинки хранятся один раз
     bool hasBlob(const QByteArray &key) const;

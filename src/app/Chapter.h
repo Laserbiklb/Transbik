@@ -1,4 +1,7 @@
 #pragma once
+#include <QJsonObject>
+#include <QPointer>
+#include <QQuickItem>
 #include "core/Project.h"
 #include "PhraseList.h"
 #include "core/ModelApi.h"
@@ -72,8 +75,15 @@ class Chapter : public QAbstractListModel {
     // «Найти и заменить»: показанное совпадение {n, o, l, original} — подсвечивается в поле фразы
     Q_PROPERTY(QVariantMap findMark READ findMark WRITE setFindMark NOTIFY findMarkChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
+    // ---- Шаг 3 «Результат» ----
+    Q_PROPERTY(QString view READ view WRITE setView NOTIFY viewChanged)          // original | clean | ready | compare
+    Q_PROPERTY(bool running READ running NOTIFY busyChanged)                     // идёт «Старт»
+    Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
+    Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
+    Q_PROPERTY(QVariantList runLog READ runLog NOTIFY logChanged)                // ход работы: [{time, text, kind}], новые — в конце
 public:
-    enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole };   // state: "" | waiting | working
+    enum Role { NumberRole = Qt::UserRole + 1, ThumbRole, StateRole, DoneRole };   // state: "" | waiting | working;
+                                                                                    // done: "" | ok | warn | error — значок на миниатюре
     static Chapter *instance();
     static Chapter *create(QQmlEngine *, QJSEngine *);
     void init(Settings *settings);
@@ -115,6 +125,19 @@ public:
     QString message() const { return m_message; }
     bool messageOk() const { return m_messageOk; }
     bool canUndo() const { return !m_undo.isEmpty() && !m_busy; }
+    // ---- Шаг 3 «Результат» ----
+    QString view() const { return m_view; }
+    void setView(const QString &v);
+    bool running() const { return m_busy && m_busyKind == QLatin1String("start"); }
+    int toStart() const;
+    QVariantMap pageResult() const;
+    QVariantList runLog() const { return m_runLog; }
+    // «Старт»: стереть английский и вставить перевод на страницах, которые ещё не готовы или устарели. Пусто — началось
+    Q_INVOKABLE QString start();
+    // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
+    Q_INVOKABLE QString redraw(bool erase);
+    // Показать страницу в выбранном виде: слои документа страницы поверх оригинала (элемент — PageView)
+    Q_INVOKABLE void showLayers(QQuickItem *pageView);
     bool canRedo() const { return !m_redo.isEmpty() && !m_busy; }
 
     // Найти текст: everything — на всех страницах заново (номера с нуля); иначе только там, где ещё не искали
@@ -220,6 +243,9 @@ signals:
     void modelChanged();
     void methodChanged();
     void findMarkChanged();
+    void viewChanged();
+    void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
+    void logChanged();
 
 private:
     explicit Chapter(QObject *parent = nullptr);
@@ -280,7 +306,9 @@ private:
     void translationEdited(bool refilter = false);
     void clearPasted();
     // История (фразы с переводом; данные для «Отменить вставку» — вместе с ними)
-    struct Snapshot { QList<Project::Phrase> phrases; QList<Project::Searched> searched; QString label; QMap<int, QString> pasteUndo; };
+    // docs — документы страниц до шага («Старт»): pid → JSON, пусто — документа не было
+    struct Snapshot { QList<Project::Phrase> phrases; QList<Project::Searched> searched; QString label; QMap<int, QString> pasteUndo;
+                      QHash<QString, QByteArray> docs; };
     QList<Snapshot> m_undo, m_redo;
     int phraseIndex(int n) const;
     void remember(const QString &label);
@@ -325,4 +353,22 @@ private:
     void setMessage(const QString &text, bool ok = false);
     void setBusy(bool on, const QString &title = {});
     void pageStateChanged(int page);
+    QString m_busyKind;                         // что за работа: find | start | …
+    // ---- Шаг 3 «Результат» (ChapterResult.cpp) ----
+    QString m_view = QStringLiteral("ready");
+    QHash<QString, QJsonObject> m_info;         // pid → сведения «Старт» из документа страницы (info)
+    QVariantList m_runLog;
+    QHash<int, QString> m_phraseRun;            // во время «Старт»: номер фразы → working | done
+    QString m_shownKey;                         // что сейчас положено на страницу (pid, вид, документ) — не класть заново
+    QPointer<QQuickItem> m_shownView;
+    void logRun(const QString &text, const QString &kind = {});
+    void loadInfo();                            // сведения всех страниц из проекта (при открытии)
+    struct StartJob;
+    QString runStart(const QList<int> &pages, bool forceClean, bool forceAll, const QString &label);
+    QByteArray cleanSig(int page) const;        // отпечаток того, от чего зависит чистка страницы
+    QByteArray renderSig(int page) const;       // … и вставка перевода
+    QString doneOf(int page) const;             // значок миниатюры
+    QVariantMap phraseResult(const Project::Phrase &p) const;
+    QString fontFor(const QString &kind) const;
+    void resultRefresh();
 };

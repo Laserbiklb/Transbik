@@ -19,12 +19,21 @@ Item {
     Connections { target: Chapter; function onStepChanged() { Chapter.showLayers(page) } }
     // Кисть шага «Результат»: "" — нет, orig — «Вернуть оригинал», erase — «Стереть». Работает только в виде «Готовая»
     property string brush: ""
+    property bool byObject: false       // у кисти режим «По объекту»: обвести рамкой
     property real brushSize: App.setting("brush/size", 24)     // диаметр, точки страницы
     readonly property bool brushCan: result && !Chapter.busy && Chapter.pageResult.started && Chapter.brushCan()
     // ползунок «Размер»: 2…200 точек, 24 — на трети (как в макете)
     function sizeAt(t) { return Math.round(2 + 198 * Math.pow(t, 1.825)) }
     function posOf(sz) { return Math.pow((sz - 2) / 198, 1 / 1.825) }
+    // «По объекту»: режим выбранной кисти (кисти нет — берётся «Стереть»)
+    function toggleObject() {
+        if (!root.brushCan) return
+        if (root.brush === "") { root.setBrush("erase"); root.byObject = true; return }
+        root.byObject = !root.byObject
+    }
+    onBrushChanged: if (brush === "") byObject = false
     function setBrush(kind) {
+        if (kind === "object") { root.toggleObject(); return }
         if (kind === root.brush || !root.brushCan) { root.brush = ""; return }
         root.brush = kind
         if (Chapter.view !== "ready") Chapter.view = "ready"
@@ -32,7 +41,9 @@ Item {
         if (kind === "erase" && !Models.lamaReady && !Models.lamaDownloading && !App.setting("brush/lamaAsked", false))
             lamaBrushAsk.visible = true
     }
-    readonly property string brushHint: brush === "orig" ? "Кисть «Вернуть оригинал»: проведи там, где вернуть исходную картинку"
+    readonly property string brushHint: byObject ? (brush === "orig" ? "Кисть «Вернуть оригинал» · по объекту: обведи рамкой то, что вернуть"
+                                                                     : "Кисть «Стереть» · по объекту: обведи рамкой то, что стереть")
+        : brush === "orig" ? "Кисть «Вернуть оригинал»: проведи там, где вернуть исходную картинку"
         : brush === "erase" ? "Кисть «Стереть»: проведи по остатку текста" : ""
     onBrushCanChanged: if (!brushCan) brush = ""
     Connections { target: Chapter; function onViewChanged() { if (Chapter.view !== "ready") root.brush = "" } }
@@ -167,6 +178,7 @@ Item {
                 BrushPaint {
                     page: page
                     brush: root.brush
+                    byObject: root.byObject
                     size: root.brushSize
                     onLeave: root.brush = ""
                     onFailed: (t) => root.findMessage(t)
@@ -310,7 +322,7 @@ Item {
                 }
             }
         }
-        // Кисти шага «Результат»: выбранная — синим; «По объекту» — вместе с SAM (следующий шаг)
+        // Кисти шага «Результат»: выбранная — синим; «По объекту» — режим кисти (видно на панели кисти над страницей)
         Rectangle {
             visible: !root.panelsHidden && root.result
             x: 16; anchors.verticalCenter: parent.verticalCenter
@@ -325,14 +337,14 @@ Item {
                         id: bb
                         required property var modelData
                         readonly property bool on: root.brush === modelData.k
-                        readonly property bool can: modelData.k !== "object" && root.brushCan
+                        readonly property bool can: root.brushCan
                         width: 34; height: 34
                         opacity: can ? 1 : 0.5
                         Rectangle { anchors.fill: parent; radius: 8
                             color: bb.on ? Qt.rgba(Theme.acc.r, Theme.acc.g, Theme.acc.b, 0.18) : bba.containsMouse && bb.can ? Theme.raised : "transparent" }
                         Icon { anchors.centerIn: parent; path: bb.modelData.i; size: 17; color: bb.on ? Theme.acc : bba.containsMouse && bb.can ? Theme.text : Theme.dim }
                         MouseArea { id: bba; anchors.fill: parent; hoverEnabled: true; onClicked: if (bb.can) root.setBrush(bb.modelData.k) }
-                        TToolTip { visible: bba.containsMouse; text: bb.modelData.t + (bb.modelData.k !== "object" && !root.brushCan ? " — после «Старт» на этой странице" : "") }
+                        TToolTip { visible: bba.containsMouse; text: bb.modelData.t + (!root.brushCan ? " — после «Старт» на этой странице" : "") }
                     }
                 }
             }
@@ -358,7 +370,8 @@ Item {
                 }
                 TText { width: 46; height: 28; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignRight; text: root.brushSize + " px"; size: 13; w: 600 }
             }
-            PillButton { icon: Icons.object; text: "По объекту"; on: false; tip: "Обвести рамкой — кисть сработает по точному контуру (вместе с SAM, следующий шаг)" }
+            PillButton { icon: Icons.object; text: "По объекту"; active: root.byObject; tip: "Обвести рамкой надпись или предмет — кисть сработает ровно по контуру"
+                onClicked: root.toggleObject() }
             TText { height: 28; verticalAlignment: Text.AlignVCenter; leftPadding: 8; rightPadding: 8; text: "Esc — убрать кисть"; size: 12; color: Theme.faint }
         }
         // Первый выбор «Стереть» без умной заливки: предложить скачать LaMa
@@ -701,6 +714,7 @@ Item {
     Connections {
         target: Models
         function onLamaFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(message) }
+        function onSamFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(ok ? message + " — обведи ещё раз" : message) }
     }
 
     function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)

@@ -30,6 +30,7 @@
 #include "engine/Insert.h"
 #include "engine/Lama.h"
 #include "engine/Brush.h"
+#include "engine/Sam.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -740,7 +741,21 @@ private slots:
         QVERIFY(back.t == p.t && back.r == p.r && back.poly == p.poly && back.grow == 3 && back.pts.isEmpty());
         const Brush::Stroke back2 = Brush::Stroke::fromJson(s.toJson());
         QVERIFY(back2.pts == s.pts && back2.poly.isEmpty());
-        // «По объекту»: контур залит и расширен на grow
+        // «По объекту»: маска нейросети, расширенная на grow, и её запись
+        Brush::Stroke ob;
+        ob.t = QStringLiteral("erase");
+        ob.obj = CvLike::Gray(20, 10);
+        for (int y = 2; y < 8; ++y)
+            for (int x = 3; x < 17; ++x)
+                ob.obj.at(x, y) = 1;
+        ob.objAt = QPoint(100, 50);
+        ob.grow = 3;
+        const Brush::Stroke ob2 = Brush::Stroke::fromJson(ob.toJson());
+        QVERIFY(ob2.obj.w == 20 && ob2.obj.h == 10 && ob2.obj.px == ob.obj.px && ob2.objAt == ob.objAt && ob2.grow == 3 && ob2.pts.isEmpty());
+        const CvLike::Gray om = Brush::mask(W, H, ob2, &box);
+        QVERIFY(om.at(103, 52) && om.at(100, 49) && om.at(119, 60) && !om.at(99, 50) && !om.at(120, 52) && !om.at(110, 61));
+        QCOMPARE(int(om.count()), (14 + 6) * (6 + 6));
+        // контур многоугольником: залит и расширен на grow
         const CvLike::Gray pm = Brush::mask(W, H, p, &box);
         QVERIFY(pm.at(35, 15) && pm.at(43, 12) && !pm.at(15, 28) && !pm.at(50, 20));
     }
@@ -1203,6 +1218,64 @@ private slots:
     }
     // Умная заливка LaMa — как в старом Transbik (tests/golden/lama.json и lama/*.png, tools/old_lama_gen.py): на той же
     // маске та же модель дорисовывает то же. Сеть в другой сборке ONNX Runtime считает чуть иначе — сверка с допуском.
+    // «По объекту»: маска SAM по рамке — как у старого Transbik (core/sam.py), эталон tools/old_sam_gen.py.
+    // Картинку для сети уменьшаем своим кодом (как cv2.resize INTER_LINEAR), сеть считает в другой сборке ONNX Runtime —
+    // поэтому сверка по совпадению масок (IoU), а не точка в точку
+    void samLikeOldTransbik() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC"), models = qEnvironmentVariable("TRANSBIK_MODELS");
+        if (dir.isEmpty() || !QFileInfo::exists(models + "/" + Sam::encoderRel()))
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC) или модели SAM (TRANSBIK_MODELS/sam2/onnx/…)");
+        QFile gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/sam.json"));
+        QVERIFY(gf.open(QIODevice::ReadOnly));
+        const QJsonArray cases = QJsonDocument::fromJson(gf.readAll()).object()["cases"].toArray();
+        QString page;
+        CvLike::Rgb img;
+        double sumIou = 0, worst = 1, ms = 0;
+        int n = 0;
+        for (const QJsonValue &cv : cases) {
+            const QJsonObject c = cv.toObject();
+            if (c["page"].toString() != page) {
+                page = c["page"].toString();
+                img = CvLike::Rgb::from(QImage(dir + "/en/" + page));
+            }
+            const QJsonArray b = c["box"].toArray();
+            QRect where;
+            QString err;
+            QElapsedTimer t;
+            t.start();
+            const CvLike::Gray m = Sam::segment(models, img, QRectF(b[0].toDouble(), b[1].toDouble(), b[2].toDouble(), b[3].toDouble()), &where, &err);
+            ms += t.nsecsElapsed() / 1e6;
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QVERIFY2(c.contains("rect") == !m.empty(), qPrintable(page + QString(": фраза %1 — объект найден не так, как у старого").arg(c["n"].toInt())));
+            if (m.empty())
+                continue;
+            const QJsonArray r = c["rect"].toArray();
+            const QRect wr(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt());
+            const QByteArray bits = QByteArray::fromBase64(c["bits"].toString().toLatin1());
+            auto want = [&](int x, int y) {
+                if (!wr.contains(x, y))
+                    return false;
+                const int k = (y - wr.y()) * wr.width() + (x - wr.x());
+                return bool((uint8_t(bits[k / 8]) >> (7 - k % 8)) & 1);
+            };
+            const QRect all = wr.united(where);
+            long inter = 0, uni = 0;
+            for (int y = all.top(); y <= all.bottom(); ++y)
+                for (int x = all.left(); x <= all.right(); ++x) {
+                    const bool g = where.contains(x, y) && m.at(x - where.x(), y - where.y());
+                    const bool w = want(x, y);
+                    inter += g && w;
+                    uni += g || w;
+                }
+            const double iou = uni ? double(inter) / uni : 1;
+            sumIou += iou;
+            worst = std::min(worst, iou);
+            ++n;
+            QVERIFY2(iou >= 0.97, qPrintable(page + QString(": фраза %1 — маска совпала со старой на %2").arg(c["n"].toInt()).arg(iou, 0, 'f', 4)));
+        }
+        qInfo().noquote() << QString("«По объекту» на %1 рамках: совпадение масок со старым Transbik в среднем %2, худшее %3; %4 мс на рамку (%5)")
+                                 .arg(n).arg(sumIou / n, 0, 'f', 4).arg(worst, 0, 'f', 4).arg(ms / cases.size(), 0, 'f', 0).arg(Sam::deviceName());
+    }
     void lamaFillLikeOld() {
         const QString dir = qEnvironmentVariable("TRANSBIK_PC"), models = qEnvironmentVariable("TRANSBIK_MODELS");
         const QString model = models + "/" + Lama::modelRel();

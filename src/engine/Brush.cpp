@@ -17,6 +17,15 @@ QJsonObject Stroke::toJson() const {
             a << QJsonArray{std::round(p.x() * 10) / 10, std::round(p.y() * 10) / 10};
         o["pts"] = a;
     }
+    if (!obj.empty()) {
+        // маска «По объекту» — битами по строкам в своей рамке
+        QByteArray bits((obj.w * obj.h + 7) / 8, 0);
+        for (int k = 0; k < obj.w * obj.h; ++k)
+            if (obj.px[size_t(k)])
+                bits[k / 8] = char(uint8_t(bits[k / 8]) | (0x80 >> (k % 8)));
+        o["obj"] = QJsonObject{{"x", objAt.x()}, {"y", objAt.y()}, {"w", obj.w}, {"h", obj.h}, {"bits", QString::fromLatin1(bits.toBase64())}};
+        o["grow"] = grow;
+    }
     if (!poly.isEmpty()) {
         QJsonArray ps;
         for (const QPolygonF &pg : poly) {
@@ -43,6 +52,17 @@ Stroke Stroke::fromJson(const QJsonObject &o) {
             pg << QPointF(v.toArray()[0].toDouble(), v.toArray()[1].toDouble());
         s.poly << pg;
     }
+    if (o.contains("obj")) {
+        const QJsonObject m = o["obj"].toObject();
+        const int w = m["w"].toInt(), h = m["h"].toInt();
+        const QByteArray bits = QByteArray::fromBase64(m["bits"].toString().toLatin1());
+        if (w > 0 && h > 0 && bits.size() >= (w * h + 7) / 8) {
+            s.obj = Gray(w, h);
+            s.objAt = QPoint(m["x"].toInt(), m["y"].toInt());
+            for (int k = 0; k < w * h; ++k)
+                s.obj.px[size_t(k)] = (uint8_t(bits[k / 8]) >> (7 - k % 8)) & 1;
+        }
+    }
     s.grow = o["grow"].toInt();
     return s;
 }
@@ -54,7 +74,22 @@ Gray mask(int W, int H, const Stroke &s, QRect *box) {
         m.at(x, y) = 1;
         x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x + 1), y1 = std::max(y1, y + 1);
     };
-    if (!s.poly.isEmpty()) {
+    if (!s.obj.empty()) {
+        // «По объекту»: маска нейросети, расширенная на grow (захватить сглаженный край букв)
+        const int g = std::max(0, s.grow);
+        Gray f(s.obj.w + 2 * g, s.obj.h + 2 * g);
+        for (int y = 0; y < s.obj.h; ++y)
+            for (int x = 0; x < s.obj.w; ++x)
+                f.at(x + g, y + g) = s.obj.at(x, y);
+        if (g > 0)
+            f = CvLike::dilate(f, CvLike::rect(2 * g + 1, 2 * g + 1));
+        for (int y = 0; y < f.h; ++y)
+            for (int x = 0; x < f.w; ++x) {
+                const int X = s.objAt.x() - g + x, Y = s.objAt.y() - g + y;
+                if (f.at(x, y) && X >= 0 && Y >= 0 && X < W && Y < H)
+                    mark(X, Y);
+            }
+    } else if (!s.poly.isEmpty()) {
         // «По объекту»: контур заливается (без сглаживания) и расширяется на grow
         QImage img(W, H, QImage::Format_Grayscale8);
         img.fill(0);

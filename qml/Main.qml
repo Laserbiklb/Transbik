@@ -884,7 +884,7 @@ Window {
             return k
         }
         onTriggered: {
-            if (Chapter.busy || Chapter.brushWorking) return
+            if (Chapter.busy || Chapter.brushWorking || Chapter.samWorking) return
             const r = Chapter.pageResult
             if (n === 0) {
                 Chapter.part = 0
@@ -899,9 +899,24 @@ Window {
                 chapterScreen.setBrush("erase")
                 ok(chapterScreen.brush === "erase" && Chapter.view === "ready", "кисть «Стереть» не выбралась или вид не «Готовая»: " + Chapter.view)
                 ok(chapterScreen.brushAsking(), "без LaMa не предложено её скачать")
-                if (App.devAction === "brush") { stop(); return }
+                if (App.devAction === "brush") { chapterScreen.toggleObject(); stop(); return }
+                if (App.devAction === "brush-object") {
+                    // модель SAM на месте: «Стереть» по объекту — рамка вокруг текста фразы 12
+                    chapterScreen.brushAnswer(false)
+                    chapterScreen.toggleObject()
+                    ok(chapterScreen.byObject && chapterScreen.brushHint.indexOf("по объекту") > 0, "режим «По объекту» не включился")
+                    devBrush.darkStart = dark()
+                    ok(Models.samReady, "модели SAM нет")
+                    ok(Chapter.brushObject("erase", 700, 975, 420, 96) === "" && Chapter.samWorking, "«По объекту» не начал искать контур")
+                    devBrush.n = 10
+                    return
+                }
                 chapterScreen.brushAnswer(false)
                 ok(App.setting("brush/lamaAsked", false) === true, "ответ «Не сейчас» не запомнился")
+                // «По объекту» без модели SAM: рамка меньше 4 × 4 — подсказка; иначе — модель начинает качаться
+                ok(Chapter.brushObject("erase", 800, 1000, 3, 40) === "small", "рамка меньше 4 × 4 не отвергнута")
+                ok(Chapter.brushObject("erase", 700, 975, 420, 96) === "sam" && Models.samDownloading, "без SAM модель не начала качаться")
+                Models.stop()
                 devBrush.darkStart = dark()
                 ok(devBrush.darkStart > 10, "на странице не видно букв фразы 12: " + devBrush.darkStart)
                 ok(Chapter.brushStroke("erase", 18, zig) === "", "мазок «Стереть» не принят")
@@ -921,6 +936,8 @@ Window {
                 ok(Chapter.pageResult.strokes === 2 && dark() === devBrush.darkStart, "Ctrl+Y не вернул мазок")
                 Chapter.undo()             // остаётся мазок «Стереть»
                 ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
+            } else if (n === 10) {
+                // «По объекту» досчитался (тик ждёт, пока Chapter.brushWorking) — проверка на следующем шаге
             } else if (n === 4) {
                 ok(r.strokes === 1 && r.brushed && dark() === 0, "мазок не пережил «Стереть заново»: мазков " + r.strokes + ", тёмных " + dark())
                 Chapter.undo()             // «Стереть заново»
@@ -932,6 +949,18 @@ Window {
                 ok(chapterScreen.brush === "", "кисть не убралась при смене вида")
                 ok(Chapter.save(), "проект не записался")
                 App.devLog("Проверка кистей" + (bad ? " [brush-bad]" : " [brush-ok]"))
+                stop()
+            }
+            else if (n === 11) {
+                const d = dark()
+                ok(!Chapter.samWorking && r.strokes === 1 && r.brushed, "«По объекту»: мазков " + r.strokes + ", слой готов " + r.brushed)
+                ok(devBrush.darkStart > 10 && d === 0, "«Стереть» по объекту не убрал буквы: тёмных было " + devBrush.darkStart + ", стало " + d)
+                // контур пузыря (вне рамки) не задет
+                const edge = Chapter.devCleanPixels([[908, 1101 + 77 - 2], [1180 - 3, 1023]])
+                ok(edge[0][0] + edge[0][1] + edge[0][2] < 300 || edge[1][0] + edge[1][1] + edge[1][2] < 300, "«По объекту» задел контур пузыря")
+                Chapter.view = "clean"
+                chapterScreen.view.setZoomPercent(100)
+                App.devLog("Проверка «По объекту»" + (bad ? " [object-bad]" : " [object-ok]"))
                 stop()
             }
             ++n
@@ -946,7 +975,7 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"

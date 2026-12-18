@@ -82,6 +82,8 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(QString view READ view WRITE setView NOTIFY viewChanged)          // original | clean | ready | compare
     Q_PROPERTY(bool running READ running NOTIFY busyChanged)                     // идёт «Старт»
     Q_PROPERTY(bool brushWorking READ brushWorking NOTIFY brushWorkingChanged)  // мазок кисти ещё считается (умная заливка)
+    Q_PROPERTY(bool samWorking READ samWorking NOTIFY samChanged)               // «По объекту»: нейросеть ищет контур
+    Q_PROPERTY(QRectF samBox READ samBox NOTIFY samChanged)                     // …в этой рамке (точки страницы)
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
     Q_PROPERTY(QVariantMap pageResult READ pageResult NOTIFY resultChanged)      // открытая страница после «Старт»
     Q_PROPERTY(QVariantList runLog READ runLog NOTIFY logChanged)                // ход работы: [{time, text, kind}], новые — в конце
@@ -150,6 +152,12 @@ public:
     // radius — точки страницы; points — [[x, y], …] в точках страницы. Возвращает "" или что не так
     Q_INVOKABLE QString brushStroke(const QString &kind, double radius, const QVariantList &points);
     Q_INVOKABLE bool brushCan() const;          // на этой странице можно рисовать кистью (после «Старт»)
+    // «По объекту»: рамка x, y, w, h (точки страницы) — SAM найдёт контур, кисть kind сработает по нему (в фоне,
+    // итог — brushObjectDone). Сразу: "" — ищет; small — рамка меньше 4 × 4; sam — модели нет, начала качаться;
+    // иначе — что не так
+    Q_INVOKABLE QString brushObject(const QString &kind, double x, double y, double w, double h);
+    bool samWorking() const { return m_samWorking; }
+    QRectF samBox() const { return m_samBox; }
     bool brushWorking() const { return m_brushJobs > 0; }
     Q_INVOKABLE QVariantMap phraseResultOf(int n) const;   // итог «Старт» для фразы n (для проверок)
     // «Перерисовать» — вставить перевод на открытой странице заново; «Стереть заново» — и чистка заново
@@ -271,6 +279,8 @@ signals:
     void resultChanged();   // документы страниц после «Старт»: значки, состояние фраз, показ
     void brushWorkingChanged();
     void brushDone();       // все мазки посчитаны и на странице
+    void samChanged();
+    void brushObjectDone(const QString &error);   // «По объекту» закончил: "" — мазок добавлен, иначе что не так
     void logChanged();
     void messagesChanged();
 
@@ -404,6 +414,9 @@ private:
     void brushRefresh(const QString &pid);      // пересчитать слой «Кисти», если он не про нынешние мазки
     static QByteArray brushSig(const QJsonArray &ops);   // отпечаток списка мазков (слой «Кисти» — про него)
     int m_brushJobs = 0;
+    QString addStroke(const QString &pid, const QJsonObject &op);
+    bool m_samWorking = false;
+    QRectF m_samBox;
     std::shared_ptr<std::atomic_int> m_lamaState;   // для идущего «Старт»: 2 — LaMa есть, 1 — качается, 0 — нет, 3 — не скачалась
     QByteArray cleanSig(int page) const;        // отпечаток того, от чего зависит чистка страницы
     QByteArray renderSig(int page) const;       // … и вставка перевода

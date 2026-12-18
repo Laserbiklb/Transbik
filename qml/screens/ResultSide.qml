@@ -99,7 +99,7 @@ Item {
                 id: bc
                 required property var modelData
                 readonly property bool on: root.brush === modelData.k
-                readonly property bool can: modelData.k !== "object"     // «По объекту» — вместе с SAM
+                readonly property bool can: true
                 width: brushes.width; height: bcRow.implicitHeight + 20; radius: 8
                 color: on ? Theme.raised : "transparent"
                 border.width: on ? 0 : 1; border.color: Theme.line
@@ -114,7 +114,7 @@ Item {
                         TText { width: parent.width; text: bc.modelData.d; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight }
                     }
                 }
-                MouseArea { anchors.fill: parent; cursorShape: bc.can ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: if (bc.can && !bc.on) root.pickBrush(bc.modelData.k) }
+                MouseArea { anchors.fill: parent; cursorShape: bc.can ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: if (bc.modelData.k === "object" || !bc.on) root.pickBrush(bc.modelData.k) }
             }
         }
         TText { width: parent.width; size: 12; color: Theme.faint; wrapMode: Text.WordWrap; lineHeight: 1.5 * 12; lineHeightMode: Text.FixedHeight

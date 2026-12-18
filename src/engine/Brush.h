@@ -19,8 +19,10 @@ struct Stroke {
     QString t;                  // orig — вернуть оригинал, erase — стереть
     double r = 12;              // радиус кисти, точки страницы
     QList<QPointF> pts;         // мазок — точки по ходу мыши
-    QList<QPolygonF> poly;      // «По объекту»: точный контур (вместо мазка)
-    int grow = 0;               // контур шире на столько точек (захватить сглаженный край)
+    QList<QPolygonF> poly;      // точный контур многоугольниками (вместо мазка)
+    Gray obj;                   // «По объекту»: маска, найденная нейросетью (вместо мазка), в рамке objAt
+    QPoint objAt;
+    int grow = 0;               // контур или маска шире на столько точек (захватить сглаженный край)
     QJsonObject toJson() const;
     static Stroke fromJson(const QJsonObject &o);
 };

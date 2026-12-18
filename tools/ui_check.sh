@@ -54,6 +54,18 @@ for a in brush:40000 brush-erase:40000; do
   out=$("$D/shot.sh" "$T/shot_${a%%:*}.png" ${a%%:*} "$T/home" ${a##*:})
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: ${a%%:*}"; fail=1; }
 done
+# «По объекту» (SAM): «Стереть» по рамке вокруг текста фразы 12 убирает буквы, контур пузыря цел
+SAM="${TRANSBIK_MODELS:-/opt/models}/sam2"
+if [ -s "$SAM/onnx/vision_encoder.onnx_data" ]; then
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  mkdir -p "$T/home/models" && ln -sfn "$(readlink -f "$SAM")" "$T/home/models/sam2"
+  out=$("$D/shot.sh" "$T/shot_brushobject.png" brush-object "$T/home" 90000)
+  rm -f "$T/home/models/sam2"
+  echo "$out" | grep -q "object-ok" || { echo "СБОЙ: «По объекту»"; echo "$out" | grep "brush-check" | tail -5; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+else
+  echo "пропущено: «По объекту» — нет модели $SAM"
+fi
 # Умная заливка LaMa в «Старт»: модели нет — «Старт» спрашивает, скачать ли (снимок окна)
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_lamaask.png" lama-ask "$T/home" 3000)

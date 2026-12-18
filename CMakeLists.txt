@@ -215,6 +215,7 @@ qt_add_library(tbengine STATIC
     src/engine/Clean.h src/engine/Clean.cpp
     src/engine/Analyze.h src/engine/Analyze.cpp
     src/engine/Parse.h src/engine/Parse.cpp
+    src/engine/Insert.h src/engine/Insert.cpp
     src/engine/Numbered.h src/engine/Numbered.cpp
 )
 # Правила переноса русских слов (hyph-ru, LPPL) — внутри движка, чтобы работали и в программе, и в тестах

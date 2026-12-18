@@ -271,6 +271,8 @@ QJsonObject toJson(Project &project, const Layer &l, QSet<QByteArray> *used, boo
     QJsonObject o{{"id", l.id}, {"name", l.name}, {"role", l.role},
                   {"kind", l.kind == Layer::Kind::Group ? "group" : l.kind == Layer::Kind::Adjustment ? "adjust" : "raster"},
                   {"visible", l.visible}, {"opacity", double(l.opacity)}, {"blend", Blend::key(l.blend)}, {"clip", l.clip}};
+    if (l.phrase)
+        o["phrase"] = l.phrase;
     if (l.kind == Layer::Kind::Group) {
         o["passThrough"] = l.passThrough;
         QJsonArray kids;
@@ -305,6 +307,7 @@ bool fromJson(const Project &project, const QJsonObject &o, Layer &l, QString *e
     l.id = o["id"].toString();
     l.name = o["name"].toString();
     l.role = o["role"].toString();
+    l.phrase = o["phrase"].toInt(0);
     l.visible = o["visible"].toBool(true);
     const QString kind = o["kind"].toString();
     l.kind = kind == QLatin1String("group") ? Layer::Kind::Group : kind == QLatin1String("adjust") ? Layer::Kind::Adjustment : Layer::Kind::Raster;
@@ -419,7 +422,9 @@ bool save(Project &project, const QString &pid, const Doc &doc, QSet<QByteArray>
     QJsonArray layers;
     for (const Layer &l : doc.layers)
         layers << toJson(project, l, used, &ok);
-    const QJsonObject root{{"version", 1}, {"w", doc.size.width()}, {"h", doc.size.height()}, {"layers", layers}};
+    QJsonObject root{{"version", 1}, {"w", doc.size.width()}, {"h", doc.size.height()}, {"layers", layers}};
+    if (!doc.info.isEmpty())
+        root["info"] = doc.info;
     ok = ok && project.setDoc(pid, QJsonDocument(root).toJson(QJsonDocument::Compact));
     if (!ok) {
         project.rollback();
@@ -444,6 +449,7 @@ bool load(const Project &project, const QString &pid, Doc &doc, QString *error) 
     }
     Doc out;
     out.size = QSize(root["w"].toInt(), root["h"].toInt());
+    out.info = root["info"].toObject();
     const QJsonArray layers = root["layers"].toArray();
     for (const QJsonValue &v : layers) {
         Layer l;

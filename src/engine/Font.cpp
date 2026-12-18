@@ -785,3 +785,22 @@ QString styleSibling(const QString &path, bool bold, bool italic) {
     }
     return best;
 }
+
+bool capsOnly(const QString &path) {
+    static QMutex m;
+    static QHash<QString, bool> cache;
+    {
+        QMutexLocker lock(&m);
+        auto it = cache.constFind(path);
+        if (it != cache.constEnd())
+            return *it;
+    }
+    bool v = false;
+    if (auto f = fontAt(path, 100)) {
+        const QRect lo = f->bbox(QStringLiteral("ах")), up = f->bbox(QStringLiteral("АХ"));
+        v = up.height() > 0 && lo.height() >= 0.92 * up.height();
+    }
+    QMutexLocker lock(&m);
+    cache.insert(path, v);
+    return v;
+}

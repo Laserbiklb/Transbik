@@ -1,6 +1,7 @@
 #pragma once
 #include "Layer.h"
 #include <QByteArray>
+#include <QJsonObject>
 #include <QSet>
 #include <QSize>
 
@@ -14,6 +15,7 @@ namespace PageDoc {
 struct Doc {
     QSize size;                   // размер страницы в точках
     std::vector<Layer> layers;    // снизу вверх
+    QJsonObject info;             // что знает «Старт» о странице: отпечатки чистки и вставки, фразы, предупреждения
 };
 
 // Записать документ страницы pid. used (если дан) пополняется ключами картинок, на которые он ссылается.

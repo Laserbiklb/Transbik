@@ -27,6 +27,7 @@
 #include "engine/CvLike.h"
 #include "engine/Clean.h"
 #include "engine/Parse.h"
+#include "engine/Insert.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1096,6 +1097,118 @@ private slots:
         if (ippPts)
             qInfo().noquote() << QString("  на границе частей общего пузыря отличаются %1 точек (%2): равные расстояния, IPP округляет иначе")
                                      .arg(ippPts).arg(ippNotes.join(", "));
+    }
+    // «Старт» на странице (Insert): простые пузыри стираются заливкой, остальное ждёт нейросети, перевод встаёт
+    // туда, где оригинал стёрт; страница записывается документом со слоями «Фраза» и читается обратно.
+    // Страницы Pepper&Carrot (TRANSBIK_PC); готовые страницы — в TRANSBIK_PC/insert для проверки на глаз
+    void insertPeppercarrot() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC");
+        if (dir.isEmpty())
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC, tools/get_peppercarrot.py)");
+        QFile pf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/pc_phrases.json")), gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/clean.json"));
+        QVERIFY(pf.open(QIODevice::ReadOnly) && gf.open(QIODevice::ReadOnly));
+        const QJsonObject phr = QJsonDocument::fromJson(pf.readAll()).object()["pages"].toObject();
+        const QJsonObject gold = QJsonDocument::fromJson(gf.readAll()).object()["pages"].toObject();
+        const Insert::Fonts fonts = Insert::defaultFonts();
+        QVERIFY2(!fonts.dialog.isEmpty() && !fonts.sfx.isEmpty(), "нет стандартных шрифтов");
+        // перевод — русский текст примерно той же длины, что оригинал
+        const QStringList pool{QStringLiteral("ОЙ, Я ЗАСНУЛА С ОТКРЫТЫМ ОКНОМ, ОПЯТЬ..."), QStringLiteral("КАК ЖЕ ВЕТРЕНО!"),
+                               QStringLiteral("ПОЧЕМУ Я ВИЖУ КОМОНУ ИЗ ОКНА?"), QStringLiteral("БУМ!"), QStringLiteral("ТЫ ГДЕ, ПЕППЕР?"),
+                               QStringLiteral("ВОТ ЭТО ДА!"), QStringLiteral("СКОРЕЕ, У НАС МАЛО ВРЕМЕНИ!"), QStringLiteral("ХРУСТЬ")};
+        QDir().mkpath(dir + "/insert");
+        QTemporaryDir tmp;
+        Project project;
+        QVERIFY(project.open(tmp.path()));
+        int pages = 0, erased = 0, waiting = 0, placed = 0, unfit = 0, warned = 0;
+        double cleanMs = 0, placeMs = 0;
+        for (auto pit = phr.begin(); pit != phr.end(); ++pit) {
+            const QImage img(dir + "/en/" + pit.key());
+            QVERIFY(!img.isNull());
+            const CvLike::Rgb orig = CvLike::Rgb::from(img);
+            QList<Insert::Phrase> items;
+            int k = 0;
+            for (const QJsonValue &v : pit.value().toArray()) {
+                const QJsonObject o = v.toObject();
+                const QJsonArray bb = o["bbox"].toArray();
+                Insert::Phrase p;
+                p.item.n = o["n"].toInt();
+                p.item.bbox = QRect(bb[0].toInt(), bb[1].toInt(), bb[2].toInt(), bb[3].toInt());
+                p.item.cls = o["cls"].toString();
+                p.item.kind = o["kind"].toString();
+                p.item.orient = o["orient"].toString();
+                p.item.en = o["en"].toString();
+                p.item.ru = pool[k++ % pool.size()];
+                p.erase = p.insert = true;
+                items << p;
+            }
+            QElapsedTimer t;
+            t.start();
+            const Insert::Cleaned c = Insert::clean(orig, items, true);
+            cleanMs += t.nsecsElapsed() / 1e6;
+            // стёрто заливкой ровно то же, что в эталоне чистки старого Transbik
+            const QJsonArray want = gold[pit.key()].toArray();
+            for (int i = 0; i < items.size(); ++i) {
+                const QJsonObject w = want[i].toObject();
+                const bool fast = w["fill"].toBool() && !w["missed"].toBool() && pit.value().toArray()[i].toObject()["simple"].toBool();
+                QVERIFY2((items[i].item.cleaned == QLatin1String("fast")) == fast, qPrintable(QString("%1 № %2: чистка").arg(pit.key()).arg(items[i].item.n)));
+                QCOMPARE(c.waiting.contains(items[i].item.n), !fast);
+            }
+            t.restart();
+            const QList<Insert::Placed> out = Insert::place(orig, c.clean, items, fonts);
+            placeMs += t.nsecsElapsed() / 1e6;
+            QSet<int> seen;
+            for (const Insert::Placed &p : out) {
+                const QString where = QString("%1 № %2").arg(pit.key()).arg(p.n);
+                QVERIFY2(!p.image.isNull() && !p.box.isEmpty(), qPrintable(where + ": перевод не нарисован"));
+                QVERIFY2(QRect(0, 0, orig.w, orig.h).contains(p.box), qPrintable(where + ": перевод за краем страницы"));
+                QVERIFY2(!p.lines.isEmpty() && p.size > 0, qPrintable(where + ": нет строк"));
+                seen << p.n;
+                unfit += !p.fits;
+                warned += !p.warn.isEmpty();
+            }
+            for (const Insert::Phrase &p : items)   // перевод стоит ровно у стёртых фраз
+                QCOMPARE(seen.contains(p.item.n), p.item.cleaned == QLatin1String("fast"));
+            // документ страницы: оригинал, чистая, слои «Фраза» — записать и прочитать
+            PageDoc::Doc doc;
+            doc.size = QSize(orig.w, orig.h);
+            Layer o0;
+            o0.id = "original";
+            o0.role = "original";
+            o0.name = "Оригинал";
+            doc.layers.push_back(o0);
+            doc.layers.push_back(raster("clean", c.clean.toImage().convertToFormat(QImage::Format_RGBA8888)));
+            doc.layers.back().role = "clean";
+            for (const Insert::Placed &p : out) {
+                Layer l = raster(QString("p%1").arg(p.n), p.image, p.pos);
+                l.role = "phrase";
+                l.phrase = p.n;
+                doc.layers.push_back(l);
+            }
+            doc.info = QJsonObject{{"placed", int(out.size())}, {"waiting", int(c.waiting.size())}};
+            const QString pid = QString::number(pages + 1);
+            QVERIFY(PageDoc::save(project, pid, doc));
+            PageDoc::Doc back;
+            QVERIFY(PageDoc::load(project, pid, back));
+            QCOMPARE(back.layers.size(), doc.layers.size());
+            QCOMPARE(back.info, doc.info);
+            for (size_t i = 2; i < doc.layers.size(); ++i) {
+                QCOMPARE(back.layers[i].role, QStringLiteral("phrase"));
+                QCOMPARE(back.layers[i].phrase, doc.layers[i].phrase);
+                QCOMPARE(back.layers[i].pos, doc.layers[i].pos);
+                QCOMPARE(back.layers[i].image, doc.layers[i].image);
+            }
+            std::vector<Layer> stack(back.layers.begin() + 1, back.layers.end());
+            const QImage page = Compositor::flatten(stack, doc.size, Qt::white);
+            QVERIFY(page.save(dir + "/insert/" + pit.key().replace(".jpg", ".png")));
+            ++pages;
+            erased += int(items.size() - c.waiting.size());
+            waiting += int(c.waiting.size());
+            placed += int(out.size());
+        }
+        qInfo().noquote() << QString("«Старт» на %1 стр.: стёрто заливкой %2 фраз, ждут нейросети %3, перевод вставлен %4 (не поместилось по правилам %5, "
+                                     "с предупреждением %6); чистка %7 мс на страницу, разбор и вставка %8 мс на фразу")
+                                 .arg(pages).arg(erased).arg(waiting).arg(placed).arg(unfit).arg(warned)
+                                 .arg(cleanMs / std::max(1, pages), 0, 'f', 1).arg(placeMs / std::max(1, placed), 0, 'f', 1);
     }
     // Картинка «С номерами»: уменьшение до 1800 по длинной стороне, красные рамки, номера в плашках не за краем
     void numberedImage() {

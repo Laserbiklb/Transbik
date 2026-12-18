@@ -71,3 +71,5 @@ QString styleSibling(const QString &path, bool bold, bool italic);
 
 // Высота прописной буквы в долях размера шрифта (по «Н», «H», «П», «A» на размере 200) — как cap_ratio
 double capRatio(const QString &path);
+// В шрифте нет строчных букв: «а» такой же высоты, как «А» (обычное дело у комиксных шрифтов) — как caps_only
+bool capsOnly(const QString &path);

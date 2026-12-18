@@ -17,8 +17,9 @@ struct Layer {
     QString id;
     QString name;
     // Что это за слой: original — оригинал страницы (картинка берётся из папки главы, в проекте не хранится),
-    // clean — чистая страница, image — вставленная картинка, paint — слой кистей, group — группа
+    // clean — чистая страница, image — вставленная картинка, paint — слой кистей, phrase — перевод фразы, group — группа
     QString role;
+    int phrase = 0;                             // слой «Фраза»: сквозной номер фразы главы (0 — не фраза)
     bool visible = true;
     float opacity = 1.0f;                       // 0…1
     Blend::Mode blend = Blend::Mode::Normal;

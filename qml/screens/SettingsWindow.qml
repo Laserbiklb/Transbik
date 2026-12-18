@@ -27,7 +27,7 @@ Window {
             { id: "", text: "Клавиши", icon: Icons.keys },
             { id: "", text: "Уведомления", icon: Icons.msg }] },
         { name: "НЕЙРОСЕТИ И ДИСК", items: [
-            { id: "", text: "ComfyUI и Qwen", icon: Icons.gpu },
+            { id: "comfy", text: "ComfyUI и Qwen", icon: Icons.gpu, words: "comfyui qwen модель лёгкий стандарт максимум скорость быстро обычно качество адрес workflow видеокарта nvidia" },
             { id: "", text: "Модели и ускорение", icon: Icons.layers },
             { id: "", text: "Место на диске", icon: Icons.folderTab }] }
     ]
@@ -147,7 +147,7 @@ Window {
             Loader {
                 id: pageLoader
                 width: parent.width
-                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : "SetSave.qml"
+                source: win.section === "view" ? "SetView.qml" : win.section === "translate" ? "SetTranslate.qml" : win.section === "clean" ? "SetClean.qml" : win.section === "comfy" ? "SetComfy.qml" : "SetSave.qml"
             }
         }
     }

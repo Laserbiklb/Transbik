@@ -785,7 +785,8 @@ Window {
                 // без умной заливки LaMa (в папке моделей проверки её нет) страницы с текстом поверх рисунка не сделаны:
                 // фразы ждут чистки нейросетью, «Старт» их считает
                 waitPages = Chapter.toStart
-                ok(waitPages === 9 && Chapter.needsLama(), "после «Старт» без LaMa должны ждать 9 стр., ждут: " + Chapter.toStart)
+                ok(waitPages === 9 && Chapter.startNeeds() !== "", "после «Старт» без LaMa и ComfyUI должны ждать 9 стр. и чего-то не хватать: ждут "
+                   + Chapter.toStart + ", не хватает «" + Chapter.startNeeds() + "»")
                 ok(Chapter.releaseCount === 0, "в конце «Старт» готовые файлы не записались: осталось " + Chapter.releaseCount)
                 if (!check) { Chapter.selected = 9; if (App.devAction === "result-messages") messagesPanel.show(false); stop(); return }
                 ok(Chapter.start() !== "", "второй «Старт» без изменений должен отказаться")
@@ -829,6 +830,7 @@ Window {
             if (n === 1 && Chapter.busy && Chapter.busyTitle.indexOf("Жду умную заливку") === 0) sawWait = true
             if (Chapter.busy || (n === 1 && Models.downloading)) return
             if (n === 0) {
+                App.setSetting("clean/method", "lama")      // проверка LaMa: стирает она (по умолчанию выбран Qwen)
                 Chapter.part = 0
                 Chapter.copyText(false)
                 Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
@@ -978,6 +980,7 @@ Window {
         property bool bad: false
         property bool sawPiece: false
         property bool sawStep: false
+        property bool sawUnpack: false
         function ok(c, what) { if (!c) { bad = true; App.devLog("qwen-check: не прошло — " + what) } }
         onTriggered: {
             if (Chapter.busy) {
@@ -985,26 +988,52 @@ Window {
                 if (Chapter.busyTitle.indexOf("шаг ") >= 0) sawStep = true
                 return
             }
+            if (n >= 20 && n < 30) {
+                // qwen-install: ждём установку (распаковка настоящего архива — минуты)
+                if (Models.title.indexOf("Распаковываю ComfyUI · ") === 0) sawUnpack = true
+                if (Models.qwenDownloading) return
+                const st = Models.comfy
+                ok(sawUnpack, "не видно хода распаковки")
+                ok(st.installed && st.version === "0.49.0", "ComfyUI не поставился: " + JSON.stringify({ i: st.installed, v: st.version }))
+                ok(st.modelsReady && st.current === "std", "модель «Стандарт» не готова или не выбрана: " + JSON.stringify({ r: st.modelsReady, c: st.current }))
+                ok(Chapter.pageResult.waiting === 1, "пока ставилось, фраза поверх рисунка должна ждать: " + JSON.stringify(Chapter.pageResult))
+                ok(Chapter.cleanerLabel === "Qwen · Обычно" && Chapter.startNeeds() === "", "после установки чистка не Qwen: " + Chapter.cleanerLabel)
+                ok(Chapter.toStart > 0, "ждавшие страницы не считаются для «Старт»")
+                App.devLog("Проверка установки Qwen" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
+                stop()
+                return
+            }
             const r = Chapter.pageResult
             if (n === 0) {
-                if (App.devAction !== "qwen-own")       // qwen-own — свой ComfyUI из папки программы, без адреса
+                // qwen-own — свой ComfyUI из папки программы, без адреса; qwen-ask/nvidia/install — ComfyUI нет
+                if (["qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install"].indexOf(App.devAction) < 0)
                     App.setSetting("comfy/url", App.env("TRANSBIK_DEV_COMFY_URL"))
                 Chapter.part = 0
                 Chapter.copyText(false)
                 Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
                 Chapter.step = 3
                 Chapter.page = 2
+                if (App.devAction === "qwen-ask" || App.devAction === "qwen-nvidia" || App.devAction === "qwen-install") {
+                    // Qwen выбран, ComfyUI и LaMa нет: перед «Старт» — окно (нет NVIDIA — про NVIDIA)
+                    const want = App.devAction === "qwen-nvidia" ? "nvidia" : "comfy"
+                    ok(Chapter.startNeeds() === want, "перед «Старт» не хватает не того: " + Chapter.startNeeds())
+                    chapterScreen.startAll()
+                    ok(chapterScreen.comfyAsking() === want, "окно не то: " + chapterScreen.comfyAsking())
+                    if (App.devAction !== "qwen-install") { stop(); return }
+                    chapterScreen.comfyAccept()        // «Скачать»: ставится ComfyUI и «Стандарт», «Старт» идёт сразу
+                    ok(Models.qwenDownloading && Chapter.busy, "после «Скачать»: ставится — " + Models.qwenDownloading + ", «Старт» идёт — " + Chapter.busy)
+                    n = 20
+                    return
+                }
                 ok(Chapter.cleanerLabel === "Qwen · Обычно", "чистка не Qwen: " + Chapter.cleanerLabel)
                 ok(!Chapter.needsLama(), "с Qwen спрашивают про LaMa")
                 ok(Chapter.start() === "", "«Старт» не начался")
                 if (App.devAction === "qwen-running") { Chapter.page = 0; stop(); return }   // стр. 1: её кусок Qwen стирает отдельно
             } else if (n === 1) {
                 if (App.devAction === "qwen-own") {
-                    // программа сама запустила свой ComfyUI; моделей Qwen нет — он не принял граф, а ругается только на них
-                    let started = false
-                    for (const l of Chapter.runLog) if (l.text.indexOf("Qwen") >= 0) started = true
-                    ok(r.error.indexOf("Qwen: ComfyUI не принял задание: Prompt outputs failed validation") === 0
-                       && r.error.indexOf("UNETLoader") > 0 && r.error.indexOf("VAELoader") > 0, "ошибка не та: " + r.error)
+                    // программа сама запустила свой ComfyUI; файлы модели — пустые (разреженные, нужного размера): ComfyUI принял
+                    // граф, нашёл модели в папке программы и упал, только когда стал их читать
+                    ok(r.error.indexOf("Qwen: Ошибка в ComfyUI: ") === 0 && r.error.indexOf("Loader: ") > 0, "ошибка не та: " + r.error)
                     App.devLog("Проверка своего ComfyUI" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
                     stop(); return
                 }
@@ -1042,11 +1071,11 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "settings-comfy"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"
-                                       : App.devAction === "settings-clean" ? "clean" : "save")
+                                       : App.devAction === "settings-clean" ? "clean" : App.devAction === "settings-comfy" ? "comfy" : "save")
             if (App.devAction !== "settings-keep") { settingsWindow.width = 1440; settingsWindow.height = 900 }
         }
         if (App.devAction.startsWith("result")) devResult.start()

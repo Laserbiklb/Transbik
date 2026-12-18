@@ -691,13 +691,26 @@ Item {
 
     // «Старт»; понадобится умная заливка LaMa, а её нет — спросить («Больше не спрашивать» — качать сразу).
     // «Старт» идёт сразу: страницы с текстом поверх рисунка доделаются, когда LaMa скачается; «Отмена» — эти фразы подождут
+    // Qwen выбран, а ComfyUI или модели нет (и LaMa нет) — «Для Qwen нужен ComfyUI»: «Скачать» ставит его в фоне, «Старт» идёт
+    // сразу, фразы поверх рисунка ждут следующего «Старт»; нет NVIDIA — «Qwen считается только на NVIDIA» и дальше LaMa
     function startAll() {
-        if (Chapter.needsLama() && !Models.lamaDownloading) {
+        const need = Chapter.startNeeds()
+        if (need === "nvidia") { comfyDialog.open("nvidia"); return }
+        if (need === "comfy" && !Models.qwenDownloading) { comfyDialog.open("comfy"); return }
+        if (need === "lama" && !Models.lamaDownloading) {
             if (!Models.autoDownload) { lamaDialog.open(); return }
             Models.downloadLama()
         }
         root.runStart()
     }
+    NoComfyDialog {
+        id: comfyDialog
+        onDownload: { Models.installQwen(Models.comfy.recommended); root.runStart() }
+        onUseLama: { App.setSetting("clean/method", "lama"); root.startAll() }
+        onCanceled: root.runStart()
+    }
+    function comfyAsking() { return comfyDialog.visible ? comfyDialog.kind : "" }     // для проверки (--dev-action qwen-…)
+    function comfyAccept() { comfyDialog.accept() }
     function runStart() { const err = Chapter.start(); if (err.length > 0) root.findMessage(err) }
     function lamaAsking() { return lamaDialog.visible }
     function brushAsking() { return lamaBrushAsk.visible }      // для проверки кистей (--dev-action brush-check)
@@ -717,6 +730,7 @@ Item {
         target: Models
         function onLamaFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(message) }
         function onSamFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(ok ? message + " — обведи ещё раз" : message) }
+        function onQwenFinished(ok, stopped, message) { if (message.length > 0) root.findMessage(ok ? message + " — нажми «Старт»" : message) }
     }
 
     function openRedo() { redoDialog.open() }   // для проверки снимком (--dev-action findredo=…)

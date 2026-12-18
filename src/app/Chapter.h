@@ -151,6 +151,9 @@ public:
     Q_INVOKABLE QString start();
     // «Старт» понадобится умная заливка LaMa, а её нет: спросить, скачать ли (до start)
     Q_INVOKABLE bool needsLama() const;
+    // Чего не хватает перед «Старт»: "" — всё есть; lama — умной заливки (выбрана она или Qwen без NVIDIA);
+    // comfy — ComfyUI или модели Qwen (и LaMa нет); nvidia — Qwen выбран, а видеокарты NVIDIA нет
+    Q_INVOKABLE QString startNeeds() const;
     // Кисти шага «Результат» (вид «Готовая»): kind — orig («Вернуть оригинал») или erase («Стереть»);
     // radius — точки страницы; points — [[x, y], …] в точках страницы. Возвращает "" или что не так
     Q_INVOKABLE QString brushStroke(const QString &kind, double radius, const QVariantList &points);
@@ -415,6 +418,7 @@ private:
     bool pageStale(int page) const;             // есть что стирать, и страница не сделана с теми же фразами и настройками
     bool pageWaits(int page) const;             // сделана, но фразы ждут чистки нейросетью
     bool lamaCan() const;                       // LaMa на месте или качается
+    bool needsHard() const;
     // Кисти: слой «Кисти» — итог мазков ops на чистой странице (в фоне можно); пусто — мазки ничего не поменяли
     static Layer brushLayerOf(const CvLike::Rgb &orig, const CvLike::Rgb &clean, const QJsonArray &ops);
     void brushRefresh(const QString &pid);      // пересчитать слой «Кисти», если он не про нынешние мазки
@@ -422,6 +426,8 @@ private:
     // ---- Qwen в ComfyUI (ChapterQwen.cpp) ----
     struct QwenSetup {
         bool on = false;               // текст поверх рисунка стирает Qwen (иначе LaMa)
+        bool wanted = false;           // выбран Qwen («Чистка и вставка»)
+        bool ready = false;            // есть чем: ComfyUI и модель (или адрес ComfyUI)
         QString server;                // адрес ComfyUI
         Comfy::Settings settings;
         QString speed;                 // fast | normal | quality

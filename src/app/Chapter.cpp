@@ -40,6 +40,13 @@ Chapter *Chapter::create(QQmlEngine *, QJSEngine *) {
 }
 
 Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
+    // скачалась модель или поставился ComfyUI — чем стирать могло поменяться (кнопка «Чистка: …», страницы для «Старт»)
+    for (auto sig : {&Models::readyChanged, &Models::comfyChanged})
+        connect(Models::instance(), sig, this, [this] {
+            emit cleanerChanged();
+            if (isOpen())
+                emit resultChanged();
+        });
     // идущий «Старт» ждёт умную заливку: скачалась — доделает страницы, нет — фразы подождут
     connect(Models::instance(), &Models::lamaFinished, this, [this](bool ok) {
         if (m_lamaState && m_lamaState->load() == 1)

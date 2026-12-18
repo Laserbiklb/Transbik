@@ -32,6 +32,9 @@ class Models : public QObject {
     Q_PROPERTY(bool samReady READ samReady NOTIFY readyChanged)            // «По объекту» SAM на месте
     Q_PROPERTY(bool samDownloading READ samDownloading NOTIFY stateChanged)
     Q_PROPERTY(int samMb READ samMb CONSTANT)                              // вес SAM, МБ (~156)
+    // ComfyUI и Qwen: свой ComfyUI, видеокарта, три модели Qwen (вес, сколько докачать, выбрана, советую)
+    Q_PROPERTY(QVariantMap comfy READ comfyState NOTIFY comfyChanged)
+    Q_PROPERTY(bool qwenDownloading READ qwenDownloading NOTIFY stateChanged)   // ставится ComfyUI или качается модель Qwen
 public:
     static Models *instance();
     static Models *create(QQmlEngine *, QJSEngine *);
@@ -59,9 +62,23 @@ public:
     int samMb() const;
     Q_INVOKABLE void downloadSam();
 
+    // ---- ComfyUI и Qwen (ModelsQwen.cpp) ----
+    QVariantMap comfyState() const;
+    bool qwenDownloading() const { return m_kind == Kind::Qwen || m_queue.contains(Kind::Qwen); }
+    // Поставить свой ComfyUI (если его нет) и модель Qwen tier (light | std | max), потом выбрать её
+    Q_INVOKABLE void installQwen(const QString &tier);
+    // Докачать модель Qwen (ComfyUI не трогать); select — потом выбрать её
+    Q_INVOKABLE void downloadTier(const QString &tier, bool select = false);
+    Q_INVOKABLE void selectTier(const QString &tier);
+    Q_INVOKABLE QString removeTier(const QString &tier);   // удалить файлы (кроме нужных выбранной) — «освобождено N ГБ»
+    Q_INVOKABLE void refreshComfy() { emit comfyChanged(); }
+    // Выбранная модель Qwen: имена файлов для графа (по умолчанию — «Стандарт»)
+    QString qwenFile(const QString &kind) const;           // unet | clip | vae
+
     // ---- Дополнение CUDA ----
     QString cudaGb() const;
     QString gpuName() const { return m_gpu.name; }
+    bool hasNvidia() const { return !m_gpu.name.isEmpty(); }
     bool cudaDownloading() const { return m_kind == Kind::Cuda || m_queue.contains(Kind::Cuda); }
     // Предложить дополнение перед поиском: NVIDIA с подходящим драйвером, дополнения нет, окно ещё не показывали
     // и ONNX Runtime ещё не загружен (после загрузки сменить сборку нельзя до перезапуска)
@@ -83,12 +100,27 @@ signals:
     void finished(bool ok, bool stopped, const QString &message);
     void lamaFinished(bool ok, bool stopped, const QString &message);   // то же для LaMa
     void samFinished(bool ok, bool stopped, const QString &message);    // то же для SAM
+    void qwenFinished(bool ok, bool stopped, const QString &message);   // ComfyUI и модель Qwen
+    void comfyChanged();
     void cudaFinished(bool ok, bool stopped, const QString &message);   // то же для дополнения CUDA
     void gpuChanged();
 
 private:
     explicit Models(QObject *parent = nullptr);
-    enum class Kind { None, Find, Lama, Sam, Cuda };
+    enum class Kind { None, Find, Lama, Sam, Cuda, Qwen };
+    // установка Qwen по этапам: скачать 7-Zip и ComfyUI → распаковать → пакет gguf → взять модели у другого ComfyUI →
+    // докачать модель → выбрать
+    enum class QStage { None, Download, Extract, Gguf, Adopt, Model };
+    QStage m_qStage = QStage::None;
+    QString m_qTier;                // какую модель
+    bool m_qComfy = false;          // ставить и ComfyUI
+    bool m_qSelect = false;         // потом выбрать модель
+    QString m_qTitle;               // что делается сейчас (для полосы внизу), если не скачивание
+    std::shared_ptr<std::atomic_bool> m_qCancel;
+    void qwenStep();                // следующий этап
+    void qwenDone(bool ok, bool stopped, const QString &message);
+    void qwenJobDone(bool ok, bool stopped, const QString &error);
+    QString libsDir() const;
     Kind m_kind = Kind::None;       // что качается сейчас
     QList<Kind> m_queue;            // что ждёт очереди
     void enqueue(Kind kind);

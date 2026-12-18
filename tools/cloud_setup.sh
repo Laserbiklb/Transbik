@@ -20,7 +20,7 @@ apt_libs() {
   apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
     libjpeg-turbo8-dev libwebp-dev libdeflate-dev zlib1g-dev libgl-dev libegl-dev libxkbcommon-dev \
     libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 \
-    libxcb-image0 libxcb-render-util0 libfontconfig1 libgl1-mesa-dri xvfb cmake ninja-build g++ python3-pip
+    libxcb-image0 libxcb-render-util0 libfontconfig1 libgl1-mesa-dri xvfb cmake ninja-build g++ python3-pip 7zip
 }
 
 qt() {

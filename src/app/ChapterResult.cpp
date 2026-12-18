@@ -275,8 +275,26 @@ bool Chapter::lamaCan() const {
     return Models::instance()->lamaReady() || Models::instance()->lamaDownloading();
 }
 
+QString Chapter::startNeeds() const {
+    const QwenSetup q = qwenSetup();
+    if (q.on || !needsHard())
+        return {};
+    if (q.wanted && Models::instance()->lamaReady())
+        return {};                           // ComfyUI нет, а LaMa есть — стирает она
+    if (q.wanted && !Models::instance()->hasNvidia())
+        return QStringLiteral("nvidia");
+    if (q.wanted)
+        return QStringLiteral("comfy");
+    return Models::instance()->lamaReady() ? QString() : QStringLiteral("lama");
+}
+
 bool Chapter::needsLama() const {
-    if (!isOpen() || Models::instance()->lamaReady() || qwenSetup().on)
+    return startNeeds() == QLatin1String("lama");
+}
+
+// На какой-то странице нужна нейросеть: фразы ждут её или будут стираться не заливкой простого пузыря
+bool Chapter::needsHard() const {
+    if (!isOpen())
         return false;
     const bool fast = !m_settings || m_settings->value(QStringLiteral("clean/fast"), true).toBool();
     for (int i = 0; i < m_pages.size(); ++i) {

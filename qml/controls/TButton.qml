@@ -9,6 +9,7 @@ Item {
     property string icon
     property string kind: "normal"   // primary | normal | danger
     property bool on: true            // false — недоступна
+    property color textColor: "transparent"   // свой цвет надписи обычной кнопки (красное «Удалить»)
     property real h: kind === "normal" ? 32 : 34
     property real iconSize: strong ? 16 : 14
     property real iconStroke: strong ? 1.8 : 1.6
@@ -63,7 +64,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             text: root.text
             w: root.strong ? 700 : 600
-            color: root.strong ? "#ffffff" : (root.on ? Theme.text : Theme.faint)
+            color: root.strong ? "#ffffff" : !root.on ? Theme.faint : root.textColor.a > 0 ? root.textColor : Theme.text
         }
     }
     MouseArea { id: area; anchors.fill: parent; hoverEnabled: true; onClicked: if (root.on) root.clicked() }

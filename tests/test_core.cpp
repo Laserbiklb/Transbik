@@ -20,6 +20,8 @@
 #include "core/Spell.h"
 #include "core/ModelApi.h"
 #include "core/Comfy.h"
+#include "core/ComfySetup.h"
+#include "core/ComfyServer.h"
 #include <QtConcurrent>
 #include <QUrlQuery>
 #include <QJsonArray>
@@ -27,6 +29,8 @@
 #include <QJsonObject>
 #include <QImage>
 #include <QTemporaryDir>
+#include <QStandardPaths>
+#include <QProcess>
 #include <QtTest>
 
 
@@ -366,6 +370,101 @@ private slots:
                 QCOMPARE(st.eta, w["eta"].isNull() ? -1 : w["eta"].toInt());
             }
         }
+    }
+    // Установка ComfyUI и моделей Qwen: совет по памяти, сборка под драйвер, модели, распаковка 7-Zip, модели у другого
+    // ComfyUI (жёсткой ссылкой), удаление
+    void comfySetup() {
+        // совет: < 12 ГБ — «Лёгкий», от 23 ГБ и памяти от 31 ГБ — «Максимум», иначе «Стандарт»
+        QCOMPARE(ComfySetup::recommend(8192, 32), QStringLiteral("light"));
+        QCOMPARE(ComfySetup::recommend(16384, 32), QStringLiteral("std"));
+        QCOMPARE(ComfySetup::recommend(24576, 64), QStringLiteral("max"));
+        QCOMPARE(ComfySetup::recommend(24576, 16), QStringLiteral("std"));
+        QCOMPARE(ComfySetup::recommend(0, 0), QStringLiteral("std"));
+        // сборка под драйвер: 580+ и не старая видеокарта — CUDA 13, иначе CUDA 12.6
+        Cuda::Gpu g{QStringLiteral("NVIDIA GeForce RTX 4080"), QStringLiteral("581.29"), true, 16384};
+        QVERIFY(ComfySetup::portable(g).file.url.endsWith(QLatin1String("/v0.49.0/ComfyUI_windows_portable_nvidia.7z")));
+        g.driver = QStringLiteral("566.36");
+        QVERIFY(ComfySetup::portable(g).file.url.endsWith(QLatin1String("_cu126.7z")));
+        g = Cuda::Gpu{QStringLiteral("NVIDIA GeForce GTX 1080 Ti"), QStringLiteral("581.29"), true, 11264};
+        QVERIFY(ComfySetup::portable(g).file.url.endsWith(QLatin1String("_cu126.7z")));
+        // три модели: вес как в макете (~11, ~17, ~32 ГБ), имена для графа, выбранная — по именам
+        const QList<ComfySetup::Tier> ts = ComfySetup::tiers();
+        QCOMPARE(ts.size(), 3);
+        QCOMPARE(qRound64(ts[0].bytes() / 1e9), 11);
+        QCOMPARE(qRound64(ts[1].bytes() / 1e9), 17);
+        QCOMPARE(qRound64(ts[2].bytes() / 1e9), 32);
+        const Comfy::Settings def;
+        QCOMPARE(ComfySetup::tierOf(def.unet, def.clip, def.vae), QStringLiteral("std"));    // граф по умолчанию — «Стандарт»
+        QCOMPARE(ComfySetup::tierOf(ts[0].unet, ts[0].clip, ts[0].vae), QStringLiteral("light"));
+        QVERIFY(ComfySetup::tierOf(QStringLiteral("своя.safetensors"), def.clip, def.vae).isEmpty());
+
+        QTemporaryDir home;
+        Paths::init(home.path());
+        QVERIFY(!ComfySetup::installed() && ComfySetup::version().isEmpty());
+        QVERIFY(!ComfySetup::modelsReady(def.unet, def.clip, def.vae));
+        // модели у другого ComfyUI: Desktop держит их в unet и clip; берём только те, что по размеру совпадают с закреплёнными
+        QTemporaryDir other;
+        const QString om = other.filePath(QStringLiteral("models"));
+        auto sparse = [](const QString &path, qint64 size) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.resize(size);
+        };
+        const ComfySetup::Tier &st = ts[1];
+        QVERIFY(sparse(om + "/unet/" + st.unet, st.files[0].size));
+        QVERIFY(sparse(om + "/clip/" + st.clip, st.files[1].size));
+        QVERIFY(sparse(om + "/vae/" + st.vae, st.files[2].size - 1));          // не та — не берём
+        QCOMPARE(ComfySetup::findLegacy({om}, QStringLiteral("diffusion_models"), st.unet), om + "/unet/" + st.unet);
+        QString err;
+        qint64 lastDone = -1;
+        const int n = ComfySetup::adopt(st.files, {om}, [&](qint64 d, qint64, QString) { lastDone = d; }, {}, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(n, 2);
+        QCOMPARE(lastDone, st.files[0].size + st.files[1].size);
+        const QString mine = QDir(Paths::modelsDir()).filePath(st.files[0].rel);
+        QVERIFY(QFileInfo(mine).isFile() && QFileInfo(mine).size() == st.files[0].size);
+        // жёсткая ссылка: тот же файл, места не занимает (тот же номер файла на диске)
+        QCOMPARE(QFileInfo(mine).fileTime(QFileDevice::FileModificationTime), QFileInfo(om + "/unet/" + st.unet).fileTime(QFileDevice::FileModificationTime));
+        QVERIFY(!ComfySetup::modelsReady(st.unet, st.clip, st.vae));            // VAE не взят
+        QVERIFY(sparse(QDir(Paths::modelsDir()).filePath(st.files[2].rel), st.files[2].size));
+        QVERIFY(ComfySetup::modelsReady(st.unet, st.clip, st.vae));
+        // удалить «Стандарт», когда выбран «Лёгкий» (VAE у них общий — остаётся)
+        const qint64 freed = ComfySetup::removeTier(st, {ts[0].unet, ts[0].clip, ts[0].vae});
+        QCOMPARE(freed, st.files[0].size + st.files[1].size);
+        QVERIFY(!QFileInfo::exists(mine) && QFileInfo::exists(QDir(Paths::modelsDir()).filePath(st.files[2].rel)));
+        QVERIFY(QFileInfo::exists(om + "/unet/" + st.unet));                    // у другого ComfyUI файл остался
+
+        // распаковка 7-Zip'ом: ComfyUI_windows_portable → comfy; нужные файлы на месте
+        const QString seven = QStandardPaths::findExecutable(QStringLiteral("7z"));
+        if (seven.isEmpty())
+            QSKIP("нет 7-Zip (7z) — распаковка не проверена");
+        QTemporaryDir src;
+        const QString port = src.filePath(QStringLiteral("ComfyUI_windows_portable"));
+        QVERIFY(sparse(port + "/ComfyUI/main.py", 10) && sparse(port + "/python_embeded/python.exe", 10));
+        QFile ver(port + "/ComfyUI/comfyui_version.py");
+        QVERIFY(ver.open(QIODevice::WriteOnly));
+        ver.write("# пример\n__version__ = \"0.49.0\"\n");
+        ver.close();
+        const QString arc = src.filePath(QStringLiteral("a.7z"));
+        QProcess z;
+        z.setWorkingDirectory(src.path());
+        z.start(seven, {QStringLiteral("a"), arc, QStringLiteral("ComfyUI_windows_portable")});
+        QVERIFY(z.waitForFinished(60000) && z.exitCode() == 0);
+        QList<int> pct;
+        QCOMPARE(ComfySetup::extract(seven, arc, [&](int p) { pct << p; }, {}), QString());
+        QVERIFY(ComfySetup::installed());
+        QCOMPARE(ComfySetup::version(), QStringLiteral("0.49.0"));
+        QVERIFY(!pct.isEmpty() && pct.last() == 100);
+        QVERIFY(!QFileInfo::exists(QDir(home.path()).filePath(QStringLiteral("comfy.part"))));
+        // битый архив — понятная ошибка, архив удаляется
+        QFile bad(src.filePath(QStringLiteral("b.7z")));
+        QVERIFY(bad.open(QIODevice::WriteOnly));
+        bad.write("not 7z");
+        bad.close();
+        QVERIFY(ComfySetup::extract(seven, bad.fileName(), {}, {}).startsWith(QStringLiteral("Архив ComfyUI не распаковался")));
+        QVERIFY(!bad.exists());
+        QVERIFY(ComfySetup::installed());                                     // прежняя установка цела
+        QVERIFY(ComfySetup::removeComfy() && !ComfySetup::installed());
     }
     // Задание для ComfyUI (поддельного): итог, шаги из журнала, не принял, ошибка при счёте, не сохранил, «Стоп»
     void comfyRun() {

@@ -6,7 +6,7 @@ T=${1:-/tmp/tbtest}; D="$(dirname "$0")"; fail=0
 export TRANSBIK_DEV_LT_URL=http://127.0.0.1:9/v2/check
 # Перевод моделью — пробная модель на своём компьютере (как LM Studio), см. tools/fake_model.py
 python3 "$D/fake_model.py" 18734 >/dev/null 2>&1 & FAKE=$!; trap 'kill $FAKE 2>/dev/null' EXIT; sleep 0.5
-for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate settings-clean; do
+for a in none open undo picker nopics chapter zoom tab full parked settings settings-view translate translate-warn translate-table translate-spell translate-model translate-find settings-translate settings-clean settings-comfy; do
   python3 "$D/make_test_data.py" "$T" >/dev/null
   out=$("$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 2200)
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
@@ -34,7 +34,7 @@ echo "$out" | grep -q "spell-ok" || { echo "СБОЙ: проверка ошиб�
 echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
 # Шаг «Результат»: «Старт», Ctrl+Z / Ctrl+Y одним шагом, устаревшая страница, «Перерисовать», «Стереть заново»; снимки как в макетах
 # (без умной заливки LaMa и без ComfyUI в папке проверки: фразы поверх рисунка ждут чистки)
-rm -rf "$T/home/models/lama" "$T/home/comfy"
+rm -rf "$T/home/models/lama" "$T/home/comfy" "$T/home/models/qwen" "$T/home/libs"
 python3 "$D/make_test_data.py" "$T" >/dev/null
 out=$("$D/shot.sh" "$T/shot_resultcheck.png" result-check "$T/home" 50000)
 echo "$out" | grep -q "result-ok" || { echo "СБОЙ: шаг «Результат»"; echo "$out" | grep "result-check" | tail -5; fail=1; }
@@ -82,15 +82,57 @@ for c in "qwen-check:200000:2:ok" "qwen-running:32000:14:ok" "qwen-reject:90000:
   fi
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
 done
+# Qwen выбран, а ComfyUI нет: окно «Для Qwen нужен ComfyUI» (RTX 16 ГБ) и «Qwen считается только на NVIDIA» (нет NVIDIA)
+for c in "qwen-ask:NVIDIA GeForce RTX 4080,581.29,16384" "qwen-nvidia:"; do
+  a=${c%%:*}; nv=${c#*:}
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  rm -rf "$T/home/comfy" "$T/home/models/qwen" "$T/home/models/lama" "$T/home/libs"
+  out=$(TRANSBIK_DEV_NVIDIA="$nv" "$D/shot.sh" "$T/shot_$a.png" $a "$T/home" 4000)
+  echo "$out" | grep -E "qwen-check: не прошло" && { echo "СБОЙ: $a"; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
+done
+# Установка ComfyUI и модели Qwen целиком: настоящий архив ComfyUI (TRANSBIK_COMFY_ARCHIVE, по умолчанию
+# /tmp/xdl/ComfyUI_windows_portable_nvidia.7z) — со своего сервера, распаковка 7-Zip, модели «Стандарт» — у «другого
+# ComfyUI» (разреженные файлы того же размера, жёсткие ссылки); «Старт» идёт сразу, фраза поверх рисунка ждёт
+ARC=${TRANSBIK_COMFY_ARCHIVE:-/tmp/xdl/ComfyUI_windows_portable_nvidia.7z}
+if [ -s "$ARC" ] && command -v 7z >/dev/null; then
+  GH="$T/ghsrv/comfyanonymous/ComfyUI/releases/download/v0.49.0"; FH="$T/fakehome"
+  rm -rf "$T/ghsrv" "$FH"; mkdir -p "$GH" "$FH/ComfyUI/models/unet" "$FH/ComfyUI/models/clip" "$FH/ComfyUI/models/vae"
+  ln -sf "$(readlink -f "$ARC")" "$GH/ComfyUI_windows_portable_nvidia.7z"; touch "$FH/ComfyUI/main.py"
+  truncate -s 7256783064 "$FH/ComfyUI/models/unet/qwen_image_2.1_int8_convrot.safetensors"
+  truncate -s 9350798360 "$FH/ComfyUI/models/clip/qwen3vl_8b_int8_convrot.safetensors"
+  truncate -s 675509688 "$FH/ComfyUI/models/vae/qwen_image_2.1_vae_bf16.safetensors"
+  python3 "$D/model_server.py" 18737 "$T/ghsrv" 50 & GS=$!; sleep 0.5
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  rm -rf "$T/home/comfy" "$T/home/models/qwen" "$T/home/models/lama" "$T/home/libs"
+  out=$(HOME="$FH" TRANSBIK_DEV_NVIDIA="NVIDIA GeForce RTX 4080,581.29,16384" TRANSBIK_DEV_GITHUB=http://127.0.0.1:18737 TRANSBIK_DEV_7Z=7z \
+        "$D/shot.sh" "$T/shot_qwen-install.png" qwen-install "$T/home" 600000)
+  kill $GS 2>/dev/null; wait $GS 2>/dev/null || true
+  echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: установка ComfyUI и Qwen"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  # снимок настроек «ComfyUI и Qwen» — поставленный ComfyUI, выбран «Стандарт» (макет SetComfy)
+  python3 "$D/make_test_data.py" "$T" >/dev/null
+  out=$(TRANSBIK_DEV_NVIDIA="NVIDIA GeForce RTX 4080,581.29,16384" "$D/shot.sh" "$T/shot_settings-comfy-installed.png" settings-comfy "$T/home" 4000)
+  echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
+  rm -rf "$T/home/comfy" "$T/home/models/qwen" "$T/home/libs" "$T/ghsrv" "$FH"
+else
+  echo "пропущено: установка ComfyUI — нет архива ComfyUI ($ARC) или 7-Zip"
+fi
 # Свой ComfyUI (настоящий, на процессоре — tools/get_comfy_cpu.sh): программа сама запускает его в фоне, граф Qwen
 # принимается (без моделей — ошибка только про файлы моделей), при выходе ComfyUI закрывается
 CPU_COMFY=${TRANSBIK_COMFY_CPU:-/tmp/xcomfy}
 if [ -x "$CPU_COMFY/venv/bin/python" ] && [ -f "$CPU_COMFY/ComfyUI/main.py" ]; then
   python3 "$D/make_test_data.py" "$T" >/dev/null
   rm -rf "$T/home/data/cache/qwen"
+  rm -rf "$T/home/comfy" "$T/home/models/qwen"
   mkdir -p "$T/home/comfy" && ln -sfn "$CPU_COMFY/ComfyUI" "$T/home/comfy/ComfyUI" && ln -sfn "$CPU_COMFY/venv" "$T/home/comfy/venv"
+  # модель «Стандарт» — пустые файлы нужного размера: ComfyUI их найдёт, а прочитать не сможет
+  Q="$T/home/models/qwen"; mkdir -p "$Q/diffusion_models" "$Q/text_encoders" "$Q/vae"
+  truncate -s 7256783064 "$Q/diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
+  truncate -s 9350798360 "$Q/text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+  truncate -s 675509688 "$Q/vae/qwen_image_2.1_vae_bf16.safetensors"
   out=$(TRANSBIK_DEV_COMFY_CPU=1 "$D/shot.sh" "$T/shot_qwenown.png" qwen-own "$T/home" 120000)
-  rm -rf "$T/home/comfy"
+  rm -rf "$T/home/comfy" "$T/home/models/qwen"
   echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: свой ComfyUI"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1
   sleep 2

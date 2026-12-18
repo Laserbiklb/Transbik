@@ -2,7 +2,7 @@ import QtQuick
 import Transbik
 
 // Настройки → Чистка и вставка (макет SetClean). Умолчания для всех глав.
-// «Qwen (ComfyUI)» погашен, пока нет Qwen (шаг 3, часть 4): текст поверх рисунка стирает умная заливка LaMa.
+// «Чем стирать»: Qwen (ComfyUI) или умная заливка LaMa. Qwen не готов (нет ComfyUI или модели), а LaMa есть — стирает LaMa.
 Grid {
     id: page
     readonly property bool wide: width >= 1000   // узкое окно — карточки в одну колонку
@@ -12,11 +12,13 @@ Grid {
     readonly property real colWidth: wide ? (width - 16) / 2 : width
     property bool fast: App.setting("clean/fast", true)
     property string sfx: App.setting("find/sfx", "translate")
+    property string method: App.setting("clean/method", "qwen")
     Connections {
         target: App
         function onSettingChanged(key) {
             if (key === "clean/fast") page.fast = App.setting("clean/fast", true)
             if (key === "find/sfx") page.sfx = App.setting("find/sfx", "translate")
+            if (key === "clean/method") page.method = App.setting("clean/method", "qwen")
         }
     }
     spacing: 16
@@ -37,8 +39,9 @@ Grid {
             SettingsRow {
                 label: "Чем стирать"
                 Segmented {
-                    items: [{ text: "Qwen (ComfyUI)", value: "qwen", on: false }, { text: "Умная заливка LaMa", value: "lama" }]
-                    value: "lama"
+                    items: [{ text: "Qwen (ComfyUI)", value: "qwen" }, { text: "Умная заливка LaMa", value: "lama" }]
+                    value: page.method
+                    onPicked: (v) => App.setSetting("clean/method", v)
                 }
             }
             Note { text: "LaMa в разы быстрее и без ComfyUI, но на сложном рисунке хуже. Если ComfyUI не найден, а LaMa скачана — включается сама. Скорость и модель Qwen — в «ComfyUI и Qwen»." }

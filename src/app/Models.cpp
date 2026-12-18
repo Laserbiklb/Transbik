@@ -1,4 +1,5 @@
 #include "Models.h"
+#include "core/ComfySetup.h"
 #include "core/Paths.h"
 #include "core/Settings.h"
 #include "engine/Ml.h"
@@ -39,15 +40,17 @@ void Models::init(Settings *settings) {
             qInfo().noquote() << QStringLiteral("Видеокарта NVIDIA: %1, драйвер %2%3").arg(m_gpu.name, m_gpu.driver,
                 m_gpu.driverOk ? QString() : QStringLiteral(" (для CUDA нужен %1 или новее)").arg(Cuda::kMinDriver));
         emit gpuChanged();
+        emit comfyChanged();     // от видеокарты зависят сборка ComfyUI и совет модели Qwen
     });
     watch->setFuture(QtConcurrent::run([] {
-        // для проверки разработчиком без NVIDIA: TRANSBIK_DEV_NVIDIA="имя,драйвер"
+        // для проверки разработчиком без NVIDIA: TRANSBIK_DEV_NVIDIA="имя,драйвер[,память МБ]"
         const QString dev = qEnvironmentVariable("TRANSBIK_DEV_NVIDIA");
         if (!dev.isEmpty()) {
             Cuda::Gpu g;
             g.name = dev.section(QLatin1Char(','), 0, 0);
             g.driver = dev.section(QLatin1Char(','), 1, 1);
             g.driverOk = g.driver.section(QLatin1Char('.'), 0, 0).toInt() >= Cuda::kMinDriver;
+            g.vramMb = dev.section(QLatin1Char(','), 2, 2).toInt();
             return g;
         }
         return Cuda::detect();
@@ -63,6 +66,15 @@ bool Models::findReady() const { return Download::ready(Paths::modelsDir(), Down
 QString Models::title() const {
     if (m_unpacking)
         return QStringLiteral("Распаковываю дополнение CUDA · %1 из %2 МБ").arg(mb(m_done), mb(m_total));
+    if (m_kind == Kind::Qwen) {
+        if (!m_qTitle.isEmpty())
+            return m_qTitle;
+        auto gb = [](qint64 b) { return QString::number(b / 1e9, 'f', 1).replace(QLatin1Char('.'), QLatin1Char(',')); };
+        if (m_qStage == QStage::Download)
+            return QStringLiteral("Скачиваю ComfyUI · %1 из %2 ГБ").arg(gb(m_done), gb(m_total));
+        const ComfySetup::Tier *t = ComfySetup::tier(m_qTier);
+        return QStringLiteral("Качаю модель Qwen «%1» · %2 из %3 ГБ").arg(t ? t->title : QString(), gb(m_done), gb(m_total));
+    }
     switch (m_kind) {
     case Kind::Cuda: return QStringLiteral("Скачиваю дополнение CUDA · %1 из %2 МБ").arg(mb(m_done), mb(m_total));
     case Kind::Lama: return QStringLiteral("Скачиваю умную заливку LaMa · %1 из %2 МБ").arg(mb(m_done), mb(m_total));
@@ -101,6 +113,14 @@ void Models::enqueue(Kind kind) {
 }
 
 void Models::startKind(Kind kind) {
+    if (kind == Kind::Qwen) {
+        m_kind = kind;
+        m_qStage = QStage::None;
+        m_qCancel = std::make_shared<std::atomic_bool>(false);
+        emit stateChanged();
+        qwenStep();
+        return;
+    }
     const bool ready = kind == Kind::Find ? findReady() : kind == Kind::Lama ? lamaReady() : kind == Kind::Sam ? samReady() : false;
     if (ready) {                             // уже на месте
         if (kind == Kind::Find)
@@ -168,6 +188,10 @@ void Models::startJob(const QString &dir, const QList<Download::File> &files, co
         job->deleteLater();
         if (m_kind == Kind::Cuda) {
             cudaDownloaded(ok, stopped, error);
+            return;
+        }
+        if (m_kind == Kind::Qwen) {
+            qwenJobDone(ok, stopped, error);
             return;
         }
         const Kind kind = m_kind;
@@ -329,9 +353,13 @@ void Models::finishDropped(Kind kind, const QString &msg) {
         emit samFinished(false, true, msg);
     else if (kind == Kind::Cuda)
         emit cudaFinished(false, true, msg);
+    else if (kind == Kind::Qwen)
+        emit qwenFinished(false, true, msg);
 }
 
 void Models::stop() {
+    if (m_qCancel)
+        m_qCancel->store(true);           // распаковка, пакет gguf, копирование моделей
     if (m_job)
         m_job->stop();
     if (m_unpackStop)

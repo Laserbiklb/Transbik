@@ -6,6 +6,8 @@
 #include "core/ComfyServer.h"
 #include "core/Paths.h"
 #include "core/Settings.h"
+#include "core/ComfySetup.h"
+#include "Models.h"
 #include "engine/QwenPlan.h"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -22,10 +24,22 @@ Chapter::QwenSetup Chapter::qwenSetup() const {
     while (q.server.endsWith(QLatin1Char('/')))
         q.server.chop(1);
     q.comfyDir = m_settings ? m_settings->value(QStringLiteral("comfy/dir")).toString().trimmed() : QString();
-    // Qwen — если есть чем его запустить: адрес ComfyUI в настройках или установленный ComfyUI (свой или указанный)
-    q.on = method == QLatin1String("qwen") && (!q.server.isEmpty() || ComfyServer::find(q.comfyDir).has_value());
+    // выбранная модель Qwen (настройки «ComfyUI и Qwen»; по умолчанию — «Стандарт»)
+    q.settings.unet = Models::instance()->qwenFile(QStringLiteral("unet"));
+    q.settings.clip = Models::instance()->qwenFile(QStringLiteral("clip"));
+    q.settings.vae = Models::instance()->qwenFile(QStringLiteral("vae"));
+    q.wanted = method == QLatin1String("qwen");
+    // Qwen готов: адрес ComfyUI в настройках (у того ComfyUI свои модели) или установленный ComfyUI (свой или указанный)
+    // и все файлы выбранной модели. Не готов — стирает LaMa, если она скачана (включается сама)
+    q.ready = !q.server.isEmpty() ||
+              (ComfyServer::find(q.comfyDir).has_value() && ComfySetup::modelsReady(q.settings.unet, q.settings.clip, q.settings.vae));
+    q.on = q.wanted && q.ready;
     // скорость: «Быстро» — 14 шагов, 1280; «Обычно» — 25, 1536; «Качество» — 40, 1536
-    q.speed = m_settings ? m_settings->value(QStringLiteral("comfy/speed"), QStringLiteral("normal")).toString() : QStringLiteral("normal");
+    // пока не выбрано вручную: «Лёгкая» модель — «Быстро», остальные — «Обычно»
+    q.speed = m_settings ? m_settings->value(QStringLiteral("comfy/speed")).toString() : QString();
+    if (q.speed.isEmpty())
+        q.speed = Models::instance()->qwenFile(QStringLiteral("unet")).endsWith(QLatin1String(".gguf"), Qt::CaseInsensitive) ? QStringLiteral("fast")
+                                                                                                                      : QStringLiteral("normal");
     if (q.speed == QLatin1String("fast")) {
         q.settings.steps = 14;
         q.settings.resolution = 1280;
@@ -47,7 +61,8 @@ Chapter::QwenSetup Chapter::qwenSetup() const {
 
 QString Chapter::cleanerLabel() const {
     const QwenSetup q = qwenSetup();
-    if (!q.on)
+    // Qwen выбран, но не готов, а LaMa есть — стирает LaMa
+    if (!q.on && (!q.wanted || Models::instance()->lamaReady()))
         return QStringLiteral("LaMa");
     return QStringLiteral("Qwen · ") + (q.speed == QLatin1String("fast") ? QStringLiteral("Быстро") : q.speed == QLatin1String("quality") ? QStringLiteral("Качество")
                                                                                                                                          : QStringLiteral("Обычно"));

@@ -34,6 +34,7 @@ struct Gpu {
     QString name;          // «NVIDIA GeForce RTX 4060»; пусто — NVIDIA нет
     QString driver;        // «581.29»
     bool driverOk = false; // драйвер не старше нужного дополнению (580)
+    int vramMb = 0;        // память видеокарты, МБ (0 — неизвестно)
 };
 Gpu detect();
 constexpr int kMinDriver = 580;

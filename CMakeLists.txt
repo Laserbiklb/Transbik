@@ -17,6 +17,7 @@ qt_add_library(tbcore STATIC
     src/core/Download.h src/core/Download.cpp
     src/core/Comfy.h src/core/Comfy.cpp
     src/core/ComfyServer.h src/core/ComfyServer.cpp
+    src/core/ComfySetup.h src/core/ComfySetup.cpp
     src/core/Cuda.h src/core/Cuda.cpp
     src/core/NaturalSort.h src/core/NaturalSort.cpp
     src/core/ChapterFolder.h src/core/ChapterFolder.cpp
@@ -111,7 +112,7 @@ qt_add_qml_module(Transbik2
         src/app/ThumbProvider.h src/app/ThumbProvider.cpp
         src/app/FolderBrowser.h src/app/FolderBrowser.cpp
         src/app/Chapter.h src/app/Chapter.cpp src/app/ChapterResult.cpp src/app/ChapterBrush.cpp src/app/ChapterQwen.cpp
-        src/app/Models.h src/app/Models.cpp
+        src/app/Models.h src/app/Models.cpp src/app/ModelsQwen.cpp
         src/app/PhraseList.h src/app/PhraseList.cpp
         src/app/PageView.h src/app/PageView.cpp
         src/app/PixelSnap.h src/app/PixelSnap.cpp
@@ -163,8 +164,10 @@ qt_add_qml_module(Transbik2
         qml/screens/RelinkDialog.qml
         qml/screens/SettingsWindow.qml
         qml/screens/SetClean.qml
+        qml/screens/SetComfy.qml
         qml/screens/BrushPaint.qml
         qml/screens/QwenPiece.qml
+        qml/screens/NoComfyDialog.qml
         qml/screens/SetSave.qml
         qml/screens/SetView.qml
         qml/screens/SetTranslate.qml
@@ -306,8 +309,20 @@ qt_add_executable(test_find tests/test_find.cpp)
 target_link_libraries(test_find PRIVATE tbengine Qt6::Test)
 add_test(NAME find COMMAND test_find)
 
-# Свои узлы ComfyUI — рядом с программой (ComfyUI берёт их из папки программы)
-add_custom_command(TARGET Transbik2 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/comfy_nodes" "$<TARGET_FILE_DIR:Transbik2>/comfy_nodes")
+# Свои узлы ComfyUI — рядом с программой (ComfyUI берёт их из папки программы).
+# Узел ComfyUI-GGUF (city96, Apache-2.0) — для «Лёгкой» модели Qwen; закреплённая версия, берётся при сборке.
+FetchContent_Declare(comfygguf GIT_REPOSITORY https://github.com/city96/ComfyUI-GGUF.git GIT_TAG 6ea2651e7df66d7585f6ffee804b20e92fb38b8a
+    UPDATE_DISCONNECTED TRUE)
+FetchContent_GetProperties(comfygguf)
+if(NOT comfygguf_POPULATED)
+    FetchContent_Populate(comfygguf)
+endif()
+add_custom_command(TARGET Transbik2 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/comfy_nodes" "$<TARGET_FILE_DIR:Transbik2>/comfy_nodes"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Transbik2>/comfy_nodes/ComfyUI-GGUF"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${comfygguf_SOURCE_DIR}/__init__.py" "${comfygguf_SOURCE_DIR}/dequant.py"
+            "${comfygguf_SOURCE_DIR}/loader.py" "${comfygguf_SOURCE_DIR}/nodes.py" "${comfygguf_SOURCE_DIR}/ops.py" "${comfygguf_SOURCE_DIR}/LICENSE"
+            "${comfygguf_SOURCE_DIR}/requirements.txt" "$<TARGET_FILE_DIR:Transbik2>/comfy_nodes/ComfyUI-GGUF")
 foreach(t Transbik2 test_engine test_gpu test_find)
     foreach(f ${TB_ORT_RUNTIME})
         add_custom_command(TARGET ${t} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${f}" "$<TARGET_FILE_DIR:${t}>")

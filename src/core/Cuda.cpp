@@ -366,15 +366,21 @@ Gpu detect() {
     if (smi.isEmpty())
         return g;
     QProcess p;
-    p.start(smi, {QStringLiteral("--query-gpu=name,driver_version"), QStringLiteral("--format=csv,noheader")});
+    p.start(smi, {QStringLiteral("--query-gpu=name,driver_version,memory.total"), QStringLiteral("--format=csv,noheader,nounits")});
     if (!p.waitForFinished(5000)) {
         p.kill();
         return g;
     }
     if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
         return g;
-    const QString line = QString::fromLocal8Bit(p.readAllStandardOutput()).split(QLatin1Char('\n')).value(0).trimmed();
-    const int comma = line.lastIndexOf(QLatin1Char(','));
+    // «NVIDIA GeForce RTX 4060, 581.29, 8188» — в имени тоже может быть запятая, поэтому разбор с конца
+    QString line = QString::fromLocal8Bit(p.readAllStandardOutput()).split(QLatin1Char('\n')).value(0).trimmed();
+    int comma = line.lastIndexOf(QLatin1Char(','));
+    if (comma <= 0)
+        return g;
+    g.vramMb = line.mid(comma + 1).trimmed().toInt();
+    line = line.left(comma);
+    comma = line.lastIndexOf(QLatin1Char(','));
     if (comma <= 0)
         return g;
     g.name = line.left(comma).trimmed();

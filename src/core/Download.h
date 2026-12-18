@@ -31,6 +31,10 @@ struct File {
 QList<File> findModels();
 // Только распознавание (перечитать рамку): файлы PP-OCRv6
 QList<File> readModels();
+// Умная заливка LaMa (~208 МБ): Carve/LaMa-ONNX, lama_fp32.onnx — та же модель, что у старого Transbik
+QList<File> lamaModels();
+// «По объекту» SAM 2.1 tiny (~156 МБ): onnx-community/sam2.1-hiera-tiny-ONNX — кодировщик картинки и декодер маски
+QList<File> samModels();
 // Файлы, которых нет в папке или у которых не тот размер
 QList<File> missing(const QString &dir, const QList<File> &files);
 inline bool ready(const QString &dir, const QList<File> &files) { return missing(dir, files).isEmpty(); }

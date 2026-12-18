@@ -421,10 +421,9 @@ double estimateAngle(const Gray &mask, double base, int span) {
 
 // ---------------------------------------------------------------- маска букв по чистке
 
-Gray textMaskFromClean(const Rgb &orig, const Rgb &clean, int thr) {
+std::vector<int> tolerantDiff(const Rgb &orig, const Rgb &clean) {
     const int w = orig.w, h = orig.h;
-    // tolerant_diff: по каждому каналу — диапазон чистой картинки в окне 7 × 7 (сжатие и расширение OpenCV)
-    Gray m(w, h);
+    // по каждому каналу — диапазон чистой картинки в окне 7 × 7 (сжатие и расширение OpenCV)
     std::vector<int> d(size_t(w) * h, 0);
     const Kernel k = rect(7, 7);
     for (int c = 0; c < 3; ++c) {
@@ -441,6 +440,12 @@ Gray textMaskFromClean(const Rgb &orig, const Rgb &clean, int thr) {
                 d[size_t(y) * w + x] = std::max(d[size_t(y) * w + x], v);
             }
     }
+    return d;
+}
+
+Gray textMaskFromClean(const Rgb &orig, const Rgb &clean, int thr) {
+    Gray m(orig.w, orig.h);
+    const std::vector<int> d = tolerantDiff(orig, clean);
     for (size_t i = 0; i < m.px.size(); ++i)
         m.px[i] = d[i] > thr;
     m = open(m, rect(2, 2));

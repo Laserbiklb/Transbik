@@ -63,6 +63,19 @@ std::optional<CvLike::Gray> bubbleBody(const CvLike::Gray &free, double cx, doub
 // светлый фон похожего цвета (кремовое небо, бумага). Цвет пузыря — середина цвета чистой страницы в блоке текста,
 // допуск — tol. crop — чистая страница в тех же координатах, что place.
 CvLike::Gray sameColor(const CvLike::Rgb &crop, const CvLike::Gray &place, const QRectF &text, float tol);
+// ---- Чистка нейросетью (LaMa, Qwen) ----
+// Фраза, которую стирает нейросеть: рамка; grow — надпись поверх рисунка или звук (стёртое может выйти за рамку);
+// trust — рамку ставил или правил человек (за неё почти не выходим)
+struct HardBox { QRect r; bool grow = true; bool trust = false; };
+// Что стирать LaMa на странице (Project._lama_page): буквы часто выходят за рамку — смотрим шире и берём пятна букв,
+// заходящие в рамку (целиком, с обводкой и краем); огромные пятна (контур пузыря, рисунок) не берём; букв не видно
+// или они занимают почти всю рамку — заливаем рамку
+CvLike::Gray lamaHole(const CvLike::Rgb &orig, const QList<HardBox> &boxes);
+// Взять из картинки нейросети только места текста, с мягким краем (clean.paste_regions): значки рядом с текстом
+// (сердечки, нотки) и чужие надписи у рамки остаются как были; у надписи поверх рисунка стёртое может выйти за рамку.
+// out — чистая страница (сюда вклеивается); others — рамки остальных фраз. Возвращает рамки стёртого по фразам.
+QList<QRect> pasteRegions(const CvLike::Rgb &orig, const CvLike::Rgb &net, const QList<HardBox> &boxes, CvLike::Rgb &out,
+                          const QList<QRect> &others);
 // Вернуть телу мягкий край: точки place не дальше grow от body
 CvLike::Gray growWithin(const CvLike::Gray &body, const CvLike::Gray &place, float grow);
 // Самый большой прямоугольник свободного места с точкой (px, py) и без точек avoid: x0, y0, x1, y1 (clean._best_rect)

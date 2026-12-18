@@ -57,6 +57,25 @@ QList<File> findModels() {
     };
 }
 
+QList<File> lamaModels() {
+    return {{QStringLiteral("lama/lama_fp32.onnx"), QStringLiteral("Carve/LaMa-ONNX"), QStringLiteral("c3c0c9e468934d62e79c329e35d82dd09ff8c444"),
+             QStringLiteral("lama_fp32.onnx"), 208044816, "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6"}};
+}
+
+QList<File> samModels() {
+    const QString repo = QStringLiteral("onnx-community/sam2.1-hiera-tiny-ONNX"), rev = QStringLiteral("b9034919d2d898944252ac8984061e0efa48ed21");
+    return {
+        {QStringLiteral("sam2/onnx/vision_encoder.onnx"), repo, rev, QStringLiteral("onnx/vision_encoder.onnx"), 354238,
+         "4f30aacd3aaefbca81a0b7fe4c1fc96345570ea0a6f80ced599493d1b3be2e8c"},
+        {QStringLiteral("sam2/onnx/vision_encoder.onnx_data"), repo, rev, QStringLiteral("onnx/vision_encoder.onnx_data"), 134084864,
+         "e83df9866a5afe68ea7f0f721f18f65137fc3acbf0da1c74e946d363e09c69cc"},
+        {QStringLiteral("sam2/onnx/prompt_encoder_mask_decoder.onnx"), repo, rev, QStringLiteral("onnx/prompt_encoder_mask_decoder.onnx"), 213114,
+         "874414704c5d686db7d206a35f6e15d26563d50c8c4468fccc6739bd7e491dcf"},
+        {QStringLiteral("sam2/onnx/prompt_encoder_mask_decoder.onnx_data"), repo, rev, QStringLiteral("onnx/prompt_encoder_mask_decoder.onnx_data"), 20958208,
+         "e9874d900dd4134ed60eab1e97910327c2419e0b2954485d8fd6e7f1a1470f47"},
+    };
+}
+
 QList<File> readModels() {
     QList<File> out;
     for (const File &f : findModels())

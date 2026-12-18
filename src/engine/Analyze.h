@@ -26,6 +26,9 @@ QList<Line> splitLines(const Gray &mask);
 // Повернуть маску на angle градусов против часовой (с расширением холста)
 Gray rotateMask(const Gray &mask, double angle);
 double estimateAngle(const Gray &mask, double base = 0.0, int span = 40);
+// Насколько точка оригинала выходит за диапазон цветов чистой картинки рядом (окно 7 × 7) — tolerant_diff:
+// линии рисунка есть на обеих картинках (пусть сдвинутые на точку) — 0, буквы есть только в оригинале — много
+std::vector<int> tolerantDiff(const Rgb &orig, const Rgb &clean);
 // Буквы = то, что исчезло после чистки
 Gray textMaskFromClean(const Rgb &orig, const Rgb &clean, int thr = 30);
 Gray fillHoles(const Gray &mask);

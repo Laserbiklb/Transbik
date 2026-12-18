@@ -28,6 +28,7 @@
 #include "engine/Clean.h"
 #include "engine/Parse.h"
 #include "engine/Insert.h"
+#include "engine/Lama.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1097,6 +1098,197 @@ private slots:
         if (ippPts)
             qInfo().noquote() << QString("  на границе частей общего пузыря отличаются %1 точек (%2): равные расстояния, IPP округляет иначе")
                                      .arg(ippPts).arg(ippNotes.join(", "));
+    }
+    // Умная заливка LaMa — как в старом Transbik (tests/golden/lama.json и lama/*.png, tools/old_lama_gen.py): на той же
+    // маске та же модель дорисовывает то же. Сеть в другой сборке ONNX Runtime считает чуть иначе — сверка с допуском.
+    void lamaFillLikeOld() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC"), models = qEnvironmentVariable("TRANSBIK_MODELS");
+        const QString model = models + "/" + Lama::modelRel();
+        if (dir.isEmpty() || !QFileInfo::exists(model))
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC) или модели LaMa (TRANSBIK_MODELS/lama/lama_fp32.onnx)");
+        QFile gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/lama.json"));
+        QVERIFY(gf.open(QIODevice::ReadOnly));
+        const QJsonObject gold = QJsonDocument::fromJson(gf.readAll()).object()["pages"].toObject();
+        long pts = 0, big = 0;
+        double sum = 0, ms = 0;
+        int pages = 0;
+        for (auto it = gold.begin(); it != gold.end(); ++it) {
+            const QJsonObject r = it.value().toObject();
+            if (!r.contains("hole"))
+                continue;
+            const CvLike::Rgb orig = CvLike::Rgb::from(QImage(dir + "/en/" + it.key()));
+            const QJsonArray hr = r["holeRect"].toArray();
+            const int x0 = hr[0].toInt(), y0 = hr[1].toInt(), w = hr[2].toInt(), h = hr[3].toInt();
+            const QByteArray hb = QByteArray::fromBase64(r["hole"].toString().toLatin1());
+            CvLike::Gray hole(orig.w, orig.h);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const int k = y * w + x;
+                    hole.at(x0 + x, y0 + y) = (uint8_t(hb[k / 8]) >> (7 - k % 8)) & 1;
+                }
+            const QImage want = QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/lama/") + QFileInfo(it.key()).completeBaseName() + ".png")
+                                    .convertToFormat(QImage::Format_RGB888);
+            QVERIFY(!want.isNull());
+            QElapsedTimer t;
+            t.start();
+            QString err;
+            const CvLike::Rgb got = Lama::fill(model, orig, hole, &err);
+            ms += t.elapsed();
+            QVERIFY2(!got.px.empty(), qPrintable(err));
+            for (int y = 0; y < orig.h; ++y)
+                for (int x = 0; x < orig.w; ++x) {
+                    const uint8_t *g = got.at(x, y);
+                    if (!hole.at(x, y)) {      // вне маски — оригинал
+                        QVERIFY2(std::equal(g, g + 3, orig.at(x, y)), qPrintable(it.key() + ": заливка тронула точку вне маски"));
+                        continue;
+                    }
+                    const uchar *wv = want.constScanLine(y - y0) + (x - x0) * 3;
+                    const int d = std::max({std::abs(g[0] - wv[0]), std::abs(g[1] - wv[1]), std::abs(g[2] - wv[2])});
+                    sum += d;
+                    big += d > 24;
+                    ++pts;
+                }
+            ++pages;
+        }
+        QVERIFY(pts > 0);
+        const double mean = sum / pts, share = 100.0 * big / pts;
+        qInfo().noquote() << QString("LaMa на %1 стр.: точек под маской %2, среднее отличие от старого Transbik %3 из 255, заметно отличаются (> 24) %4%; "
+                                     "%5 с на страницу")
+                                 .arg(pages).arg(pts).arg(mean, 0, 'f', 2).arg(share, 0, 'f', 2).arg(ms / 1000 / pages, 0, 'f', 1);
+        QVERIFY2(mean < 0.5 && share < 0.1, "заливка заметно отличается от старого Transbik");
+    }
+    // Чистка умной заливкой — как в старом Transbik (tests/golden/lama.json, tools/old_lama_gen.py): что стирать LaMa
+    // (маска) — точка в точку; вклейка выхода LaMa старого Transbik в чистую страницу (значки и чужие надписи остаются,
+    // у надписей поверх рисунка стёртое выходит за рамку) и рамки стёртого — как у старого
+    void lamaLikeOldTransbik() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC");
+        if (dir.isEmpty())
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC, tools/get_peppercarrot.py)");
+        QFile pf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/pc_phrases.json")), gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/lama.json"));
+        QVERIFY(pf.open(QIODevice::ReadOnly) && gf.open(QIODevice::ReadOnly));
+        const QJsonObject phr = QJsonDocument::fromJson(pf.readAll()).object()["pages"].toObject();
+        const QJsonObject gold = QJsonDocument::fromJson(gf.readAll()).object()["pages"].toObject();
+        int pages = 0, hardN = 0, holePts = 0;
+        long blendDiff = 0, blendMax = 0;
+        double holeMs = 0, pasteMs = 0;
+        for (auto pit = phr.begin(); pit != phr.end(); ++pit) {
+            const QString name = pit.key();
+            const QJsonObject g = gold[name].toObject();
+            const CvLike::Rgb orig = CvLike::Rgb::from(QImage(dir + "/en/" + name));
+            QList<Insert::Phrase> items;
+            for (const QJsonValue &v : pit.value().toArray()) {
+                const QJsonObject o = v.toObject();
+                const QJsonArray bb = o["bbox"].toArray();
+                Insert::Phrase p;
+                p.item.n = o["n"].toInt();
+                p.item.bbox = QRect(bb[0].toInt(), bb[1].toInt(), bb[2].toInt(), bb[3].toInt());
+                p.item.cls = o["cls"].toString();
+                p.item.kind = o["kind"].toString();
+                p.item.en = p.item.ru = o["en"].toString();
+                p.erase = p.insert = true;
+                items << p;
+            }
+            const Insert::Cleaned c = Insert::clean(orig, items, true);
+            CvLike::Rgb out = c.clean;
+            QList<int> fast;
+            for (const Insert::Phrase &p : items)
+                if (p.item.cleaned == QLatin1String("fast"))
+                    fast << p.item.n;
+            QList<int> wantFast;
+            for (const QJsonValue &v : g["fast"].toArray())
+                wantFast << v.toInt();
+            QCOMPARE(fast, wantFast);
+            QList<Clean::HardBox> hard;
+            QList<QRect> others;
+            QList<int> hardNums;
+            for (const Insert::Phrase &p : items) {
+                if (c.waiting.contains(p.item.n)) {
+                    hard << Clean::HardBox{p.item.bbox, p.item.kind == QLatin1String("sfx") || p.item.cls == QLatin1String("text_free"), false};
+                    hardNums << p.item.n;
+                } else {
+                    others << p.item.bbox;
+                }
+            }
+            QList<int> wantHard;
+            for (const QJsonValue &v : g["hard"].toArray())
+                wantHard << v.toInt();
+            QCOMPARE(hardNums, wantHard);
+            if (!hard.isEmpty()) {
+                QElapsedTimer t;
+                t.start();
+                const CvLike::Gray hole = Clean::lamaHole(orig, hard);
+                holeMs += t.nsecsElapsed() / 1e6;
+                const QJsonArray hr = g["holeRect"].toArray();
+                const int x0 = hr[0].toInt(), y0 = hr[1].toInt(), w = hr[2].toInt(), h = hr[3].toInt();
+                const QByteArray hb = QByteArray::fromBase64(g["hole"].toString().toLatin1());
+                int diff = 0;
+                for (int y = 0; y < orig.h; ++y)
+                    for (int x = 0; x < orig.w; ++x) {
+                        bool want = false;
+                        if (x >= x0 && x < x0 + w && y >= y0 && y < y0 + h) {
+                            const int k = (y - y0) * w + (x - x0);
+                            want = (uint8_t(hb[k / 8]) >> (7 - k % 8)) & 1;
+                        }
+                        diff += (hole.at(x, y) != 0) != want;
+                        holePts += want;
+                    }
+                QVERIFY2(diff == 0, qPrintable(name + QString(": маска для LaMa — %1 точек не те").arg(diff)));
+                // выход LaMa старого Transbik: оригинал, под маской — его заливка
+                CvLike::Rgb net = orig;
+                const QImage lw = QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/lama/") + QFileInfo(name).completeBaseName() + ".png")
+                                      .convertToFormat(QImage::Format_RGB888);
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        if (hole.at(x0 + x, y0 + y))
+                            std::copy_n(lw.constScanLine(y) + x * 3, 3, net.at(x0 + x, y0 + y));
+                QCOMPARE(QString(QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char *>(net.px.data()), qsizetype(net.px.size())),
+                                                          QCryptographicHash::Sha256).toHex()), g["lamaSha"].toString());
+                t.restart();
+                const CvLike::Rgb before = out;
+                const QList<QRect> eb = Clean::pasteRegions(orig, net, hard, out, others);
+                pasteMs += t.nsecsElapsed() / 1e6;
+                const QJsonArray we = g["eboxes"].toArray();
+                QCOMPARE(eb.size(), int(we.size()));
+                for (int k = 0; k < eb.size(); ++k) {
+                    const QJsonArray r = we[k].toArray();
+                    QCOMPARE(eb[k], QRect(r[0].toInt(), r[1].toInt(), r[2].toInt(), r[3].toInt()));
+                }
+                hardN += int(hard.size());
+            }
+            // чистая страница: вклейка с мягким краем (размытие Гаусса во float — на последнем знаке точка может
+            // разойтись на 1). Ждём: точки, которые вклейка старого Transbik поменяла, — как у него
+            // (tests/golden/lama/<имя>_clean.png), остальные — как до вклейки (у нас — после заливки простых пузырей)
+            const QByteArray sha = QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char *>(out.px.data()), qsizetype(out.px.size())),
+                                                            QCryptographicHash::Sha256).toHex();
+            if (sha != g["clean"].toString().toLatin1()) {
+                QVERIFY2(g.contains("pasteRect"), qPrintable(name + ": вклейки у старого нет, а страница другая"));
+                CvLike::Rgb want = c.clean;
+                const QJsonArray pr = g["pasteRect"].toArray();
+                const int px0 = pr[0].toInt(), py0 = pr[1].toInt(), pw = pr[2].toInt(), ph = pr[3].toInt();
+                const QByteArray pb = QByteArray::fromBase64(g["paste"].toString().toLatin1());
+                const QImage cw = QImage(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/lama/") + QFileInfo(name).completeBaseName() + "_clean.png")
+                                      .convertToFormat(QImage::Format_RGB888);
+                QCOMPARE(cw.size(), QSize(pw, ph));
+                for (int y = 0; y < ph; ++y)
+                    for (int x = 0; x < pw; ++x) {
+                        const int k = y * pw + x;
+                        if ((uint8_t(pb[k / 8]) >> (7 - k % 8)) & 1)
+                            std::copy_n(cw.constScanLine(y) + x * 3, 3, want.at(px0 + x, py0 + y));
+                    }
+                long off = 0;
+                for (size_t k = 0; k < out.px.size(); ++k) {
+                    const int d = std::abs(int(out.px[k]) - int(want.px[k]));
+                    blendMax = std::max<long>(blendMax, d);
+                    off += d > 0;
+                }
+                QVERIFY2(blendMax <= 1, qPrintable(name + QString(": вклейка отличается от старой на %1").arg(blendMax)));
+                blendDiff += off;
+            }
+            ++pages;
+        }
+        qInfo().noquote() << QString("чистка LaMa на %1 стр.: фраз для нейросети %2, точек маски %3 — маска и рамки стёртого совпали со старым Transbik; "
+                                     "чистая страница: %4 значений отличаются, не больше чем на %5; маска %6 мс, вклейка %7 мс на страницу")
+                                 .arg(pages).arg(hardN).arg(holePts).arg(blendDiff).arg(blendMax).arg(holeMs / pages, 0, 'f', 1).arg(pasteMs / pages, 0, 'f', 1);
     }
     // Тело пузыря: что программа узнаёт как пузырь по форме (Clean::bubbleBody)
     void bubbleBodyShape() {

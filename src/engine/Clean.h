@@ -1,6 +1,7 @@
 #pragma once
 #include "CvLike.h"
 #include <QList>
+#include <QPointF>
 #include <QRect>
 #include <QString>
 #include <optional>
@@ -39,5 +40,17 @@ bool fastMissed(const CvLike::Rgb &orig, const CvLike::Rgb &out, const Box &b);
 // «Своя территория» фразы в куске (x0, y0, w × h): точки ближе к её рамке, чем к рамке любой другой
 // (в сдвоенном пузыре каждому тексту — своя половина)
 CvLike::Gray cellMask(int w, int h, int x0, int y0, const QRect &own, const QList<QRect> &others);
+
+// Свободное место для перевода (clean.py: bubble_window, free_map, split_shared)
+// Кусок страницы (x0, y0, x1, y1 — QRect от x0, y0), в который пузырь попадает целиком; не замкнут — рамка с запасом pad
+QRect bubbleWindow(const CvLike::Rgb &cleaned, const QRect &b, int pad);
+// Свободное место пузыря в куске: связная область цвета фона вокруг блока текста (cx, cy, w, h — в куске).
+// textMask — где стояли буквы (там место свободно по определению). Нет места — пусто.
+std::optional<CvLike::Gray> freeMap(const CvLike::Rgb &crop, double cx, double cy, double w, double h, const CvLike::Gray *textMask);
+// Общий пузырь на несколько фраз: своя часть (mine) и возможные центры текста (в куске)
+struct Shared { CvLike::Gray mine; QList<QPointF> centers; };
+std::optional<Shared> splitShared(const CvLike::Gray &free, int x0, int y0, const QRect &own, const QList<QRect> &others);
+// Самый большой прямоугольник свободного места с точкой (px, py) и без точек avoid: x0, y0, x1, y1 (clean._best_rect)
+std::optional<QRect> bestRect(const CvLike::Gray &fr, int px, int py, const QList<QPoint> &avoid);
 
 }

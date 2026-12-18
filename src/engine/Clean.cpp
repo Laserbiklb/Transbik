@@ -1,5 +1,6 @@
 #include "Clean.h"
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <map>
@@ -321,4 +322,269 @@ bool Clean::fastMissed(const Rgb &orig, const Rgb &out, const Box &b) {
     left = open(left, rect(2, 2));
     // рамку правил сам пользователь — значит, в ней точно только текст: проверяем строго
     return double(left.count()) > std::max(25.0, ((coloured || b.trust) ? 0.05 : 0.2) * double(cnt));
+}
+
+// ---------------------------------------------------------------- свободное место
+
+QRect Clean::bubbleWindow(const Rgb &cleaned, const QRect &b, int pad) {
+    const int W = cleaned.w, H = cleaned.h;
+    const Rect4 base = expand(b.x(), b.y(), b.width(), b.height(), pad, W, H);
+    const QRect baseR(base.x0, base.y0, base.x1 - base.x0, base.y1 - base.y0);
+    const int cx = b.x() + b.width() / 2, cy = b.y() + b.height() / 2;
+    bool haveBg = false;
+    float bg[3] = {0, 0, 0};
+    for (const double mult : {3.0, 6.0, 10.0}) {        // пузырь бывает намного больше самого текста — окно растёт по шагам
+        const int big = int(mult * std::max(b.width(), b.height())) + pad;
+        const Rect4 r = expand(b.x(), b.y(), b.width(), b.height(), big, W, H);
+        const int w = r.x1 - r.x0, h = r.y1 - r.y0;
+        const int bx0 = std::max(0, b.x() - r.x0), by0 = std::max(0, b.y() - r.y0);
+        const int ix1 = std::min(w, bx0 + b.width()), iy1 = std::min(h, by0 + b.height());
+        if (!haveBg) {
+            if (ix1 <= bx0 || iy1 <= by0)
+                return baseR;
+            for (int k = 0; k < 3; ++k) {
+                std::vector<float> v;
+                v.reserve(size_t(ix1 - bx0) * size_t(iy1 - by0));
+                for (int y = by0; y < iy1; ++y)
+                    for (int x = bx0; x < ix1; ++x)
+                        v.push_back(float(cleaned.at(r.x0 + x, r.y0 + y)[k]));
+                bg[k] = median32(std::move(v));
+            }
+            haveBg = true;
+        }
+        Gray ok(w, h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const uint8_t *p = cleaned.at(r.x0 + x, r.y0 + y);
+                const float d0 = float(p[0]) - bg[0], d1 = float(p[1]) - bg[1], d2 = float(p[2]) - bg[2];
+                float s = d0 * d0;
+                s = s + d1 * d1;
+                s = s + d2 * d2;
+                ok.at(x, y) = s < 1600.0f;               // расстояние цвета < 40, без корня
+            }
+        for (int y = by0; y < iy1; ++y)                   // сам текст (и его следы) — тоже место пузыря
+            for (int x = bx0; x < ix1; ++x)
+                ok.at(x, y) = 1;
+        ok = close(ok, rect(3, 3));
+        std::vector<int> lab;
+        connectedComponents(ok, 4, lab);
+        const int k = lab[size_t(std::min(h - 1, cy - r.y0)) * w + std::min(w - 1, cx - r.x0)];
+        if (k == 0)
+            return baseR;
+        int rx0 = INT_MAX, ry0 = INT_MAX, rx1 = INT_MIN, ry1 = INT_MIN;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (lab[size_t(y) * w + x] == k) {
+                    rx0 = std::min(rx0, x);
+                    ry0 = std::min(ry0, y);
+                    rx1 = std::max(rx1, x + 1);
+                    ry1 = std::max(ry1, y + 1);
+                }
+        if (double(rx1 - rx0) * double(ry1 - ry0) > 0.45 * W * H)
+            return baseR;                                  // это не пузырь, а открытый фон страницы
+        // упёрлись в край окна (не в край страницы) — пробуем окно побольше
+        if ((rx0 == 0 && r.x0 > 0) || (ry0 == 0 && r.y0 > 0) || (rx1 == w && r.x1 < W) || (ry1 == h && r.y1 < H))
+            continue;
+        const int m = 8;
+        const int X0 = std::min(base.x0, std::max(0, r.x0 + rx0 - m)), Y0 = std::min(base.y0, std::max(0, r.y0 + ry0 - m));
+        const int X1 = std::max(base.x1, std::min(W, r.x0 + rx1 + m)), Y1 = std::max(base.y1, std::min(H, r.y0 + ry1 + m));
+        return QRect(X0, Y0, X1 - X0, Y1 - Y0);
+    }
+    return baseR;                                          // пузырь не замкнут
+}
+
+std::optional<Gray> Clean::freeMap(const Rgb &crop, double gcx, double gcy, double gw, double gh, const Gray *textMask) {
+    const int h = crop.h, w = crop.w;
+    const int cx = int(std::nearbyint(gcx)), cy = int(std::nearbyint(gcy));
+    if (!(0 <= cx && cx < w && 0 <= cy && cy < h))
+        return std::nullopt;
+    const int x0 = std::max(0, int(gcx - gw / 2)), x1 = std::min(w, int(gcx + gw / 2) + 1);
+    const int y0 = std::max(0, int(gcy - gh / 2)), y1 = std::min(h, int(gcy + gh / 2) + 1);
+    if (x1 - x0 < 4 || y1 - y0 < 4)
+        return std::nullopt;
+    float bg[3];
+    for (int k = 0; k < 3; ++k) {
+        std::vector<float> v;
+        v.reserve(size_t(x1 - x0) * size_t(y1 - y0));
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x)
+                v.push_back(float(crop.at(x, y)[k]));
+        bg[k] = median32(std::move(v));
+    }
+    Gray ok(w, h);
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            ok.at(x, y) = dist3(crop.at(x, y), bg) < 40.0f;
+    if (textMask && textMask->w == w && textMask->h == h) {
+        // там, где стояли буквы, место свободно по определению (слабые следы букв не мешают)
+        Gray t(w, h);
+        for (size_t i = 0; i < t.px.size(); ++i)
+            t.px[i] = textMask->px[i] > 0;
+        t = dilate(t, rect(7, 7));
+        for (size_t i = 0; i < ok.px.size(); ++i)
+            ok.px[i] = std::max(ok.px[i], t.px[i]);
+    }
+    ok = close(ok, rect(3, 3));
+    long in = 0;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            in += ok.at(x, y);
+    if (double(in) / double(long(x1 - x0) * (y1 - y0)) < 0.95)
+        return std::nullopt;
+    std::vector<int> lab;
+    const int n = connectedComponents(ok, 4, lab);
+    std::vector<long> cnt(size_t(n), 0);
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x)
+            ++cnt[size_t(lab[size_t(y) * w + x])];
+    int best = 0;           // max((число, номер)): больше точек, при равенстве — больший номер
+    for (int i = 1; i < n; ++i)
+        if (cnt[size_t(i)] > 0 && (best == 0 || cnt[size_t(i)] >= cnt[size_t(best)]))
+            best = i;
+    if (best == 0)
+        return std::nullopt;
+    Gray out(w, h);
+    for (size_t i = 0; i < out.px.size(); ++i)
+        out.px[i] = lab[i] == best;
+    return out;
+}
+
+namespace {
+// clean._runs_at: границы свободного участка строки y, в который попадает столбец x
+inline void runAt(const Gray &fr, int y, int x, int &L, int &R) {
+    int l = x;
+    while (l >= 0 && fr.at(l, y))
+        --l;
+    int r = x;
+    while (r < fr.w && fr.at(r, y))
+        ++r;
+    L = l + 1;          // x − kl + 1, где kl — расстояние до первой занятой точки слева (включая x)
+    R = r - 1;
+}
+}
+
+std::optional<QRect> Clean::bestRect(const Gray &fr, int px, int py, const QList<QPoint> &avoid) {
+    const int h = fr.h, w = fr.w;
+    if (!(0 <= px && px < w && 0 <= py && py < h) || !fr.at(px, py))
+        return std::nullopt;
+    int t = py;
+    while (t > 0 && fr.at(px, t - 1))
+        --t;
+    int bt = py;
+    while (bt < h - 1 && fr.at(px, bt + 1))
+        ++bt;
+    std::vector<int> L(size_t(h), 0), R(size_t(h), 0);
+    for (int y = t; y <= bt; ++y)
+        runAt(fr, y, px, L[size_t(y)], R[size_t(y)]);
+    const int nu = py - t + 1, nd = bt - py + 1;
+    std::vector<int> Lu(static_cast<size_t>(nu)), Ru(static_cast<size_t>(nu)), Ld(static_cast<size_t>(nd)), Rd(static_cast<size_t>(nd));
+    for (int i = 0; i < nu; ++i) {
+        const int y = py - i;
+        Lu[size_t(i)] = i ? std::max(Lu[size_t(i - 1)], L[size_t(y)]) : L[size_t(y)];
+        Ru[size_t(i)] = i ? std::min(Ru[size_t(i - 1)], R[size_t(y)]) : R[size_t(y)];
+    }
+    for (int j = 0; j < nd; ++j) {
+        const int y = py + j;
+        Ld[size_t(j)] = j ? std::max(Ld[size_t(j - 1)], L[size_t(y)]) : L[size_t(y)];
+        Rd[size_t(j)] = j ? std::min(Rd[size_t(j - 1)], R[size_t(y)]) : R[size_t(y)];
+    }
+    double bestA = -DBL_MAX;
+    int bi = 0, bj = 0, bL = 0, bR = 0;
+    for (int i = 0; i < nu; ++i)
+        for (int j = 0; j < nd; ++j) {
+            const int LL = std::max(Lu[size_t(i)], Ld[size_t(j)]), RR = std::min(Ru[size_t(i)], Rd[size_t(j)]);
+            const int up = py - i, dn = py + j;
+            double area = double(RR - LL + 1) * double(dn - up + 1);
+            for (const QPoint &q : avoid)
+                if (up <= q.y() && q.y() <= dn && LL <= q.x() && q.x() <= RR)
+                    area = -1;
+            if (area > bestA) {               // argmax — первое наибольшее
+                bestA = area;
+                bi = i;
+                bj = j;
+                bL = LL;
+                bR = RR;
+            }
+        }
+    if (bestA <= 0)
+        return std::nullopt;
+    const int y0 = py - bi, y1 = py + bj + 1;
+    return QRect(bL, y0, bR + 1 - bL, y1 - y0);
+}
+
+std::optional<Clean::Shared> Clean::splitShared(const Gray &free, int x0, int y0, const QRect &own, const QList<QRect> &others) {
+    const int H = free.h, W = free.w;
+    Gray full(W, H);
+    for (size_t i = 0; i < full.px.size(); ++i)
+        full.px[i] = free.px[i] > 0;
+    const double k = std::max(1.0, std::max(H, W) / 220.0);       // считаем на уменьшенной копии — так быстрее
+    const int sw = std::max(8, int(std::nearbyint(W / k))), sh = std::max(8, int(std::nearbyint(H / k)));
+    const Gray fr = resizeNearest(full, sw, sh);
+    const double kx = double(W) / sw, ky = double(H) / sh;
+    auto centre = [&](const QRect &r) {
+        return QPoint(int((r.x() + r.width() / 2.0 - x0) / kx), int((r.y() + r.height() / 2.0 - y0) / ky));
+    };
+    auto inside = [&](const QPoint &p) { return 0 <= p.x() && p.x() < sw && 0 <= p.y() && p.y() < sh && fr.at(p.x(), p.y()); };
+    QList<QPoint> pts{centre(own)};
+    if (!inside(pts[0]))
+        return std::nullopt;
+    for (const QRect &o : others)
+        if (const QPoint p = centre(o); inside(p))
+            pts.append(p);
+    if (pts.size() < 2)
+        return std::nullopt;
+    QList<QRect> rects;
+    for (int i = 0; i < pts.size(); ++i) {
+        QList<QPoint> avoid;
+        for (int j = 0; j < pts.size(); ++j)
+            if (j != i)
+                avoid.append(pts[j]);
+        const auto r = bestRect(fr, pts[i].x(), pts[i].y(), avoid);
+        if (!r)
+            return std::nullopt;
+        rects.append(*r);
+    }
+    // ядро каждой части: её прямоугольник без того, что попало в чужие прямоугольники
+    std::vector<Floats> dist;
+    for (int i = 0; i < rects.size(); ++i) {
+        Gray m(sw, sh);
+        auto fill = [&](const QRect &q, uint8_t v) {
+            for (int y = q.y(); y < q.y() + q.height(); ++y)
+                for (int x = q.x(); x < q.x() + q.width(); ++x)
+                    m.at(x, y) = v;
+        };
+        fill(rects[i], 1);
+        for (int j = 0; j < rects.size(); ++j)
+            if (j != i)
+                fill(rects[j], 0);
+        if (!m.any())
+            return std::nullopt;
+        for (uint8_t &v : m.px)
+            v = !v;
+        dist.push_back(distanceL2(m, 5));
+    }
+    Gray mine = fr;
+    for (size_t d = 1; d < dist.size(); ++d)
+        for (size_t i = 0; i < mine.px.size(); ++i)
+            mine.px[i] = mine.px[i] && dist[0].v[i] <= dist[d].v[i];
+    if (!mine.at(pts[0].x(), pts[0].y()))
+        return std::nullopt;
+    std::vector<int> lab;
+    connectedComponents(mine, 4, lab);
+    const int l0 = lab[size_t(pts[0].y()) * sw + pts[0].x()];
+    for (size_t i = 0; i < mine.px.size(); ++i)
+        mine.px[i] = lab[i] == l0;
+    Shared res;
+    const QRect &r0 = rects[0];
+    const double c0x = (r0.x() + r0.x() + r0.width()) / 2.0, c0y = (r0.y() + r0.y() + r0.height()) / 2.0;
+    if (mine.at(int(c0x), int(c0y)))
+        res.centers.append(QPointF(c0x * kx, c0y * ky));
+    if (const auto r1 = bestRect(mine, pts[0].x(), pts[0].y(), {}))
+        res.centers.append(QPointF((r1->x() + r1->x() + r1->width()) / 2.0 * kx, (r1->y() + r1->y() + r1->height()) / 2.0 * ky));
+    if (res.centers.isEmpty())
+        return std::nullopt;
+    res.mine = resizeNearest(mine, W, H);
+    for (size_t i = 0; i < res.mine.px.size(); ++i)
+        res.mine.px[i] = res.mine.px[i] && full.px[i];
+    return res;
 }

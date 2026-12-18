@@ -26,6 +26,7 @@
 #include "engine/Numbered.h"
 #include "engine/CvLike.h"
 #include "engine/Clean.h"
+#include "engine/Parse.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -873,6 +874,228 @@ private slots:
                                      "проверка простоты %5 мс на фразу, заливка %6 мс на простую фразу (старый Transbik, OpenCV с IPP: 2,1 и 4,7)")
                                  .arg(phrases).arg(plans).arg(fills).arg(missed).arg(planMs / std::max(1, phrases), 0, 'f', 1).arg(fillMs / std::max(1, simpleN), 0, 'f', 1);
         Q_UNUSED(ms)
+    }
+    // Разбор фраз перед вёрсткой — как в старом Transbik (tests/golden/analyze.json, tools/old_analyze_gen.py):
+    // место, размер, наклон, цвета, обводка, переход цвета, свободное место пузыря, общий пузырь, жирность.
+    // Чистая страница: простые пузыри — нашей заливкой, текст поверх рисунка — из версии без текста (на 34 точки ниже)
+    void analyzeLikeOldTransbik() {
+        const QString dir = qEnvironmentVariable("TRANSBIK_PC");
+        if (dir.isEmpty())
+            QSKIP("нет страниц Pepper&Carrot (TRANSBIK_PC, tools/get_peppercarrot.py)");
+        QFile pf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/pc_phrases.json")), gf(QStringLiteral(QT_TESTCASE_SOURCEDIR "/tests/golden/analyze.json"));
+        QVERIFY(pf.open(QIODevice::ReadOnly) && gf.open(QIODevice::ReadOnly));
+        const QJsonObject phr = QJsonDocument::fromJson(pf.readAll()).object()["pages"].toObject();
+        const QJsonObject goldAll = QJsonDocument::fromJson(gf.readAll()).object();
+        const QJsonObject gold = goldAll["pages"].toObject();
+        const int shift = goldAll["shift"].toInt();
+        QStringList errs;
+        auto num = [&](const QString &where, double a, const QJsonValue &b) {
+            if (!b.isDouble() || std::abs(a - b.toDouble()) > 1e-9 * std::max(1.0, std::abs(a)))
+                errs << QString("%1: %2 против %3").arg(where).arg(a, 0, 'g', 17).arg(b.isDouble() ? QString::number(b.toDouble(), 'g', 17) : b.toVariant().toString());
+        };
+        auto str = [&](const QString &where, const QString &a, const QJsonValue &b) {
+            const QString bs = b.isNull() ? QString() : b.toString();
+            if (a != bs)
+                errs << QString("%1: «%2» против «%3»").arg(where, a, bs);
+        };
+        auto flag = [&](const QString &where, bool a, const QJsonValue &b) {
+            if (a != b.toBool())
+                errs << QString("%1: %2 против %3").arg(where).arg(a).arg(b.toBool());
+        };
+        auto geomCmp = [&](const QString &where, const Analyze::Geom &g, bool guessed, const QJsonObject &w) {
+            num(where + " angle", g.angle, w["angle"]);
+            num(where + " cx", g.cx, w["cx"]);
+            num(where + " cy", g.cy, w["cy"]);
+            num(where + " w", g.w, w["w"]);
+            num(where + " h", g.h, w["h"]);
+            num(where + " cap", g.cap, w["cap"]);
+            num(where + " spacing", g.spacing, w["spacing"]);
+            str(where + " align", g.align, w["align"]);
+            num(where + " n_lines", g.nLines, w["n_lines"]);
+            flag(where + " vertical", g.vertical, w["vertical"]);
+            if (guessed == w.contains("w_text"))
+                errs << where + ": разбор по рамке не совпал";
+            if (!guessed) {
+                flag(where + " flat_marks", g.flatMarks, w["flat_marks"]);
+                num(where + " w_text", g.wText, w["w_text"]);
+            }
+            if ((g.maxW != 0) != w.contains("max_w"))
+                errs << where + QString(": место поверх рисунка %1 против %2").arg(g.maxW != 0).arg(w.contains("max_w"));
+            else if (g.maxW != 0) {
+                num(where + " max_w", g.maxW, w["max_w"]);
+                num(where + " max_h", g.maxH, w["max_h"]);
+            }
+        };
+        auto stCmp = [&](const QString &where, const Parse::Result &r, const QJsonObject &w) {
+            str(where + " fill", r.st.fill, w["fill"]);
+            str(where + " stroke", r.st.stroke, w["stroke"]);
+            num(where + " stroke_w", r.st.strokeW, w["stroke_w"]);
+            if (r.grad.has_value() != w.contains("grad"))
+                errs << where + QString(": переход цвета %1 против %2").arg(r.grad.has_value()).arg(w.contains("grad"));
+            else if (r.grad) {
+                const QJsonObject g = w["grad"].toObject();
+                str(where + " grad.dir", r.grad->dir, g["dir"]);
+                const QJsonArray st = g["stops"].toArray();
+                for (int k = 0; k < 3; ++k)
+                    str(where + QString(" grad.stops[%1]").arg(k), r.grad->stops.value(k), st[k]);
+            }
+        };
+        CvLike::Rng rng;            // один на весь прогон, страницы по порядку — как cv::theRNG в старом Transbik
+        int ippPts = 0;
+        QStringList ippNotes;
+        int done = 0, skipped = 0, frees = 0, shareds = 0, strokes = 0, grads = 0, warns = 0, bolds = 0;
+        double phraseMs = 0, boldMs = 0;
+        for (auto pit = phr.begin(); pit != phr.end(); ++pit) {
+            const QString name = pit.key();
+            const QImage img(dir + "/en/" + name), gimg(dir + "/gfx/" + name);
+            QVERIFY2(!img.isNull() && !gimg.isNull(), qPrintable(name));
+            const CvLike::Rgb orig = CvLike::Rgb::from(img), gfx = CvLike::Rgb::from(gimg);
+            const int W = orig.w, H = orig.h;
+            QList<Parse::Item> items;
+            for (const QJsonValue &v : pit.value().toArray()) {
+                const QJsonObject o = v.toObject();
+                const QJsonArray bb = o["bbox"].toArray();
+                Parse::Item it;
+                it.n = o["n"].toInt();
+                it.bbox = QRect(bb[0].toInt(), bb[1].toInt(), bb[2].toInt(), bb[3].toInt());
+                it.cls = o["cls"].toString();
+                it.kind = o["kind"].toString();
+                it.orient = o["orient"].toString();
+                it.en = it.ru = o["en"].toString();
+                items << it;
+            }
+            // чистая страница — как её соберёт программа: заливка простых пузырей, текст поверх рисунка — из версии без текста
+            CvLike::Rgb out = orig;
+            const QJsonArray src = pit.value().toArray();
+            for (int i = 0; i < items.size(); ++i) {
+                Parse::Item &it = items[i];
+                Clean::Box b{it.bbox.x(), it.bbox.y(), it.bbox.width(), it.bbox.height(), it.cls == QLatin1String("text_bubble"), {}, false};
+                for (int j = 0; j < items.size(); ++j)
+                    if (j != i)
+                        b.others << items[j].bbox;
+                if (src[i].toObject()["simple"].toBool()) {
+                    const CvLike::Rgb keep = out;
+                    QRect eb;
+                    bool ok = Clean::fastFill(orig, out, b, &eb);
+                    if (ok && Clean::fastMissed(orig, out, b)) {
+                        out = keep;
+                        ok = false;
+                    }
+                    if (ok) {
+                        it.cleaned = QStringLiteral("fast");
+                        if (eb.isValid() && eb != it.bbox)
+                            it.ebox = eb;
+                        continue;
+                    }
+                }
+                if (it.cls == QLatin1String("text_free")) {
+                    const int pad = int(std::max(8.0, 0.45 * std::max(b.w, b.h)));
+                    const int x0 = std::max(0, b.x - pad), y0 = std::max(0, b.y - pad);
+                    const int x1 = std::min(W, b.x + b.w + pad), y1 = std::min(H, b.y + b.h + pad);
+                    for (int y = y0; y < y1; ++y)
+                        std::copy_n(gfx.at(x0, y + shift), size_t(x1 - x0) * 3, out.at(x0, y));
+                    it.cleaned = QStringLiteral("qwen");
+                }
+            }
+            const QJsonObject gp = gold[name].toObject();
+            const QByteArray sha = QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char *>(out.px.data()), qsizetype(out.px.size())),
+                                                            QCryptographicHash::Sha256).toHex();
+            QVERIFY2(sha == gp["clean"].toString().toLatin1(), qPrintable(name + ": чистая страница не та, что у старого Transbik"));
+            QElapsedTimer bt;
+            bt.start();
+            const QSet<int> bold = Parse::boldAuto(orig, out, items);
+            boldMs += bt.nsecsElapsed() / 1e6;
+            bolds += int(bold.size());
+            CvLike::Gray taken(W, H);
+            const QJsonArray want = gp["items"].toArray();
+            int wi = 0;
+            for (int i = 0; i < items.size(); ++i) {
+                const Parse::Item &it = items[i];
+                if (!Parse::active(it))
+                    continue;
+                QVERIFY2(wi < want.size(), qPrintable(name + ": фраз больше, чем в эталоне"));
+                const QJsonObject w = want[wi++].toObject();
+                QCOMPARE(w["n"].toInt(), it.n);
+                const QString where = QString("%1 № %2").arg(name).arg(it.n);
+                flag(where + " жирная", bold.contains(it.n), w["boldAuto"]);
+                str(where + " чистка", it.cleaned, w["cleaned"]);
+                const QJsonArray eb = w["ebox"].toArray();
+                if (it.ebox.has_value() != !eb.isEmpty() || (it.ebox && *it.ebox != QRect(eb[0].toInt(), eb[1].toInt(), eb[2].toInt(), eb[3].toInt())))
+                    errs << where + ": рамка стёртого текста";
+                if (it.cleaned.isEmpty()) {
+                    flag(where + " пропуск", true, w["skipped"]);
+                    ++skipped;
+                    continue;
+                }
+                QElapsedTimer t;
+                t.start();
+                const Parse::Result r = Parse::phrase(orig, out, items, i, taken, rng);
+                phraseMs += t.nsecsElapsed() / 1e6;
+                ++done;
+                num(where + " x0", r.x0, w["x0"]);
+                num(where + " y0", r.y0, w["y0"]);
+                geomCmp(where + " geom", r.geom, r.guessed, w["geom"].toObject());
+                stCmp(where + " st", r, w["st"].toObject());
+                flag(where + " shared", r.shared, w["shared"]);
+                if (r.centers.has_value() != w["centers"].isArray())
+                    errs << where + ": центры общего пузыря";
+                else if (r.centers) {
+                    const QJsonArray c = w["centers"].toArray();
+                    if (c.size() != r.centers->size())
+                        errs << where + ": число центров";
+                    else
+                        for (int k = 0; k < c.size(); ++k) {
+                            num(where + " центр x", r.centers->at(k).x(), c[k].toArray()[0]);
+                            num(where + " центр y", r.centers->at(k).y(), c[k].toArray()[1]);
+                        }
+                }
+                str(where + " предупреждение", r.warn, w["warn"]);
+                if (r.free.has_value() != w.contains("free"))
+                    errs << where + QString(": свободное место %1 против %2").arg(r.free.has_value()).arg(w.contains("free"));
+                else if (r.free) {
+                    const QJsonObject f = w["free"].toObject();
+                    if (r.free->w != f["w"].toInt() || r.free->h != f["h"].toInt())
+                        errs << where + QString(": размер свободного места %1×%2 против %3×%4").arg(r.free->w).arg(r.free->h).arg(f["w"].toInt()).arg(f["h"].toInt());
+                    else {
+                        const QByteArray bits = QByteArray::fromBase64(f["bits"].toString().toLatin1());
+                        int diff = 0;
+                        for (size_t k = 0; k < r.free->px.size(); ++k)
+                            diff += (r.free->px[k] != 0) != bool((uint8_t(bits[qsizetype(k / 8)]) >> (7 - k % 8)) & 1);
+                        // Общий пузырь делится по расстоянию (маска 5): у OpenCV его считает Intel IPP, и на точном
+                        // равенстве двух расстояний IPP иногда округляет на 1 единицу последнего знака float иначе.
+                        // Такие точки на границе двух частей допускаем — не больше 0,05 % места — и показываем отдельно.
+                        if (diff && r.shared && diff <= std::max<qsizetype>(16, qsizetype(r.free->px.size()) / 2000))
+                            ippPts += diff, ippNotes << where;
+                        else if (diff)
+                            errs << where + QString(": свободное место — %1 точек не те").arg(diff);
+                    }
+                }
+                // что получает вёрстка: место и размер после поправок, тот же стиль, жирность
+                const QJsonObject rw = w["render"].toObject();
+                geomCmp(where + " вёрстка", Parse::layoutGeom(it, r, Parse::upperCase(it, items), false), r.guessed, rw["geom"].toObject());
+                stCmp(where + " вёрстка", r, rw["st"].toObject());
+                flag(where + " вёрстка: пузырь", it.cls == QLatin1String("text_bubble"), rw["bubble"]);
+                flag(where + " вёрстка: общий пузырь", r.shared, rw["shared"]);
+                flag(where + " вёрстка: жирная", bold.contains(it.n), rw["boldAll"]);
+                frees += r.free.has_value();
+                shareds += r.shared;
+                strokes += !r.st.stroke.isEmpty();
+                grads += r.grad.has_value();
+                warns += !r.warn.isEmpty();
+                // место перевода этой фразы занято — отмечаем рамку оригинала (так же сделал эталон)
+                Parse::markTaken(taken, it.bbox);
+            }
+            QCOMPARE(wi, int(want.size()));
+        }
+        if (!errs.isEmpty())
+            QFAIL(qPrintable(QString("%1 расхождений со старым Transbik:\n").arg(errs.size()) + errs.mid(0, 60).join('\n')));
+        qInfo().noquote() << QString("разбор фраз: %1 разобрано (%2 пропущено), свободное место у %3, общий пузырь %4, обводка %5, переход цвета %6, "
+                                     "предупреждений %7, жирных %8 — совпало со старым Transbik; разбор %9 мс на фразу, жирность %10 мс на страницу")
+                                 .arg(done).arg(skipped).arg(frees).arg(shareds).arg(strokes).arg(grads).arg(warns).arg(bolds)
+                                 .arg(phraseMs / std::max(1, done), 0, 'f', 1).arg(boldMs / std::max<qsizetype>(1, phr.size()), 0, 'f', 1);
+        if (ippPts)
+            qInfo().noquote() << QString("  на границе частей общего пузыря отличаются %1 точек (%2): равные расстояния, IPP округляет иначе")
+                                     .arg(ippPts).arg(ippNotes.join(", "));
     }
     // Картинка «С номерами»: уменьшение до 1800 по длинной стороне, красные рамки, номера в плашках не за краем
     void numberedImage() {

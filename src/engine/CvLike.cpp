@@ -266,8 +266,45 @@ Gray morphBinary(const Gray &m, const Kernel &k, bool dilating) {
 }
 bool binary(const Gray &m) { return std::all_of(m.px.cbegin(), m.px.cend(), [](uint8_t v) { return v <= 1; }); }
 
+// Окно-прямоугольник: наибольшее (наименьшее) по прямоугольнику = по строкам окна от наибольшего по отрезку строки.
+// Сначала по строкам, потом по столбцам — тот же результат, что и по всему окну, но 2·(w + h) сравнений вместо w·h.
+// Точки за краем картинки не считаются (как в OpenCV); якорь внутри окна, так что сама точка всегда в окне.
+template <bool Dilating>
+Gray morphRect(const Gray &m, const Kernel &k) {
+    const int W = m.w, H = m.h;
+    const int l = -k.ax, r = k.w - 1 - k.ax, t = -k.ay, b = k.h - 1 - k.ay;
+    auto pick = [](uint8_t a, uint8_t c) { return Dilating ? std::max(a, c) : std::min(a, c); };
+    Gray row(W, H), out(W, H);
+    for (int y = 0; y < H; ++y) {
+        const uint8_t *s = &m.px[size_t(y) * W];
+        uint8_t *d = &row.px[size_t(y) * W];
+        for (int x = 0; x < W; ++x) {
+            const int a = std::max(0, x + l), e = std::min(W - 1, x + r);
+            uint8_t v = s[a];
+            for (int i = a + 1; i <= e; ++i)
+                v = pick(v, s[i]);
+            d[x] = v;
+        }
+    }
+    for (int y = 0; y < H; ++y) {
+        const int a = std::max(0, y + t), e = std::min(H - 1, y + b);
+        uint8_t *d = &out.px[size_t(y) * W];
+        std::copy_n(&row.px[size_t(a) * W], W, d);
+        for (int i = a + 1; i <= e; ++i) {
+            const uint8_t *s = &row.px[size_t(i) * W];
+            for (int x = 0; x < W; ++x)
+                d[x] = pick(d[x], s[x]);
+        }
+    }
+    return out;
+}
+
 // dst(x, y) = max (или min) по точкам окна src(x + j − ax, y + i − ay); за краем — не считается (как в OpenCV)
 Gray morph(const Gray &m, const Kernel &k, bool dilating) {
+    if (m.empty())
+        return Gray(m.w, m.h);
+    if (std::all_of(k.on.cbegin(), k.on.cend(), [](uint8_t v) { return v != 0; }))
+        return dilating ? morphRect<true>(m, k) : morphRect<false>(m, k);
     if (binary(m)) {
         Gray fast = morphBinary(m, k, dilating);
         if (!fast.empty() || m.empty())

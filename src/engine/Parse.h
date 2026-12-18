@@ -31,6 +31,7 @@ struct Result {
     std::optional<Analyze::Gradient> grad;       // переход цвета (st.fill тогда — его середина)
     std::optional<Gray> free;                    // свободное место пузыря (в куске)
     bool shared = false;                         // в пузыре несколько фраз
+    std::optional<Gray> freeAll;                 // общий пузырь: всё место до дележа (как у старого Transbik — free)
     std::optional<QList<QPointF>> centers;       // возможные центры текста в своей части общего пузыря
     QString warn;                                // что показать человеку («проверь эту фразу»)
 };

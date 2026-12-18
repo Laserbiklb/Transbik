@@ -3,6 +3,8 @@
 #include <QList>
 #include <QPointF>
 #include <QRect>
+#include <QSize>
+#include <QRectF>
 #include <QString>
 #include <optional>
 
@@ -55,7 +57,14 @@ std::optional<Shared> splitShared(const CvLike::Gray &free, int x0, int y0, cons
 // стоит текст и куда вписывается круг не меньше половины самого большого круга у текста; всё заметно тоньше тела
 // (полосы, перешейки, хвостик) отрезается, края тела остаются на месте. cx, cy, tw, th — блок текста оригинала в куске.
 // Пусто — тело не найдено или выходит слишком маленьким (тогда место остаётся как было).
-std::optional<CvLike::Gray> bubbleBody(const CvLike::Gray &free, double cx, double cy, double tw, double th);
+// offset и full — где этот кусок лежит в настоящем окне и его размер (лента «уходит за край» — за край окна, а не куска)
+std::optional<CvLike::Gray> bubbleBody(const CvLike::Gray &free, double cx, double cy, double tw, double th, QPoint offset = {}, QSize full = {});
+// Только точки цвета самого пузыря: место ищется с допуском 40 (как у старого Transbik), и к белому пузырю прилипает
+// светлый фон похожего цвета (кремовое небо, бумага). Цвет пузыря — середина цвета чистой страницы в блоке текста,
+// допуск — tol. crop — чистая страница в тех же координатах, что place.
+CvLike::Gray sameColor(const CvLike::Rgb &crop, const CvLike::Gray &place, const QRectF &text, float tol);
+// Вернуть телу мягкий край: точки place не дальше grow от body
+CvLike::Gray growWithin(const CvLike::Gray &body, const CvLike::Gray &place, float grow);
 // Самый большой прямоугольник свободного места с точкой (px, py) и без точек avoid: x0, y0, x1, y1 (clean._best_rect)
 std::optional<QRect> bestRect(const CvLike::Gray &fr, int px, int py, const QList<QPoint> &avoid);
 

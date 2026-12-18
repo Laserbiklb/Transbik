@@ -194,6 +194,7 @@ Result phrase(const Rgb &orig, const Rgb &cleaned, const QList<Item> &items, int
                                 }
                     }
                     if (res.shared) {
+                        res.freeAll = *free;    // всё общее место — для дележа по форме пузырей при вставке
                         if (auto part = Clean::splitShared(*free, x0, y0, own(it), others)) {
                             free = part->mine;
                             res.centers = part->centers;

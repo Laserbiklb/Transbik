@@ -275,15 +275,19 @@ Gray morphRect(const Gray &m, const Kernel &k) {
     const int l = -k.ax, r = k.w - 1 - k.ax, t = -k.ay, b = k.h - 1 - k.ay;
     auto pick = [](uint8_t a, uint8_t c) { return Dilating ? std::max(a, c) : std::min(a, c); };
     Gray row(W, H), out(W, H);
+    // по строке: сама точка (якорь в окне) и сдвиги на k для каждого k окна — каждый сдвиг одним проходом по строке
+    // (такой цикл компилятор считает сразу по многим точкам); за краем точек нет — сдвиг там просто не участвует
     for (int y = 0; y < H; ++y) {
         const uint8_t *s = &m.px[size_t(y) * W];
         uint8_t *d = &row.px[size_t(y) * W];
-        for (int x = 0; x < W; ++x) {
-            const int a = std::max(0, x + l), e = std::min(W - 1, x + r);
-            uint8_t v = s[a];
-            for (int i = a + 1; i <= e; ++i)
-                v = pick(v, s[i]);
-            d[x] = v;
+        std::copy_n(s, W, d);
+        for (int k = l; k <= r; ++k) {
+            if (k == 0)
+                continue;
+            const int x0 = std::max(0, -k), x1 = std::min(W, W - k);
+            const uint8_t *sk = s + k;
+            for (int x = x0; x < x1; ++x)
+                d[x] = pick(d[x], sk[x]);
         }
     }
     for (int y = 0; y < H; ++y) {

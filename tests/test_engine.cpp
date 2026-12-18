@@ -1147,6 +1147,24 @@ private slots:
         const auto b4 = Clean::bubbleBody(tail, 200, 120, 140, 50);
         QVERIFY(b4.has_value());
         QCOMPARE(count(*b4, 0, 220, W, H), 0L);
+        // 6) белый пузырь и прилипший к нему кремовый фон (похожий цвет, место нашлось вместе): остаётся только пузырь
+        {
+            CvLike::Rgb page{W, H, std::vector<uint8_t>(size_t(W) * H * 3, 0)};
+            CvLike::Gray loose(W, H);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const bool bubble = (x - 140.0) * (x - 140.0) / (110.0 * 110.0) + (y - 150.0) * (y - 150.0) / (80.0 * 80.0) <= 1;
+                    const bool cream = x >= 200;
+                    uint8_t *p = page.at(x, y);
+                    if (bubble) { p[0] = p[1] = p[2] = 252; }
+                    else if (cream) { p[0] = 250; p[1] = 240; p[2] = 215; }
+                    else { p[0] = 60; p[1] = 80; p[2] = 120; }
+                    loose.at(x, y) = bubble || cream;
+                }
+            const CvLike::Gray only = Clean::sameColor(page, loose, QRectF(80, 120, 120, 60), 20.0f);
+            QCOMPARE(count(only, 260, 0, W, H), 0L);                       // крем не в счёт
+            QVERIFY(count(only, 0, 0, 250, H) >= 0.97 * count(loose, 0, 0, 200, H));   // пузырь цел
+        }
         // 5) место меньше текста — тело не находится, место остаётся как было
         CvLike::Gray small(W, H);
         ellipse(small, 200, 150, 30, 20);

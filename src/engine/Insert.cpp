@@ -78,6 +78,19 @@ Typeset::Mask toMask(const Gray &g) {
     m.bits.assign(g.px.cbegin(), g.px.cend());
     return m;
 }
+// Рамка ненулевых точек маски
+QRect inkedMask(const Gray &m) {
+    int x0 = INT_MAX, y0 = INT_MAX, x1 = -1, y1 = -1;
+    for (int y = 0; y < m.h; ++y)
+        for (int x = 0; x < m.w; ++x)
+            if (m.at(x, y)) {
+                x0 = std::min(x0, x);
+                x1 = std::max(x1, x);
+                y0 = std::min(y0, y);
+                y1 = std::max(y1, y);
+            }
+    return x1 < 0 ? QRect(0, 0, m.w, m.h) : QRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+}
 // Где на картинке краска (рамка непрозрачных точек)
 QRect inked(const QImage &img) {
     int x0 = INT_MAX, y0 = INT_MAX, x1 = -1, y1 = -1;
@@ -150,9 +163,52 @@ QList<Placed> place(const Rgb &orig, const Rgb &cleaned, const QList<Phrase> &it
         bool fits = true;
         if (r.free && it.cls == QLatin1String("text_bubble")) {
             o.anchor = QPointF(g.cx, g.cy);          // где стоял оригинал (в куске): в сдвоенном пузыре — его половинка
-            // место — только тело пузыря: прилипшие к нему поле страницы, белое небо, хвостик не в счёт
-            const std::optional<Gray> body = Clean::bubbleBody(*r.free, g.cx, g.cy, g.w, g.h);
-            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(prep.text, font, toMask(body ? *body : *r.free), o);
+            // Общий пузырь (слившиеся или наложенные пузыри нескольких фраз): каждая точка всего общего места — той фразе,
+            // к чьему английскому тексту она ближе (текст стоит посередине своего пузыря), а не по прямоугольникам
+            Gray place = *r.free;
+            if (r.shared && r.freeAll) {
+                QList<QRect> others;
+                for (int k = 0; k < items.size(); ++k)
+                    if (k != i && items[k].item.kind != QLatin1String("skip"))
+                        others << (items[k].item.ebox ? *items[k].item.ebox : items[k].item.bbox);
+                const QRect ownBox = it.ebox ? *it.ebox : it.bbox;
+                const QRect fb = inkedMask(*r.freeAll);      // считаем только в рамке общего места
+                const Gray cell = Clean::cellMask(fb.width(), fb.height(), r.x0 + fb.x(), r.y0 + fb.y(), ownBox, others);
+                Gray lobe(r.freeAll->w, r.freeAll->h);
+                long area = 0;
+                for (int y = 0; y < fb.height(); ++y)
+                    for (int x = 0; x < fb.width(); ++x) {
+                        const int X = fb.x() + x, Y = fb.y() + y;
+                        if (r.freeAll->at(X, Y) && cell.at(x, y) && !taken.at(r.x0 + X, r.y0 + Y))   // уже вставленный перевод — занято
+                            area += (lobe.at(X, Y) = 1);
+                    }
+                if (area >= 1.15 * g.w * g.h)
+                    place = lobe;
+            }
+            // только цвет самого пузыря (светлый фон похожего цвета не в счёт), и только тело пузыря:
+            // прилипшие поле страницы, небо, хвостик не в счёт. Не вышло — место как было.
+            // считаем только в рамке самого места (окно пузыря бывает в разы больше), с запасом в 2 точки
+            const QRect pb = inkedMask(place).adjusted(-2, -2, 2, 2).intersected(QRect(0, 0, place.w, place.h));
+            const Gray lp = place.crop(pb.x(), pb.y(), pb.width(), pb.height());
+            const double lcx = g.cx - pb.x(), lcy = g.cy - pb.y();
+            const QRectF textBox(lcx - g.w / 2, lcy - g.h / 2, g.w, g.h);
+            std::optional<Gray> body;
+            {
+                const Rgb crop = Analyze::crop(cleaned, r.x0 + pb.x(), r.y0 + pb.y(), r.x0 + pb.right() + 1, r.y0 + pb.bottom() + 1);
+                body = Clean::bubbleBody(Clean::sameColor(crop, lp, textBox, 20.0f), lcx, lcy, g.w, g.h, pb.topLeft(), QSize(place.w, place.h));
+                if (body)      // мягкий край пузыря (белое плавно переходит в фон) — снова место
+                    body = Clean::growWithin(*body, lp, 8.0f);
+            }
+            if (!body)
+                body = Clean::bubbleBody(lp, lcx, lcy, g.w, g.h, pb.topLeft(), QSize(place.w, place.h));
+            if (body) {      // обратно в координаты окна
+                Gray full(place.w, place.h);
+                for (int y = 0; y < body->h; ++y)
+                    for (int x = 0; x < body->w; ++x)
+                        full.at(pb.x() + x, pb.y() + y) = body->at(x, y);
+                body = std::move(full);
+            }
+            const QList<Typeset::BubblePart> parts = Typeset::layoutBubbleParts(prep.text, font, toMask(body ? *body : place), o);
             for (const Typeset::BubblePart &part : parts) {
                 drawn << Typeset::renderBubble(part.layout, font, ts, QPoint(r.x0, r.y0));
                 fits = fits && part.layout.fits;

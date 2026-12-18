@@ -612,8 +612,10 @@ std::vector<float> distanceTo(const Gray &s, int pad) {
 }
 }
 
-std::optional<Gray> Clean::bubbleBody(const Gray &free, double cx, double cy, double tw, double th) {
+std::optional<Gray> Clean::bubbleBody(const Gray &free, double cx, double cy, double tw, double th, QPoint offset, QSize full) {
     const int W = free.w, H = free.h;
+    if (full.isEmpty())
+        full = QSize(W, H);
     if (W < 4 || H < 4)
         return std::nullopt;
     Typeset::Mask fm;
@@ -687,7 +689,8 @@ std::optional<Gray> Clean::bubbleBody(const Gray &free, double cx, double cy, do
         Gray cut = out;
         for (int l = 1; l < n; ++l) {
             const Stat &c = st[size_t(l)];
-            const bool edge = c.left == 0 || c.top == 0 || c.left + c.width == W || c.top + c.height == H;
+            const bool edge = c.left + offset.x() == 0 || c.top + offset.y() == 0 || c.left + c.width + offset.x() == full.width()
+                              || c.top + c.height + offset.y() == full.height();
             if (!touches[size_t(l)] || !edge || c.area < 0.6 * c.width * c.height)
                 continue;                    // не касается тела, не уходит за край или не сплошная лента
             if (c.height >= 3 * c.width) {
@@ -727,5 +730,34 @@ std::optional<Gray> Clean::bubbleBody(const Gray &free, double cx, double cy, do
     }
     if (area < 1.15 * tw * th)
         return std::nullopt;             // тело меньше самого текста — форму не узнали, место остаётся как было
+    return out;
+}
+
+
+Gray Clean::sameColor(const Rgb &crop, const Gray &place, const QRectF &text, float tol) {
+    const int W = place.w, H = place.h;
+    const int x0 = std::clamp(int(text.left()), 0, W - 1), x1 = std::clamp(int(text.right()), 0, W - 1);
+    const int y0 = std::clamp(int(text.top()), 0, H - 1), y1 = std::clamp(int(text.bottom()), 0, H - 1);
+    float c[3];
+    for (int k = 0; k < 3; ++k) {
+        std::vector<float> v;
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if (place.at(x, y))
+                    v.push_back(float(crop.at(x, y)[k]));
+        c[k] = v.empty() ? 255.0f : median32(std::move(v));
+    }
+    Gray out(W, H);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+            out.at(x, y) = place.at(x, y) && dist3(crop.at(x, y), c) < tol;
+    return close(out, rect(3, 3));      // одиночные точки шума внутри пузыря — не дыры
+}
+
+Gray Clean::growWithin(const Gray &body, const Gray &place, float grow) {
+    const std::vector<float> d = distanceTo(body, int(std::ceil(grow)) + 2);
+    Gray out(body.w, body.h);
+    for (size_t i = 0; i < out.px.size(); ++i)
+        out.px[i] = place.px[i] && d[i] <= grow;
     return out;
 }

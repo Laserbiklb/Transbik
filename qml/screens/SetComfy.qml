@@ -7,7 +7,7 @@ import Transbik
 // «выбрана», «советую». Скорость: «Быстро», «Обычно», «Качество» (пока не выбрано вручную — по модели).
 // «Взять модели у другого ComfyUI…» — папка ComfyUI, чьи модели взять; «Свой workflow (Export API)…» — свой граф
 // вместо встроенного; «Указать свою модель…» — свой главный файл модели («Своя» в списке).
-// «Загружать Qwen заранее» — погашено, пока не сделано.
+// «Загружать Qwen заранее» — прогрев: когда перевод вставлен, ComfyUI запускается и Qwen загружается до «Старт».
 Grid {
     id: page
     readonly property bool wide: width >= 1000
@@ -20,11 +20,13 @@ Grid {
         : "Только для видеокарт NVIDIA. " + (st.vramGb > 0 ? "Видеокарта " + st.vramGb + " ГБ — советую «" + (rec.title || "") + "»." : "Советую «" + (rec.title || "") + "».")
     property string url: App.setting("comfy/url", "")
     property string speed: App.setting("comfy/speed", "")
+    property bool prewarm: App.setting("comfy/prewarm", true)
     Connections {
         target: App
         function onSettingChanged(key) {
             if (key === "comfy/url") page.url = App.setting("comfy/url", "")
             if (key === "comfy/speed") page.speed = App.setting("comfy/speed", "")
+            if (key === "comfy/prewarm") page.prewarm = App.setting("comfy/prewarm", true)
             if (key.startsWith("comfy/")) Models.refreshComfy()
         }
     }
@@ -75,8 +77,11 @@ Grid {
             }
             SettingsRow {
                 label: "Загружать Qwen заранее"
-                opacity: 0.45; enabled: false
-                TSwitch { anchors.verticalCenter: parent.verticalCenter; checked: true }
+                TSwitch {
+                    anchors.verticalCenter: parent.verticalCenter
+                    checked: page.prewarm
+                    onToggled: (on) => App.setSetting("comfy/prewarm", on)
+                }
             }
             Note { text: "Пока Qwen загружен заранее, занято много памяти видеокарты. Первый запуск ComfyUI — минута-две." }
             Row {

@@ -219,6 +219,11 @@ void interrupt(const QString &server) {
     h.post(server + QStringLiteral("/interrupt"), "{}", 5000);
 }
 
+void freeMemory(const QString &server) {
+    Http h;
+    h.post(server + QStringLiteral("/free"), R"({"unload_models":true,"free_memory":true})", 5000);
+}
+
 QString run(const Job &job, QString *error) {
     auto fail = [error](const QString &e) {
         if (error)

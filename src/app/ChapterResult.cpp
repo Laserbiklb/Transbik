@@ -365,6 +365,7 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
         return QStringLiteral("Глава не открыта");
     if (m_busy || m_modelRunning)
         return QStringLiteral("Подожди, пока закончится текущая работа");
+    warmStop(false);      // «Старт» прерывает прогрев Qwen (запуск ComfyUI — нет: он «Старт» и нужен)
     const bool fast = !m_settings || m_settings->value(QStringLiteral("clean/fast"), true).toBool();
     // умная заливка: 2 — на месте, 1 — качается (страницы с непростыми фразами доделаются, когда скачается), 0 — нет
     auto lama = std::make_shared<std::atomic_int>(Models::instance()->lamaReady() ? 2 : Models::instance()->lamaDownloading() ? 1 : 0);
@@ -447,6 +448,9 @@ QString Chapter::runStart(const QList<int> &pages, bool forceClean, bool forceAl
     QElapsedTimer timer;
     timer.start();
     auto post = [this, job](auto fn) { QMetaObject::invokeMethod(this, [this, job, fn] { if (job == m_job) fn(); }, Qt::QueuedConnection); };
+    // «Выгрузил модель из LM Studio…» — в «Ход последней работы»
+    qw.live->say = [this, post](const QString &line) { post([this, line] { logRun(line); }); };
+    m_qwenLive = qw.live;
 
     // Ход Qwen: внизу «Стр. 7 из 12 · Qwen… шаг 13 из 25 · 2 мин 10 с», на странице — кусок с подписью
     auto qwenTick = [=](int page, const QString &part, const QRect &rect, Comfy::Step st, double sec) {

@@ -85,6 +85,8 @@ class Chapter : public QAbstractListModel {
     Q_PROPERTY(bool brushWorking READ brushWorking NOTIFY brushWorkingChanged)  // мазок кисти ещё считается (умная заливка)
     Q_PROPERTY(bool samWorking READ samWorking NOTIFY samChanged)               // «По объекту»: нейросеть ищет контур
     Q_PROPERTY(QVariantMap qwenPiece READ qwenPiece NOTIFY busyChanged)         // кусок, который Qwen стирает сейчас (на странице)
+    // Qwen заранее: "" — нет; starting — ComfyUI запускается; warming — Qwen загружается; ready — уже загружен
+    Q_PROPERTY(QString warm READ warm NOTIFY warmChanged)
     Q_PROPERTY(QString cleanerLabel READ cleanerLabel NOTIFY cleanerChanged)    // «Qwen · Обычно» или «LaMa» — на кнопке «Чистка: …»
     Q_PROPERTY(QRectF samBox READ samBox NOTIFY samChanged)                     // …в этой рамке (точки страницы)
     Q_PROPERTY(int toStart READ toStart NOTIFY resultChanged)                    // страниц, которые сделает «Старт»
@@ -129,6 +131,7 @@ public:
     QString sfx() const { return m_sfx; }
     void setSfx(const QString &v);
     bool busy() const { return m_busy; }
+    QString warm() const { return m_warm; }
     QString busyTitle() const { return m_busyTitle; }
     int busyDone() const { return m_busyDone; }
     int busyTotal() const { return m_busyTotal; }
@@ -289,6 +292,7 @@ signals:
     void brushDone();       // все мазки посчитаны и на странице
     void samChanged();
     void cleanerChanged();
+    void warmChanged();
     void brushObjectDone(const QString &error);   // «По объекту» закончил: "" — мазок добавлен, иначе что не так
     void logChanged();
     void messagesChanged();
@@ -437,7 +441,12 @@ private:
         QString comfyDir;              // папка другой установки ComfyUI (настройки); пусто — свой
         // где работает ComfyUI: узнаётся при первом задании (адрес из настроек отвечает, свой уже запущен — или
         // программа запускает свой); общее для всех копий настройки одного «Старт»
-        struct Server { QString url, log, error, fatal; bool tried = false; };   // fatal — граф не принят: остальным то же
+        struct Server {
+            QString url, log, error, fatal;      // fatal — граф не принят: остальным то же
+            bool tried = false;
+            std::function<void(const QString &)> say;   // строка в «Ход последней работы» (из фона)
+        };
+        ModelApi::Config lm;           // адрес и ключ «Перевод моделью» (LM Studio): выгрузить модель перед Qwen
         std::shared_ptr<Server> live = std::make_shared<Server>();
     };
     QwenSetup qwenSetup() const;
@@ -446,6 +455,20 @@ private:
     using QwenTick = std::function<void(const QString &, const QRect &, Comfy::Step, double)>;
     // Найти или запустить ComfyUI для задания (в фоне). false — error в q.live->error
     static bool qwenServer(const QwenSetup &q, const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel);
+    static void qwenFreeLm(const QwenSetup &q);
+    // Прогрев: пока перевод вставлен, а «Старт» не нажат, — запустить ComfyUI и раз прогнать Qwen на крошечной
+    // картинке, чтобы на «Старт» модели были уже в памяти. Проверяется каждые 5 с
+    void warmTick();
+    void warmStop(bool quit);           // «Старт» — прервать задание прогрева; quit — ещё и запуск ComfyUI (закрытие главы)
+    void setWarm(const QString &s) { if (m_warm != s) { m_warm = s; emit warmChanged(); } }
+    QString warmKey(const QwenSetup &q) const;
+    QTimer m_warmTimer;
+    QString m_warm, m_warmKey, m_warmFailKey;
+    bool m_warming = false;
+    std::shared_ptr<std::atomic_bool> m_warmCancel, m_warmQuit;
+    // ComfyUI, который считает для «Старт» и прогрева: при закрытии главы (и программы) задание прерывается сразу,
+    // не дожидаясь фона (чужой ComfyUI иначе досчитал бы его зря)
+    std::shared_ptr<QwenSetup::Server> m_qwenLive, m_warmLive;
     struct QwenPage { int page; QString path; CvLike::Rgb orig; QList<QRect> boxes; };
     static QString qwenCropFile(const QwenSetup &q, const QString &pagePath, const QRect &rect, int r);
     // страница после Qwen (куски или целиком); пусто — error

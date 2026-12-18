@@ -54,6 +54,10 @@ Chapter::Chapter(QObject *parent) : QAbstractListModel(parent) {
         emit resultChanged();
     });
     connect(&m_autosave, &QTimer::timeout, this, [this] { if (m_dirty) save(); });
+    // Qwen заранее (прогрев): условия проверяются каждые 5 с
+    m_warmTimer.setInterval(5000);
+    connect(&m_warmTimer, &QTimer::timeout, this, &Chapter::warmTick);
+    m_warmTimer.start();
     // Где остановился (страница и шаг) — это не работа, а место: пишется само через полсекунды,
     // «Есть несохранённое» из-за этого не загорается.
     m_place.setSingleShot(true);
@@ -268,9 +272,16 @@ void Chapter::startPrints(const QList<Project::Page> &pages) {
 void Chapter::close() {
     if (!isOpen())
         return;
+    warmStop(true);
     if (m_modelRunning) // перевод моделью: готовые части уже записаны
         stop();
     m_runParts.clear();
+    // Qwen считает — прервать задание в ComfyUI сразу (свой ComfyUI и так закроется вместе с программой, чужой — нет)
+    for (const auto &live : {m_busy ? m_qwenLive : nullptr, m_warming ? m_warmLive : nullptr})
+        if (live && !live->url.isEmpty())
+            Comfy::interrupt(live->url);
+    m_qwenLive.reset();
+    m_warmLive.reset();
     if (m_busy) { // глава закрывается — работа останавливается, найденное до этого остаётся
         if (m_cancel)
             m_cancel->store(true);

@@ -8,6 +8,7 @@
 #include "core/Settings.h"
 #include "core/ComfySetup.h"
 #include "Models.h"
+#include "core/ModelApi.h"
 #include "engine/QwenPlan.h"
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -15,6 +16,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QPainter>
+#include <QtConcurrent>
 #include <QJsonDocument>
 
 Chapter::QwenSetup Chapter::qwenSetup() const {
@@ -53,6 +56,11 @@ Chapter::QwenSetup Chapter::qwenSetup() const {
     QFile ex(QDir(Paths::dataDir()).filePath(QStringLiteral("qwen_api.json")));
     if (ex.open(QIODevice::ReadOnly))
         q.exported = QJsonDocument::fromJson(ex.readAll()).object();
+    // перед Qwen — выгрузить модель из LM Studio по адресу из «Перевод моделью» (память видеокарты — Qwen)
+    q.lm.url = m_settings ? m_settings->value(QStringLiteral("model/url"), QString::fromLatin1(ModelApi::kDefaultUrl)).toString() : QString::fromLatin1(ModelApi::kDefaultUrl);
+    if (q.lm.url.trimmed().isEmpty())
+        q.lm.url = QString::fromLatin1(ModelApi::kDefaultUrl);
+    q.lm.key = m_settings ? Secret::unprotect(m_settings->value(QStringLiteral("model/key")).toString()) : QString();
     q.log = qEnvironmentVariable("TRANSBIK_DEV_COMFY_LOG");    // журнал чужого ComfyUI (для проверок); у своего — свой
     q.cache = QDir(Paths::cacheDir()).filePath(QStringLiteral("qwen"));
     q.work = QDir(q.cache).filePath(QStringLiteral("work"));
@@ -76,11 +84,23 @@ QString Chapter::hardCleanerSig() const {
         .arg(QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(q.exported).toJson(QJsonDocument::Compact), QCryptographicHash::Md5).toHex()));
 }
 
+// Перед первым заданием Qwen: модель в LM Studio выгрузить, чтобы память видеокарты досталась Qwen
+void Chapter::qwenFreeLm(const QwenSetup &q) {
+    const QStringList gone = ModelApi::unloadLmStudio(q.lm);
+    if (gone.isEmpty())
+        return;
+    const QString msg = QStringLiteral("Выгрузил модель из LM Studio, чтобы хватило памяти для Qwen: %1").arg(gone.join(QStringLiteral(", ")));
+    qInfo().noquote() << msg;
+    if (q.live->say)
+        q.live->say(msg);
+}
+
 bool Chapter::qwenServer(const QwenSetup &q, const QwenTick &tick, const std::shared_ptr<std::atomic_bool> &cancel) {
     QwenSetup::Server &sv = *q.live;
     if (sv.tried)
         return !sv.url.isEmpty();
     sv.tried = true;
+    qwenFreeLm(q);
     // адрес из настроек — если отвечает; иначе свой, уже запущенный программой; иначе программа запускает свой
     if (!q.server.isEmpty() && Comfy::alive(q.server)) {
         sv.url = q.server;
@@ -325,4 +345,121 @@ QString Chapter::qwenSheets(const QwenSetup &q, int count, const std::function<Q
         log(QStringLiteral("Qwen: %1").arg(label));
     }
     return {};
+}
+
+// ---------------------------------------------------------------- Qwen заранее
+
+QString Chapter::warmKey(const QwenSetup &q) const {
+    // что загружено в ComfyUI: где он, какая модель, свой ли workflow
+    return QStringList{q.server, q.comfyDir, q.settings.unet, q.settings.clip, q.settings.vae,
+                       QString::fromLatin1(QCryptographicHash::hash(QJsonDocument(q.exported).toJson(QJsonDocument::Compact), QCryptographicHash::Md5).toHex())}
+        .join(QLatin1Char('|'));
+}
+
+void Chapter::warmStop(bool quit) {
+    if (m_warmCancel)
+        m_warmCancel->store(true);
+    if (quit && m_warmQuit)
+        m_warmQuit->store(true);
+    if (m_warm != QLatin1String("ready"))
+        setWarm({});
+}
+
+void Chapter::warmTick() {
+    if (m_warming)
+        return;
+    const bool on = m_settings && m_settings->value(QStringLiteral("comfy/prewarm"), true).toBool();
+    QwenSetup q;
+    // не греется: выключено, глава закрыта, идёт работа, ставится Qwen, стирает LaMa, Qwen главе не нужен
+    if (!on && !m_warmKey.isEmpty()) {
+        // «Загружать Qwen заранее» выключили — загруженный заранее Qwen выгрузить из памяти видеокарты
+        m_warmKey.clear();
+        const QString url = !qwenSetup().server.isEmpty() ? qwenSetup().server : ComfyServer::runningUrl();
+        if (!url.isEmpty() && !m_busy)
+            (void)QtConcurrent::run([url] { Comfy::freeMemory(url); });
+    }
+    if (!on || !isOpen() || m_busy || m_modelRunning || Models::instance()->qwenDownloading() || !(q = qwenSetup()).on || !needsHard()) {
+        setWarm({});
+        return;
+    }
+    const QString key = warmKey(q);
+    // уже загружен: тот же ComfyUI и та же модель (свой ComfyUI ещё работает; адрес из настроек — отвечает ли, не проверяем)
+    if (key == m_warmKey && (!q.server.isEmpty() || !ComfyServer::runningUrl().isEmpty())) {
+        setWarm(QStringLiteral("ready"));
+        return;
+    }
+    if (key == m_warmFailKey)
+        return;                 // с этой настройкой прогрев уже не вышел — не пробовать каждые 5 с
+    m_warming = true;
+    m_warmCancel = std::make_shared<std::atomic_bool>(false);
+    m_warmQuit = std::make_shared<std::atomic_bool>(false);
+    auto cancel = m_warmCancel, quit = m_warmQuit;
+    setWarm(!q.server.isEmpty() || !ComfyServer::runningUrl().isEmpty() ? QStringLiteral("warming") : QStringLiteral("starting"));
+    QPointer<Chapter> self(this);
+    auto post = [self](auto fn) { QMetaObject::invokeMethod(qApp, [self, fn] { if (self) fn(); }, Qt::QueuedConnection); };
+    m_warmLive = q.live;
+    (void)QtConcurrent::run([q, key, cancel, quit, post, self] {
+        QElapsedTimer t;
+        t.start();
+        // ComfyUI: «Старт» запуск не прерывает (ему этот ComfyUI и нужен) — только закрытие главы
+        if (!qwenServer(q, nullptr, quit)) {
+            const QString err = q.live->error;
+            post([self, key, err, quit] {
+                self->m_warming = false;
+                self->setWarm({});
+                if (!quit->load()) {
+                    self->m_warmFailKey = key;
+                    qWarning().noquote() << QStringLiteral("Заранее запустить ComfyUI не получилось: %1").arg(err);
+                }
+            });
+            return;
+        }
+        if (cancel->load()) {
+            post([self] { self->m_warming = false; self->setWarm({}); });
+            return;
+        }
+        post([self] { self->setWarm(QStringLiteral("warming")); });
+        // крошечная картинка: Qwen загрузит модели, а считать почти нечего
+        const QString dir = QDir(q.cache).filePath(QStringLiteral("warm"));
+        QDir(dir).removeRecursively();
+        QDir().mkpath(dir);
+        QImage img(512, 512, QImage::Format_RGB32);
+        img.fill(Qt::white);
+        {
+            QPainter p(&img);
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(Qt::black, 6));
+            p.drawEllipse(QRectF(60, 60, 392, 392));
+        }
+        const QString src = QDir(dir).filePath(QStringLiteral("warmup.png"));
+        img.save(src);
+        Comfy::Job job;
+        job.server = q.live->url;
+        job.log = q.live->log;
+        job.image = src;
+        job.work = dir;
+        job.settings = q.settings;
+        job.settings.resolution = 512;
+        job.settings.steps = 2;
+        job.exported = q.exported;
+        job.cancel = cancel;
+        QString err;
+        const bool ok = !Comfy::run(job, &err).isEmpty();
+        QDir(dir).removeRecursively();
+        const qint64 sec = t.elapsed() / 1000;
+        post([self, ok, err, key, sec, cancel] {
+            self->m_warming = false;
+            if (ok) {
+                self->m_warmKey = key;
+                self->setWarm(QStringLiteral("ready"));
+                qInfo().noquote() << QStringLiteral("Qwen прогрет заранее за %1 с — на «Старт» модели уже загружены").arg(sec);
+                return;
+            }
+            self->setWarm({});
+            if (!cancel->load()) {
+                self->m_warmFailKey = key;
+                qWarning().noquote() << QStringLiteral("Прогреть Qwen заранее не получилось: %1").arg(err);
+            }
+        });
+    });
 }

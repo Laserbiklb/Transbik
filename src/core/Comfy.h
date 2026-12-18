@@ -65,4 +65,6 @@ QString run(const Job &job, QString *error);
 bool alive(const QString &server);
 // Прервать то, что ComfyUI считает сейчас
 void interrupt(const QString &server);
+// Выгрузить модели из памяти видеокарты (ComfyUI /free)
+void freeMemory(const QString &server);
 }

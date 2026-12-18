@@ -5,6 +5,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QEventLoop>
+#include <QTimer>
 #include <QUrl>
 #ifdef _WIN32
 #include <windows.h>
@@ -317,4 +319,45 @@ QString Secret::unprotect(const QString &stored) {
     }
 #endif
     return {};
+}
+
+// ---------------------------------------------------------------- выгрузка модели из LM Studio перед Qwen
+
+QStringList ModelApi::unloadLmStudio(const Config &cfg) {
+    QString root = base(cfg.url);
+    static const QRegularExpression ver(QStringLiteral("/v\\d+$"));
+    root.remove(ver);
+    QNetworkAccessManager nam;
+    auto call = [&](const QString &path, const QByteArray *body, QByteArray *out) {
+        QNetworkRequest rq{QUrl(root + path)};
+        rq.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        if (!cfg.key.isEmpty())
+            rq.setRawHeader("Authorization", "Bearer " + cfg.key.toUtf8());
+        rq.setTransferTimeout(body ? 30000 : 3000);
+        QNetworkReply *r = body ? nam.post(rq, *body) : nam.get(rq);
+        QEventLoop loop;
+        QObject::connect(r, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        const bool ok = r->error() == QNetworkReply::NoError && r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() / 100 == 2;
+        if (out)
+            *out = r->readAll();
+        r->deleteLater();
+        return ok;
+    };
+    QByteArray data;
+    if (!call(QStringLiteral("/api/v1/models"), nullptr, &data))
+        return {};
+    QStringList out;
+    for (const QJsonValue &m : QJsonDocument::fromJson(data).object().value(QLatin1String("models")).toArray()) {
+        const QJsonObject o = m.toObject();
+        if (o.value(QLatin1String("type")).toString() == QLatin1String("embedding"))
+            continue;      // маленькие, Qwen не мешают
+        for (const QJsonValue &in : o.value(QLatin1String("loaded_instances")).toArray()) {
+            const QString id = in.toObject().value(QLatin1String("id")).toString();
+            const QByteArray body = QJsonDocument(QJsonObject{{"instance_id", id}}).toJson(QJsonDocument::Compact);
+            if (!id.isEmpty() && call(QStringLiteral("/api/v1/models/unload"), &body, nullptr))
+                out << id;
+        }
+    }
+    return out;
 }

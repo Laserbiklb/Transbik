@@ -149,6 +149,9 @@ Window {
             : chapterScreen.adding ? "Добавить фразу: обведи текст мышью"
             : chapterScreen.brush !== "" ? chapterScreen.brushHint
             : Chapter.message.length > 0 ? Chapter.message
+            : !Chapter.busy && Chapter.warm === "starting" ? "ComfyUI запускается заранее…"
+            : !Chapter.busy && Chapter.warm === "warming" ? "Qwen загружается заранее…"
+            : !Chapter.busy && Chapter.warm === "ready" && Chapter.toStart > 0 ? "Qwen уже загружен — «Старт» начнёт сразу"
             : Chapter.searchedPages === 0 ? "Глава открыта: " + Chapter.pageCount + " стр. · текст ещё не искали"
             : "Глава открыта: " + Chapter.pageCount + " стр. · " + Chapter.phraseCount + " " + win.plural(Chapter.phraseCount, "фраза", "фразы", "фраз")
     }
@@ -981,11 +984,43 @@ Window {
         property bool sawPiece: false
         property bool sawStep: false
         property bool sawUnpack: false
+        property int warmWait: 0
         function ok(c, what) { if (!c) { bad = true; App.devLog("qwen-check: не прошло — " + what) } }
         onTriggered: {
             if (Chapter.busy) {
                 if (Chapter.qwenPiece.label !== undefined) sawPiece = true
                 if (Chapter.busyTitle.indexOf("шаг ") >= 0) sawStep = true
+                // qwen-close: Qwen считает — закрыть программу («Закрыть и остановить»): задание в ComfyUI прерывается
+                if (App.devAction === "qwen-close" && sawStep && n < 50) {
+                    n = 50
+                    win.close()
+                    ok(closeBusy.visible, "не спросили, закрывать ли во время работы")
+                    App.devLog("Закрываю программу посреди Qwen" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
+                    closeBusy.closeAndStop()
+                }
+                return
+            }
+            if (n === 40) {
+                // qwen-warm: перевод вставлен, «Старт» не нажат — Qwen загружается заранее, внизу видно
+                if (App.devAction === "qwen-warm") {
+                    if (Chapter.warm !== "ready") return
+                    ok(statusBar.text === "Qwen уже загружен — «Старт» начнёт сразу", "внизу не то: " + statusBar.text)
+                } else {
+                    // qwen-warm-stop: прогрев идёт — «Старт» прерывает его
+                    if (Chapter.warm !== "warming") return
+                    if (++warmWait < 5) return
+                    ok(statusBar.text === "Qwen загружается заранее…", "внизу не то: " + statusBar.text)
+                }
+                ok(Chapter.start() === "", "«Старт» не начался")
+                ok(Chapter.warm !== "warming", "прогрев не прервался")
+                n = 41
+                return
+            }
+            if (n === 41) {
+                const r = Chapter.pageResult
+                ok(r.started && r.placed === 3 && r.waiting === 0 && !r.error, "стр. 3 после «Старт»: " + JSON.stringify(r))
+                App.devLog("Проверка прогрева Qwen" + (bad ? " [qwen-bad]" : " [qwen-ok]"))
+                stop()
                 return
             }
             if (n >= 20 && n < 30) {
@@ -1008,6 +1043,7 @@ Window {
                 // qwen-own — свой ComfyUI из папки программы, без адреса; qwen-ask/nvidia/install — ComfyUI нет
                 if (["qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install"].indexOf(App.devAction) < 0)
                     App.setSetting("comfy/url", App.env("TRANSBIK_DEV_COMFY_URL"))
+                if (App.env("TRANSBIK_DEV_MODEL_URL") !== "") App.setSetting("model/url", App.env("TRANSBIK_DEV_MODEL_URL"))
                 Chapter.part = 0
                 Chapter.copyText(false)
                 Chapter.pasteAnswer(Chapter.devTranslateDemo(false))
@@ -1025,6 +1061,7 @@ Window {
                     n = 20
                     return
                 }
+                if (App.devAction === "qwen-warm" || App.devAction === "qwen-warm-stop") { n = 40; return }
                 ok(Chapter.cleanerLabel === "Qwen · Обычно", "чистка не Qwen: " + Chapter.cleanerLabel)
                 ok(!Chapter.needsLama(), "с Qwen спрашивают про LaMa")
                 ok(Chapter.start() === "", "«Старт» не начался")
@@ -1050,6 +1087,10 @@ Window {
                 let sheet = false
                 for (const l of Chapter.runLog) if (l.text.indexOf("Qwen: лист 1 из") === 0) sheet = true
                 ok(sheet, "общих листов не было")
+                // модель в LM Studio выгружена перед Qwen (поддельная LM Studio — TRANSBIK_DEV_MODEL_URL)
+                let lm = false
+                for (const l of Chapter.runLog) if (l.text === "Выгрузил модель из LM Studio, чтобы хватило памяти для Qwen: qwen3-14b") lm = true
+                ok(lm || App.env("TRANSBIK_DEV_MODEL_URL") === "", "в ходе работы нет «Выгрузил модель из LM Studio»")
                 sawPiece = false; sawStep = false
                 ok(Chapter.redraw(true) === "", "«Стереть заново» не началось")
             } else if (n === 2) {
@@ -1127,7 +1168,7 @@ Window {
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)
-        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "settings-comfy"].indexOf(App.devAction) < 0) win.screen = "start"
+        if (["chapter", "zoom", "tab", "full", "parked", "winstates", "layers", "layers-check", "layers-check-panels", "sharp-check", "sharp-check-panels", "translate", "translate-warn", "translate-table", "translate-check", "translate-spell", "translate-spell-check", "translate-model", "translate-model-check", "translate-find", "translate-find-check", "settings", "settings-view", "settings-translate", "settings-keep", "settings-clean", "result", "result-check", "result-running", "result-messages", "lama-check", "lama-ask", "lama-download", "brush", "brush-check", "brush-erase", "brush-object", "qwen-check", "qwen-running", "qwen-reject", "qwen-own", "qwen-ask", "qwen-nvidia", "qwen-install", "qwen-warm", "qwen-warm-stop", "qwen-close", "settings-comfy"].indexOf(App.devAction) < 0) win.screen = "start"
         if (App.devAction === "zoom") devTimer.start()
         if (App.devAction.startsWith("settings")) {
             settingsWindow.openSection(App.devAction === "settings-view" ? "view" : App.devAction === "settings-translate" ? "translate"

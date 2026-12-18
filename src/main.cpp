@@ -1,3 +1,4 @@
+#include <QThreadPool>
 #include "app/App.h"
 #include <QImageReader>
 #include "app/Chapter.h"
@@ -96,6 +97,8 @@ int main(int argc, char *argv[]) {
 #endif
     const int code = app.exec();
     Chapter::instance()->close();
+    // работа в фоне остановлена — дать ей закончиться, пока программа ещё жива (Qwen: прервать задание в ComfyUI)
+    QThreadPool::globalInstance()->waitForDone(10000);
     ComfyServer::stop();     // свой ComfyUI закрывается вместе с программой
     settings.saveNow();
     qInfo() << "Transbik 2 закрыт";

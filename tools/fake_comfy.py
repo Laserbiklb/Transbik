@@ -2,7 +2,10 @@
 вместо Qwen сильно размывает картинку (вклейка программы берёт из итога только места букв — для проверки хода хватает),
 итог кладёт туда, куда велит узел «Сохранить в папку». Полоску шагов («13/25 [00:06<00:05, 0.5s/it]») пишет в журнал,
 как настоящий ComfyUI.
-Запуск: python3 tools/fake_comfy.py ПОРТ ЖУРНАЛ [секунд_на_задание] [ok|reject|fail]"""
+В журнал пишет и что пришло: «ЗАДАНИЕ шагов N размер R», «ПРЕРВАТЬ», «ВЫГРУЗИТЬ» — по ним проверки видят прогрев и
+прерывание.
+Запуск: python3 tools/fake_comfy.py ПОРТ ЖУРНАЛ [секунд_на_задание] [ok|reject|fail|warmslow]
+(warmslow — задание прогрева, 2 шага, идёт 120 с: проверка, что «Старт» его прерывает)"""
 import json
 import os
 import sys
@@ -37,15 +40,19 @@ def work(pid, prompt):
                 save = n["inputs"]
             elif n.get("class_type") == "KSampler":
                 steps = int(n["inputs"].get("steps", 25))
+        sec = 120.0 if mode == "warmslow" and steps == 2 else seconds
         for k in range(steps + 1):
             if stop.is_set():
                 with lock:
                     jobs[pid] = {"status": {"status_str": "error", "completed": False,
                                             "messages": [["execution_interrupted", {}]]}}
                 return
-            el, left = seconds * k / steps, seconds * (steps - k) / steps
-            log(f"{int(100 * k / steps):3d}%| | {k}/{steps} [00:{int(el):02d}<00:{int(left):02d}, {seconds / steps:.2f}s/it]")
-            time.sleep(seconds / steps)
+            el, left = sec * k / steps, sec * (steps - k) / steps
+            log(f"{int(100 * k / steps):3d}%| | {k}/{steps} [00:{int(el) % 60:02d}<00:{int(left) % 60:02d}, {sec / steps:.2f}s/it]")
+            for _ in range(10):
+                if stop.is_set():
+                    break
+                time.sleep(sec / steps / 10)
         if mode == "fail":
             with lock:
                 jobs[pid] = {"status": {"status_str": "error", "completed": False, "messages": [
@@ -86,10 +93,18 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0)
         if self.path == "/interrupt":
+            log("ПРЕРВАТЬ")
             stop.set()
+            return self.send(200, {})
+        if self.path == "/free":
+            log("ВЫГРУЗИТЬ")
             return self.send(200, {})
         if self.path == "/prompt":
             prompt = json.loads(body)["prompt"]
+            for n in prompt.values():
+                if n.get("class_type") == "KSampler":
+                    res = [m["inputs"].get("resolution") for m in prompt.values() if m.get("class_type") == "TextEncodeQwenImage21"]
+                    log(f"ЗАДАНИЕ шагов {n['inputs'].get('steps')} размер {res[0] if res else '?'}")
             if mode == "reject":
                 return self.send(400, {"error": {"message": "Prompt outputs failed validation"},
                                        "node_errors": {"451": {"class_type": "UNETLoader", "errors": [

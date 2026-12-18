@@ -69,18 +69,32 @@ fi
 # Qwen через поддельный ComfyUI (tools/fake_comfy.py): «Старт», общие листы, запомненные куски; снимок посреди работы;
 # ComfyUI не принял задание
 CLOG="$T/comfy.log"
-for c in "qwen-check:200000:2:ok" "qwen-running:32000:14:ok" "qwen-reject:90000:2:reject"; do
+# Ещё: перед Qwen модель в LM Studio выгружается (поддельная LM Studio — tools/fake_model.py); qwen-warm — Qwen
+# загружается заранее (задание 2 шага, 512), внизу «Qwen уже загружен»; qwen-warm-stop — «Старт» прерывает прогрев;
+# qwen-close — закрыли программу посреди Qwen: задание в ComfyUI прервано
+MLOG="$T/lm.log"
+for c in "qwen-check:200000:2:ok" "qwen-running:32000:14:ok" "qwen-reject:90000:2:reject" "qwen-warm:200000:2:ok" "qwen-warm-stop:200000:2:warmslow" "qwen-close:60000:14:ok"; do
   IFS=: read -r a ms sec mode <<< "$c"
-  : > "$CLOG"
-  python3 "$D/fake_comfy.py" 18736 "$CLOG" "$sec" "$mode" & FC=$!; sleep 0.7
+  : > "$CLOG"; : > "$MLOG"
+  python3 "$D/fake_comfy.py" 18736 "$CLOG" "$sec" "$mode" & FC=$!
+  python3 "$D/fake_model.py" 18738 "$MLOG" & FM=$!; sleep 0.7
   python3 "$D/make_test_data.py" "$T" >/dev/null
   rm -rf "$T/home/data/cache/qwen"
-  out=$(TRANSBIK_DEV_COMFY_URL=http://127.0.0.1:18736 TRANSBIK_DEV_COMFY_LOG="$CLOG" "$D/shot.sh" "$T/shot_$a.png" $a "$T/home" $ms)
-  kill $FC 2>/dev/null; wait $FC 2>/dev/null || true
+  out=$(TRANSBIK_DEV_COMFY_URL=http://127.0.0.1:18736 TRANSBIK_DEV_COMFY_LOG="$CLOG" TRANSBIK_DEV_MODEL_URL=http://127.0.0.1:18738/v1 \
+        "$D/shot.sh" "$T/shot_$a.png" $a "$T/home" $ms)
+  kill $FC $FM 2>/dev/null; wait $FC $FM 2>/dev/null || true
   if [ "$a" != qwen-running ]; then
     echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: $a"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
   fi
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && { echo "СБОЙ: $a"; fail=1; }
+  [ $a = qwen-reject ] || grep -q "ВЫГРУЖЕНА qwen3-14b" "$MLOG" || { echo "СБОЙ: $a — модель в LM Studio не выгружена"; fail=1; }
+  grep -q "ВЫГРУЖЕНА nomic-embed" "$MLOG" && { echo "СБОЙ: $a — выгружена модель для поиска (embedding)"; fail=1; }
+  case $a in
+    qwen-warm) grep -q "ЗАДАНИЕ шагов 2 размер 512" "$CLOG" || { echo "СБОЙ: $a — прогрева не было"; fail=1; } ;;
+    qwen-warm-stop) grep -q "ПРЕРВАТЬ" "$CLOG" || { echo "СБОЙ: $a — «Старт» не прервал прогрев"; fail=1; } ;;
+    qwen-close) grep -q "ПРЕРВАТЬ" "$CLOG" || { echo "СБОЙ: $a — задание Qwen не прервано при закрытии"; fail=1; } ;;
+    qwen-check) grep -q "шагов 2 размер 512" "$CLOG" && { echo "СБОЙ: $a — прогрев, когда «Старт» уже нажат"; fail=1; } ;;
+  esac
 done
 # Qwen выбран, а ComfyUI нет: окно «Для Qwen нужен ComfyUI» (RTX 16 ГБ) и «Qwen считается только на NVIDIA» (нет NVIDIA)
 for c in "qwen-ask:NVIDIA GeForce RTX 4080,581.29,16384" "qwen-nvidia:"; do

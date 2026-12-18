@@ -33,6 +33,11 @@ int maxTokens(int lines);                    // 2500 + 120 на фразу, не
 
 struct Config { QString url, model, key, system; };
 
+// Перед Qwen: выгрузить из LM Studio (0.4 и новее: GET /api/v1/models, POST /api/v1/models/unload) загруженные модели,
+// чтобы память видеокарты досталась Qwen. Ждёт ответа (звать в фоне). Возвращает, какие выгружены; пусто — нечего
+// выгружать, по адресу не LM Studio (или старый) или не вышло
+QStringList unloadLmStudio(const Config &cfg);
+
 }
 
 // Запросы к модели (по одному). Ответы — сигналами; stop() обрывает текущий запрос.

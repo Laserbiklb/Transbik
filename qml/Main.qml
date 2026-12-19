@@ -1150,6 +1150,46 @@ Window {
         }
     }
 
+    // Замер скорости (--dev-action speed=ПАПКА; сравнение со старым Transbik — tools/old_start_speed.py): поиск текста
+    // на всей главе, «Старт» с умной заливкой LaMa (в конце пишет готовые файлы PNG и PSD). Перевод — «Перевод фразы N»
+    Timer {
+        id: devSpeed
+        interval: 100; repeat: true
+        property int n: 0
+        property real t0: 0
+        property real findS: 0
+        onTriggered: {
+            if (Chapter.busy || Models.downloading) return
+            if (n === 0) {
+                App.setSetting("clean/method", "lama")
+                t0 = Date.now()
+                const err = Chapter.findText(false)
+                if (err !== "") { App.devLog("speed: поиск не начался — " + err); Qt.quit(); return }
+                n = 1
+                return
+            }
+            if (n === 1) {
+                if (Chapter.searchedPages < Chapter.pageCount) return
+                findS = (Date.now() - t0) / 1000
+                let lines = []
+                for (let k = 1; k <= Chapter.phraseCount; ++k) lines.push(k + ". Перевод фразы " + k)
+                for (let p = 0; p < Chapter.parts.length; ++p) { Chapter.part = p; Chapter.copyText(false); Chapter.pasteAnswer(lines.join("\n")) }
+                Chapter.step = 3
+                t0 = Date.now()
+                const err = Chapter.start()
+                if (err !== "") { App.devLog("speed: «Старт» не начался — " + err); Qt.quit(); return }
+                n = 2
+                return
+            }
+            // «Старт» кончился; в конце он сам пишет готовые файлы — ждём и их
+            if (Chapter.releaseCount > 0) return
+            App.devLog("speed: " + JSON.stringify({ pages: Chapter.pageCount, phrases: Chapter.phraseCount, findS: findS,
+                                                   startS: (Date.now() - t0) / 1000, files: Chapter.readyFiles().length }))
+            stop()
+            Qt.quit()
+        }
+    }
+
     // «Собрать zip» (меню у «Релиз»): zip-menu — снимок меню с подменю форматов; zip-check — форматы PNG, JPG, PSD,
     // «Старт» записал готовые файлы — zip JPG («(JPG).zip»); правка перевода — «Сначала сделать «Релиз»?» → «Релиз и zip»
     Timer {
@@ -1310,6 +1350,7 @@ Window {
         App.windowReady()
         const eq = App.devAction.indexOf("=")
         if (eq > 0) { Recent.openFolder(App.devAction.substring(eq + 1)); if (App.devAction.startsWith("framecheck")) { devFrames.start(); return }
+            if (App.devAction.startsWith("speed")) { win.screen = "chapter"; devSpeed.start(); return }
             if (App.devAction.startsWith("find")) devFind.start(); return }
         // проверка резкости — на страницах без текста («Глава 11»): мелкие буквы в пузырях «Главы 12» меняют её мерку
         if (App.devAction !== "" && App.devAction !== "none" && Recent.count > 0) Recent.openAt(App.devAction.startsWith("sharp-check") && Recent.count > 1 ? 1 : 0)

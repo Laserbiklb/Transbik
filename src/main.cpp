@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
+#include <QQuickGraphicsConfiguration>
 #include <QQuickWindow>
 #include <QScreen>
 #include <QTimer>
@@ -55,12 +56,6 @@ int main(int argc, char *argv[]) {
     CrashDumps::install();
     qInfo().noquote() << QStringLiteral("Transbik 2 %1 запускается · папка %2").arg(QStringLiteral(TRANSBIK_VERSION), QDir::toNativeSeparators(Paths::programDir()));
 
-    // Запас готовых шейдеров видеокарты Qt по умолчанию кладёт в профиль пользователя Windows.
-    // У нас всё своё — в папке программы: data/cache.
-    const QByteArray gpuCache = QDir::toNativeSeparators(QDir(Paths::cacheDir()).filePath(QStringLiteral("gpu.bin"))).toUtf8();
-    qputenv("QSG_RHI_PIPELINE_CACHE_SAVE", gpuCache);
-    if (QFileInfo::exists(QString::fromUtf8(gpuCache)))
-        qputenv("QSG_RHI_PIPELINE_CACHE_LOAD", gpuCache);
 
     Settings settings(Paths::settingsFile());
     settings.load();
@@ -79,6 +74,20 @@ int main(int argc, char *argv[]) {
         qCritical() << "Окно не создалось";
         return 1;
     }
+    // Запас готовых шейдеров видеокарты Qt по умолчанию кладёт в профиль пользователя Windows.
+    // У нас всё своё — в папке программы: data/cache/gpu.bin. Путь передаётся окнам строкой, а не переменной
+    // окружения: в Windows переменная хранит путь в однобайтовой кодировке, и русские буквы в пути к программе
+    // ломались — кэш не писался. Окна (главное и настройки) ещё не показаны — успеваем до запуска видеокарты.
+    const QString gpuCache = QDir::toNativeSeparators(QDir(Paths::cacheDir()).filePath(QStringLiteral("gpu.bin")));
+    QDir().mkpath(Paths::cacheDir());
+    for (QWindow *w : QGuiApplication::topLevelWindows())
+        if (auto *q = qobject_cast<QQuickWindow *>(w)) {
+            QQuickGraphicsConfiguration cfg = q->graphicsConfiguration();
+            cfg.setPipelineCacheSaveFile(gpuCache);
+            if (QFileInfo::exists(gpuCache))
+                cfg.setPipelineCacheLoadFile(gpuCache);
+            q->setGraphicsConfiguration(cfg);
+        }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     App::instance()->attachWindow(window);
     App::instance()->placeWindow(window, QStringLiteral("window"), 1440, 900);

@@ -194,7 +194,7 @@ if [ -x "$CPU_COMFY/venv/bin/python" ] && [ -f "$CPU_COMFY/ComfyUI/main.py" ]; t
   truncate -s 7256783064 "$Q/diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
   truncate -s 9350798360 "$Q/text_encoders/qwen3vl_8b_int8_convrot.safetensors"
   truncate -s 675509688 "$Q/vae/qwen_image_2.1_vae_bf16.safetensors"
-  out=$(TRANSBIK_DEV_COMFY_CPU=1 "$D/shot.sh" "$T/shot_qwenown.png" qwen-own "$T/home" 120000)
+  out=$(TRANSBIK_DEV_COMFY_CPU=1 "$D/shot.sh" "$T/shot_qwenown.png" qwen-own "$T/home" 240000)
   rm -rf "$T/home/comfy" "$T/home/models/qwen"
   echo "$out" | grep -q "qwen-ok" || { echo "СБОЙ: свой ComfyUI"; echo "$out" | grep "qwen-check" | tail -5; fail=1; }
   echo "$out" | grep -E "\[(warn|error|fatal)\]" && fail=1

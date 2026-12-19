@@ -119,21 +119,36 @@ std::vector<float> gaussian(const std::vector<float> &v, int w, int h, double si
     }
     for (double &x : k)
         x /= sum;
+    // Складываем целыми строками (порядок слагаемых у каждой точки тот же, итог бит в бит): компилятор считает по
+    // несколько точек сразу, а края отражены заранее
     std::vector<float> tmp(v.size()), out(v.size());
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            double s = 0;
-            for (int i = -r; i <= r; ++i)
-                s += k[size_t(i + r)] * v[size_t(y) * w + reflect101(x + i, w)];
-            tmp[size_t(y) * w + x] = float(s);
+    std::vector<double> pad(size_t(w) + 2 * size_t(r)), acc(static_cast<size_t>(w));
+    for (int y = 0; y < h; ++y) {
+        const float *row = &v[size_t(y) * w];
+        for (int x = -r; x < w + r; ++x)
+            pad[size_t(x + r)] = row[reflect101(x, w)];
+        std::fill(acc.begin(), acc.end(), 0.0);
+        for (int i = 0; i < ks; ++i) {
+            const double kv = k[size_t(i)], *p = &pad[size_t(i)];
+            double *a = acc.data();
+            for (int x = 0; x < w; ++x)
+                a[x] += kv * p[x];
         }
-    for (int y = 0; y < h; ++y)
-        for (int x = 0; x < w; ++x) {
-            double s = 0;
-            for (int i = -r; i <= r; ++i)
-                s += k[size_t(i + r)] * tmp[size_t(reflect101(y + i, h)) * w + x];
-            out[size_t(y) * w + x] = float(s);
+        for (int x = 0; x < w; ++x)
+            tmp[size_t(y) * w + x] = float(acc[size_t(x)]);
+    }
+    for (int y = 0; y < h; ++y) {
+        std::fill(acc.begin(), acc.end(), 0.0);
+        for (int i = 0; i < ks; ++i) {
+            const double kv = k[size_t(i)];
+            const float *p = &tmp[size_t(reflect101(y + i - r, h)) * w];
+            double *a = acc.data();
+            for (int x = 0; x < w; ++x)
+                a[x] += kv * p[x];
         }
+        for (int x = 0; x < w; ++x)
+            out[size_t(y) * w + x] = float(acc[size_t(x)]);
+    }
     return out;
 }
 

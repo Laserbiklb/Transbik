@@ -47,11 +47,17 @@ QImage maskImage(int w, int h) {
     return m;
 }
 struct Diff { int max = 0; qint64 over1 = 0; QPoint at; };
+// У почти прозрачных точек (прозрачность 0 или 1 из 255 у обеих картинок) цвет не сравнивается — только прозрачность.
+// Видеокарта переводит итог в 8 бит сама, и Direct3D разрешает ей ошибиться до 0,6 ступени: точка 0,53/255
+// у эталона становится 1/255, а на NVIDIA — 0, и тогда её цвет обнуляется. На экране такая точка не видна.
 Diff compare(const QImage &a, const QImage &b) {
     Diff d;
     for (int y = 0; y < a.height(); ++y) {
         const uchar *pa = a.constScanLine(y), *pb = b.constScanLine(y);
         for (int x = 0; x < a.width() * 4; ++x) {
+            const int px = x - x % 4;
+            if (x % 4 != 3 && pa[px + 3] <= 1 && pb[px + 3] <= 1)
+                continue;
             const int v = qAbs(int(pa[x]) - int(pb[x]));
             if (v > d.max) { d.max = v; d.at = QPoint(x / 4, y); }
             d.over1 += v > 1;

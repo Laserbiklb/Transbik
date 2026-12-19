@@ -214,6 +214,18 @@ QString start(const QString &pref, const std::function<void(double)> &tick, cons
     }
 }
 
+namespace {
+// Windows: terminate() просит закрыться окно, а у ComfyUI окна нет — просьба не доходит, и программа ждала бы
+// 10 секунд при каждом закрытии. Поэтому сразу завершаем (как старый Transbik)
+void askToClose(QProcess *p) {
+#ifdef Q_OS_WIN
+    p->kill();
+#else
+    p->terminate();
+#endif
+}
+}
+
 void stop() {
     QPointer<QProcess> p;
     {
@@ -228,7 +240,7 @@ void stop() {
         QMetaObject::invokeMethod(p, [p] {
             if (!p)
                 return;
-            p->terminate();
+            askToClose(p);
             if (!p->waitForFinished(10000))
                 p->kill();
             p->deleteLater();
@@ -237,7 +249,7 @@ void stop() {
     }
     if (p->state() != QProcess::NotRunning) {
         qInfo().noquote() << QStringLiteral("Закрываю ComfyUI");
-        p->terminate();
+        askToClose(p);
         if (!p->waitForFinished(10000)) {
             p->kill();
             p->waitForFinished(3000);

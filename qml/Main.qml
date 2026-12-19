@@ -1152,6 +1152,7 @@ Window {
 
     // Замер скорости (--dev-action speed=ПАПКА; сравнение со старым Transbik — tools/old_start_speed.py): поиск текста
     // на всей главе, «Старт» с умной заливкой LaMa (в конце пишет готовые файлы PNG и PSD). Перевод — «Перевод фразы N»
+    // --dev-action speedqwen=ПАПКА — то же, но «Старт» с Qwen
     Timer {
         id: devSpeed
         interval: 100; repeat: true
@@ -1161,7 +1162,7 @@ Window {
         onTriggered: {
             if (Chapter.busy || Models.downloading) return
             if (n === 0) {
-                App.setSetting("clean/method", "lama")
+                App.setSetting("clean/method", App.devAction.startsWith("speedqwen") ? "qwen" : "lama")
                 t0 = Date.now()
                 const err = Chapter.findText(false)
                 if (err !== "") { App.devLog("speed: поиск не начался — " + err); Qt.quit(); return }

@@ -343,8 +343,15 @@ std::vector<Tensor> Model::run(const std::vector<Tensor> &inputs) {
             // видеокарта не справилась — дальше только процессор
             if (g_cuda)
                 setProblem(QString::fromLocal8Bit(e.what()).left(300));
+            qWarning().noquote() << QStringLiteral("«%1»: видеокарта не справилась, дальше считаю на процессоре: %2").arg(d->name, QString::fromLocal8Bit(e.what()).simplified().left(300));
             d->mode = QStringLiteral("cpu");
             d->gpu.reset();
+            try {
+                d->session(false);      // открыть модель на процессоре сейчас: без единой открытой модели ok() — «не готова»
+            } catch (const std::exception &e2) {
+                d->error = QStringLiteral("Модель «%1» не справилась: %2").arg(d->name, QString::fromLocal8Bit(e2.what()));
+                return {};
+            }
             return run(inputs);
         }
         d->error = QStringLiteral("Модель «%1» не справилась: %2").arg(d->name, QString::fromLocal8Bit(e.what()));

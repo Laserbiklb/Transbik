@@ -22,6 +22,8 @@ RAIN = {1: [("d", "WAIT UP!"), ("d", "WE'RE GOING TO BE LATE AGAIN."), ("s", "SP
         12: [("d", "GET WET, PROBABLY."), ("d", "VERY FUNNY."), ("s", "YAWN"), ("d", "GOOD NIGHT."), ("d", "SEE YOU TOMORROW!")]}
 AT = [(0.11, 0.07, 0.36, 0.085), (0.59, 0.2, 0.32, 0.07), (0.08, 0.53, 0.35, 0.12), (0.54, 0.52, 0.34, 0.085)]
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+if os.name == "nt":
+    FONT = r"C:\Windows\Fonts\arialbd.ttf"      # проверки на ПК: DejaVu в Windows нет
 
 def lines_for(text, font, width, d):
     words, out, cur = text.split(), [], ""

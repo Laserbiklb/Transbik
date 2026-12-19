@@ -515,12 +515,16 @@ private slots:
         QCOMPARE(Zip::write(zip, entries, [&](qint64 d, qint64 t) { last = d; all = t; }), QString());
         QCOMPARE(last, all);
         QCOMPARE(all, qint64(big.size() + 3 + 10));
+#ifdef Q_OS_WIN
+        const QString py = QStandardPaths::findExecutable(QStringLiteral("python"));      // python3.exe в Windows — заглушка Microsoft Store
+#else
         const QString py = QStandardPaths::findExecutable(QStringLiteral("python3"));
+#endif
         if (py.isEmpty())
             QSKIP("нет python3 — архив не проверен сторонней читалкой");
         auto check = [&](const QString &path, const QString &expect) {
             QProcess p;
-            p.start(py, {QStringLiteral("-c"), QStringLiteral("import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
+            p.start(py, {QStringLiteral("-X"), QStringLiteral("utf8"), QStringLiteral("-c"), QStringLiteral("import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
                                                              "n=z.namelist()\nprint(len(n), n[0], n[-1], sum(i.file_size for i in z.infolist()))"), path});
             QVERIFY(p.waitForFinished(120000));
             QCOMPARE(QString::fromUtf8(p.readAllStandardOutput()).trimmed(), expect);

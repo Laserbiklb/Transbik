@@ -194,6 +194,7 @@ target_link_libraries(Transbik2 PRIVATE tbcore tbengine Qt6::Concurrent Qt6::Qui
 
 if(MSVC)
     add_compile_options(/utf-8)
+    add_compile_definitions(_USE_MATH_DEFINES)   # M_PI в <cmath>: у Microsoft без этого его нет
     target_compile_options(tbcore PRIVATE /utf-8)
     target_compile_options(Transbik2 PRIVATE /utf-8)
 endif()

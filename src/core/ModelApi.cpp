@@ -142,6 +142,14 @@ QString ModelApi::userText(const QList<Page> &batch) {
 
 int ModelApi::maxTokens(int lines) { return qMin(12000, 2500 + 120 * lines); }
 
+bool ModelApi::looping(const QString &text) {
+    if (text.size() < 1500)
+        return false;
+    QString s = text.simplified();         // переносы и лишние пробелы между повторами не мешают
+    const QString tail = s.right(200);
+    return s.count(tail) >= 3;
+}
+
 // ---------------------------------------------------------------- запросы
 
 ModelClient::ModelClient(QObject *parent) : QObject(parent) {}
@@ -231,27 +239,84 @@ void ModelClient::check(const ModelApi::Config &cfg) {
 
 void ModelClient::ask(const ModelApi::Config &cfg, const QString &user, int lines) {
     stop();
+    // ответ — по частям (stream): видно, если модель пошла по кругу, и её можно оборвать сразу, а не через час
     QJsonObject body{{"messages", QJsonArray{QJsonObject{{"role", "system"}, {"content", cfg.system.isEmpty() ? ModelApi::systemPrompt() : cfg.system}},
                                              QJsonObject{{"role", "user"}, {"content", user}}}},
                      {"temperature", 0.3},
                      {"max_tokens", ModelApi::maxTokens(lines)},   // с запасом: «думающие» модели тратят часть ответа на рассуждения
-                     {"stream", false}};
+                     {"stream", true}};
     if (!cfg.model.trimmed().isEmpty())
         body.insert(QStringLiteral("model"), cfg.model.trimmed());
     const QByteArray data = QJsonDocument(body).toJson(QJsonDocument::Compact);
     QNetworkReply *r = send(cfg, QStringLiteral("/chat/completions"), &data, m_timeoutMs);
     m_reply = r;
-    connect(r, &QNetworkReply::finished, this, [this, r, cfg] {
+    struct Stream {
+        QByteArray raw, line;      // всё пришедшее (ответ целиком — у сервисов без stream) и недочитанная строка
+        QString content, thinking; // текст ответа и рассуждения
+        bool sse = false;
+        qsizetype checked = 0;     // на какой длине последний раз искали повторы
+    };
+    auto st = std::make_shared<Stream>();
+    connect(r, &QNetworkReply::readyRead, this, [this, r, st] {
+        if (r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
+            return;                // ошибку разберём в конце целиком
+        const QByteArray chunk = r->readAll();
+        st->raw += chunk;
+        if (!st->sse && st->raw.trimmed().startsWith("data:"))
+            st->sse = true;
+        if (!st->sse)
+            return;
+        st->line += chunk;
+        qsizetype nl;
+        while ((nl = st->line.indexOf('\n')) >= 0) {
+            const QByteArray l = st->line.left(nl).trimmed();
+            st->line.remove(0, nl + 1);
+            if (!l.startsWith("data:"))
+                continue;
+            const QByteArray payload = l.mid(5).trimmed();
+            if (payload == "[DONE]")
+                continue;
+            const QJsonObject delta = QJsonDocument::fromJson(payload).object().value(QLatin1String("choices")).toArray()
+                                          .at(0).toObject().value(QLatin1String("delta")).toObject();
+            st->content += delta.value(QLatin1String("content")).toString();
+            // рассуждения: LM Studio — reasoning_content, другие сервисы — reasoning
+            st->thinking += delta.value(QLatin1String("reasoning_content")).toString() + delta.value(QLatin1String("reasoning")).toString();
+        }
+        // рассуждения и ответ — по отдельности: хвост одного не должен заслонять повторы в другом
+        const qsizetype size = st->thinking.size() + st->content.size();
+        if (size - st->checked >= 1500) {
+            st->checked = size;
+            if (ModelApi::looping(st->thinking) || ModelApi::looping(st->content)) {
+                r->setProperty("looped", true);
+                r->abort();
+            }
+        }
+    });
+    connect(r, &QNetworkReply::finished, this, [this, r, cfg, st] {
         r->deleteLater();
         if (m_reply == r)
             m_reply = nullptr;
         if (r->property("stopped").toBool())
             return;   // «Стоп»
-        const QByteArray data = r->readAll();
+        if (r->property("looped").toBool()) {
+            emit answered(false, {}, QStringLiteral("Модель зациклилась: повторяет в рассуждениях одно и то же. Возьми другую модель "
+                                                    "или выключи рассуждения (thinking) у этой модели в LM Studio."));
+            return;
+        }
+        const QByteArray data = st->raw + r->readAll();
         if (r->error() != QNetworkReply::NoError || r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
             emit answered(false, {}, errorText(r, cfg, data));
             return;
         }
+        if (st->sse) {
+            if (st->content.trimmed().isEmpty()) {
+                emit answered(false, {}, QStringLiteral("Модель вернула пустой ответ."));
+                return;
+            }
+            emit answered(true, ModelApi::stripThink(st->content), {});
+            return;
+        }
+        // сервис ответил целиком (stream не понял)
         QJsonParseError pe;
         const QJsonDocument doc = QJsonDocument::fromJson(data, &pe);
         if (pe.error != QJsonParseError::NoError || !doc.isObject()) {

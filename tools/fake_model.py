@@ -2,7 +2,9 @@
 Запуск: python3 tools/fake_model.py ПОРТ. Модель в запросе задаёт поведение:
   qwen3-14b (или пусто) — переводит сразу;  slow — части без страницы 1 отвечают через 60 с (снимок «переводится…»);
   skip — в ответе на часть пропускает второй номер (программа должна спросить его ещё раз);
-  badkey — ошибка 401;  junk — ответ не списком.
+  badkey — ошибка 401;  junk — ответ не списком;  loop — «думающая» модель ходит по кругу в рассуждениях
+  (повторяет абзацы раз в 0,1 с, пока программа не оборвёт).
+Ответ — по частям (stream, как LM Studio), если программа его просит; иначе целиком.
 Ещё — как LM Studio 0.4: /api/v1/models (qwen3-14b загружена), /api/v1/models/unload; выгрузку пишет в журнал
 (второй аргумент, если задан)."""
 import json, re, sys, time
@@ -47,7 +49,18 @@ class H(BaseHTTPRequestHandler):
         if model == "slow" and "=== Страница 1 ===" not in user:
             time.sleep(60)   # первая часть — сразу, остальные — долго
         if model == "junk":
-            return self.send(200, {"choices": [{"message": {"content": "Извини, я не могу это перевести."}}]})
+            return self.reply(body, "Извини, я не могу это перевести.")
+        if model == "loop":
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            para = "Фраза 1: надо подобрать слово покороче, чтобы влезло в пузырь. Фраза 2: тон должен быть сердитым. "
+            try:
+                for _ in range(2000):   # ~3 мин, если не оборвут
+                    self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {"reasoning_content": para}}]}, ensure_ascii=False).encode() + b"\n\n")
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            except (BrokenPipeError, ConnectionResetError):
+                pass        # программа оборвала — так и надо
+            return
         lines = []
         for l in user.splitlines():
             m = re.match(r"^(\d+)\. (?:\[ЗВУК\] )?(.*)$", l)
@@ -56,6 +69,15 @@ class H(BaseHTTPRequestHandler):
         if model == "skip" and len(lines) > 1:
             lines.pop(1)   # пропустить второй номер (повторный вопрос — только о нём, одной строкой)
         text = "<think>Перевожу аккуратно.</think>\n" + "\n".join(lines)
-        self.send(200, {"choices": [{"message": {"role": "assistant", "content": text}}]})
+        self.reply(body, text)
+    def reply(self, body, text):
+        if not body.get("stream"):
+            return self.send(200, {"choices": [{"message": {"role": "assistant", "content": text}}]})
+        # по частям, как LM Studio: рассуждения отдельно, ответ кусками
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        chunks = [{"reasoning_content": "Смотрю на фразы."}] + [{"content": text[i:i + 40]} for i in range(0, len(text), 40)]
+        for d in chunks:
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": d}]}, ensure_ascii=False).encode() + b"\n\n")
+        self.wfile.write(b"data: [DONE]\n\n")
 
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1]) if len(sys.argv) > 1 else 18734), H).serve_forever()

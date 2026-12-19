@@ -235,6 +235,8 @@ public:
     int status = 200;
     bool garbage = false;              // отвечать не JSON
     bool slow = false;                 // не отвечать (для «Стопа»)
+    bool whole = false;                // отвечать целиком, без stream (сервис, который его не понимает)
+    QString thinking;                  // рассуждения перед ответом (LM Studio: delta.reasoning_content)
     std::function<QString(const QString &user)> reply;
     FakeModel() {
         server.listen(QHostAddress::LocalHost);
@@ -273,7 +275,24 @@ public:
                         const QJsonObject j = QJsonDocument::fromJson(body).object();
                         asked << j;
                         const QString user = j.value("messages").toArray().at(1).toObject().value("content").toString();
-                        out = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", reply(user)}}}}}}}).toJson();
+                        const QString text = reply(user);
+                        if (j.value("stream").toBool() && !whole && code == 200 && !garbage) {
+                            // по частям, как LM Studio: рассуждения, потом ответ — кусками по 40 знаков
+                            QByteArray sse;
+                            auto piece = [&sse](const char *key, const QString &s) {
+                                for (qsizetype i = 0; i < s.size(); i += 40)
+                                    sse += "data: " + QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"delta", QJsonObject{{key, s.mid(i, 40)}}}}}}})
+                                                          .toJson(QJsonDocument::Compact) + "\n\n";
+                            };
+                            piece("reasoning_content", thinking);
+                            piece("content", text);
+                            sse += "data: [DONE]\n\n";
+                            s->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: " + QByteArray::number(sse.size())
+                                     + "\r\nConnection: close\r\n\r\n" + sse);
+                            s->disconnectFromHost();
+                            return;
+                        }
+                        out = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", text}}}}}}}).toJson();
                     } else
                         code = 404;
                     if (garbage)
@@ -900,6 +919,30 @@ private slots:
         QCOMPARE(body.value("model").toString(), QStringLiteral("qwen3-14b"));
         QCOMPARE(body.value("temperature").toDouble(), 0.3);
         QCOMPARE(body.value("max_tokens").toInt(), 2740);
+        QVERIFY(body.value("stream").toBool());                           // ответ по частям
+        // сервис без stream — ответ целиком тоже понимается
+        fake.whole = true;
+        done = false;
+        c.ask({fake.url(), "qwen3-14b", "", ""}, "5. HEY", 1);
+        QVERIFY(modelWait(done));
+        QVERIFY2(ok && text == QStringLiteral("5. ПЕРЕВОД"), qPrintable(error + text));
+        fake.whole = false;
+        // рассуждения (LM Studio кладёт их отдельно) в перевод не попадают; модель пошла по кругу — оборвать с понятной ошибкой
+        fake.thinking = QStringLiteral("Сначала разберу фразы по порядку и подумаю о тоне. ");
+        done = false;
+        c.ask({fake.url(), "qwen3-14b", "", ""}, "5. HEY", 1);
+        QVERIFY(modelWait(done));
+        QVERIFY2(ok && text == QStringLiteral("5. ПЕРЕВОД"), qPrintable(error + text));
+        QString para;
+        for (int i = 0; i < 4; ++i)
+            para += QStringLiteral("Фраза %1: надо подобрать слово покороче, чтобы влезло в пузырь. ").arg(i + 1);
+        fake.thinking = para.repeated(20);
+        done = false;
+        c.ask({fake.url(), "qwen3-14b", "", ""}, "5. HEY", 1);
+        QVERIFY(modelWait(done));
+        QVERIFY2(!ok && error.startsWith(QStringLiteral("Модель зациклилась")), qPrintable(QString("ok=%1 error=%2 text=%3").arg(ok).arg(error, text.left(200))));
+        fake.thinking.clear();
+        QVERIFY(!ModelApi::looping(para) && !ModelApi::looping(para.repeated(2)) && ModelApi::looping(para.repeated(6)));   // короче 1500 знаков — не судим
         QCOMPARE(body.value("messages").toArray().at(0).toObject().value("content").toString(), ModelApi::systemPrompt());
         QVERIFY(fake.auth.last().isEmpty());                               // без ключа — без заголовка
         // ключ и своя инструкция

@@ -30,6 +30,9 @@ struct Page { int number = 0; QList<Project::Phrase> phrases; };
 QList<QList<Page>> batches(const QList<Page> &pages, int size = 30);
 QString userText(const QList<Page> &batch);  // «=== Страница N ===» и строки «12. [ЗВУК] BOOM»
 int maxTokens(int lines);                    // 2500 + 120 на фразу, не больше 12 000
+// Модель ходит по кругу: последние 200 знаков ответа (с рассуждениями) встречаются в нём уже 3 раза
+// («думающая» модель повторяет одни и те же абзацы, пока не кончится предел ответа)
+bool looping(const QString &text);
 
 struct Config { QString url, model, key, system; };
 

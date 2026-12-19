@@ -538,7 +538,8 @@ Window {
     }
     // Перевод моделью с пробной моделью (tools/fake_model.py на порту 18734):
     // translate-model — как в макете TranslateModel (часть 1 готова, часть 2 переводится, стр. 8);
-    // translate-model-check — перевод, повтор пропущенного номера, Ctrl+Z одним шагом, «Отменить вставку», ошибки, «Стоп»
+    // translate-model-check — перевод, повтор пропущенного номера, Ctrl+Z одним шагом, «Отменить вставку», ошибки,
+    // модель зациклилась, «Стоп»
     Timer {
         id: devModel
         interval: 300; repeat: true
@@ -590,6 +591,11 @@ Window {
             }
             if (n === 4) {
                 ok(Chapter.pasted.kind === "error" && Chapter.pasted.lines[0].text === "Модель ответила не списком «номер. перевод». Попробуй другую модель или нажми ещё раз.", "не список: " + JSON.stringify(Chapter.pasted))
+                ok(runModel("loop") === "", "модель, которая ходит по кругу")
+            }
+            if (n === 5) {
+                // зациклилась в рассуждениях — оборвана сразу, с понятной ошибкой (а не через час)
+                ok(Chapter.pasted.kind === "error" && Chapter.pasted.lines[0].text.startsWith("Модель зациклилась") && translated() === 0, "зацикливание: " + JSON.stringify(Chapter.pasted))
                 ok(runModel("slow") === "", "медленная модель")
                 n = 19
             }
